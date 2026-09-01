@@ -3,17 +3,72 @@
 
 #include "continuity_internal.h"
 
+#include <synapse/core.h>
+
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define ROUTE_MAX_PLANS 16U
 #define ROUTE_MAX_LEASES 32U
+#define PLAN_TTL_SECONDS 300U
 
 static continuity_plan g_plans[ROUTE_MAX_PLANS];
 static size_t g_plan_count = 0;
 static continuity_lease g_leases[ROUTE_MAX_LEASES];
 static size_t g_lease_count = 0;
 static uint64_t g_plan_counter = 0;
+
+static char g_state_path[SYNAPSE_PATH_MAX];
+static bool g_state_path_set = false;
+
+void continuity_route_set_state_path(const char *path) {
+    if (path && *path) {
+        snprintf(g_state_path, sizeof(g_state_path), "%s", path);
+        g_state_path_set = true;
+    } else {
+        g_state_path_set = false;
+    }
+}
+
+static void seed_plan_counter(void) {
+    uint64_t max_id = 0;
+    for (size_t i = 0; i < g_plan_count; i++) {
+        const char *id = g_plans[i].id;
+        const char *s = strstr(id, "plan-");
+        if (s) {
+            uint64_t v = (uint64_t)strtoull(s + 5, NULL, 10);
+            if (v > max_id) max_id = v;
+        }
+    }
+    if (max_id > g_plan_counter) g_plan_counter = max_id;
+}
+
+static int load_state(void) {
+    if (!g_state_path_set) return 0;
+    continuity_state state;
+    if (continuity_state_load_or_init(&state, g_state_path) != 0) return -1;
+    g_lease_count = 0;
+    for (size_t i = 0; i < state.lease_count && i < ROUTE_MAX_LEASES; i++) g_leases[i] = state.leases[i];
+    g_lease_count = state.lease_count;
+    g_plan_count = 0;
+    for (size_t i = 0; i < state.plan_count && i < ROUTE_MAX_PLANS; i++) g_plans[i] = state.plans[i];
+    g_plan_count = state.plan_count;
+    seed_plan_counter();
+    return 0;
+}
+
+static int save_state(void) {
+    if (!g_state_path_set) return 0;
+    continuity_state state;
+    if (continuity_state_load_or_init(&state, g_state_path) != 0) return -1;
+    state.lease_count = g_lease_count;
+    for (size_t i = 0; i < g_lease_count; i++) state.leases[i] = g_leases[i];
+    state.plan_count = g_plan_count;
+    for (size_t i = 0; i < g_plan_count; i++) state.plans[i] = g_plans[i];
+    return continuity_state_save(&state, g_state_path);
+}
 
 static bool valid_direction(const char *direction) {
     return direction && (strcmp(direction, "push") == 0 || strcmp(direction, "pull") == 0);
@@ -35,8 +90,8 @@ static continuity_plan *find_plan(const char *plan_id) {
     return NULL;
 }
 
-int continuity_route_plan(const char *peer, const char *capability, const char *adapter, const char *direction,
-                          bool origin_proven, continuity_plan *out) {
+static int route_plan_core(const char *peer, const char *capability, const char *adapter, const char *direction,
+                            bool origin_proven, continuity_plan *out) {
     if (!out) return -1;
     if (!peer || !*peer || !capability || !*capability || !adapter || !*adapter || !valid_direction(direction)) return -1;
     if (g_plan_count >= ROUTE_MAX_PLANS) return -1;
@@ -50,13 +105,15 @@ int continuity_route_plan(const char *peer, const char *capability, const char *
     plan->origin_proven = origin_proven;
     plan->revision = 0;
     plan->applied = false;
+    plan->expires_at = (uint64_t)time(NULL) + PLAN_TTL_SECONDS;
     *out = *plan;
     return 0;
 }
 
-int continuity_route_apply(const char *plan_id, uint64_t revision, continuity_plan *out) {
+static int route_apply_core(const char *plan_id, uint64_t revision, continuity_plan *out) {
     continuity_plan *plan = find_plan(plan_id);
     if (!plan) return -1;
+    if (plan->expires_at != 0 && (uint64_t)time(NULL) >= plan->expires_at) return -1; /* expired */
     if (plan->revision != revision) return -1;      /* stale revision fail closed */
     if (plan->applied) return -1;                    /* already applied */
     if (lease_conflict(plan->peer, plan->capability, plan->adapter, plan->direction)) return -1; /* conflict */
@@ -75,7 +132,7 @@ int continuity_route_apply(const char *plan_id, uint64_t revision, continuity_pl
     return 0;
 }
 
-int continuity_route_rollback(const char *plan_id) {
+static int route_rollback_core(const char *plan_id) {
     continuity_plan *plan = find_plan(plan_id);
     if (!plan) return -1;
     size_t index = (size_t)(plan - g_plans);
@@ -95,7 +152,30 @@ int continuity_route_rollback(const char *plan_id) {
     return 0;
 }
 
+int continuity_route_plan(const char *peer, const char *capability, const char *adapter, const char *direction,
+                          bool origin_proven, continuity_plan *out) {
+    if (load_state() != 0) return -1;
+    int result = route_plan_core(peer, capability, adapter, direction, origin_proven, out);
+    if (result == 0 && save_state() != 0) return -1;
+    return result;
+}
+
+int continuity_route_apply(const char *plan_id, uint64_t revision, continuity_plan *out) {
+    if (load_state() != 0) return -1;
+    int result = route_apply_core(plan_id, revision, out);
+    if (result == 0 && save_state() != 0) return -1;
+    return result;
+}
+
+int continuity_route_rollback(const char *plan_id) {
+    if (load_state() != 0) return -1;
+    int result = route_rollback_core(plan_id);
+    if (result == 0 && save_state() != 0) return -1;
+    return result;
+}
+
 int continuity_print_routes_model(output_format format) {
+    if (g_state_path_set && load_state() != 0) return -1;
     if (format == OUTPUT_JSON) {
         fputs("{\"schema\":\"synapse.continuity.leases/v1\",\"leases\":[", stdout);
         for (size_t i = 0; i < g_lease_count; i++) {
@@ -141,18 +221,18 @@ int continuity_route_scenario(continuity_route_report *report) {
     g_plan_counter = 0;
 
     continuity_plan plan;
-    if (continuity_route_plan("loopback", "clipboard.text.push/v1", "clipboard-wayland", "push", true, &plan) != 0)
+    if (route_plan_core("loopback", "clipboard.text.push/v1", "clipboard-wayland", "push", true, &plan) != 0)
         return -1;
-    report->applied = continuity_route_apply(plan.id, 0, &plan) == 0;
+    report->applied = route_apply_core(plan.id, 0, &plan) == 0;
 
     continuity_plan conflict_plan;
-    if (continuity_route_plan("loopback", "clipboard.text.push/v1", "kdeconnect", "push", true, &conflict_plan) != 0)
+    if (route_plan_core("loopback", "clipboard.text.push/v1", "kdeconnect", "push", true, &conflict_plan) != 0)
         return -1;
-    report->conflict_denied = continuity_route_apply(conflict_plan.id, 0, &conflict_plan) != 0;
+    report->conflict_denied = route_apply_core(conflict_plan.id, 0, &conflict_plan) != 0;
 
-    report->stale_denied = continuity_route_apply(plan.id, 0, &plan) != 0; /* revision is now 1 */
+    report->stale_denied = route_apply_core(plan.id, 0, &plan) != 0; /* revision is now 1 */
 
-    report->rollback_ok = continuity_route_rollback(plan.id) == 0;
+    report->rollback_ok = route_rollback_core(plan.id) == 0;
     report->leases_after = g_lease_count;
     return 0;
 }

@@ -10,11 +10,11 @@ JSON contracts, the canonical state model, a `synapse-continuityd` broker daemon
 (AF_UNIX + SO_PEERCRED + framed IPC), the lease/route plan-apply-rollback model, a
 Wayland clipboard backend that binds `ext-data-control-v1` (primary) with
 `wlr-data-control-unstable-v1` (compatibility adapter), read-only KDE Connect peer
-discovery over session D-Bus, framed local IPC primitives and hostile/loopback
-fixtures. It does not read clipboard contents, pair or contact devices, change
-routes or mutate KDE Connect, Deskflow, Bluetooth, networking or macOS. The only
-write is its own canonical state file (`mode 0600`) in the runtime dir; no external
-state is touched.
+discovery over session D-Bus, canonical-state persistence of leases/routes/plans,
+framed local IPC primitives and hostile/loopback fixtures. It does not read
+clipboard contents, pair or contact devices, change routes or mutate KDE Connect,
+Deskflow, Bluetooth, networking or macOS. The only write is its own canonical state
+file (`mode 0600`) in the runtime dir; no external state is touched.
 
 Build requires `libwayland-client` and `wayland-scanner` (protocol bindings are
 generated at build time from the vendored `protocols/*.xml`).

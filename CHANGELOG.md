@@ -34,6 +34,14 @@
   `synapse.continuity.peers/v1` with `discoveryEnabled` + `reason`. No session
   bus or KDE Connect unavailable fails closed to `disabled`. Discovery is
   read-only; pairing, mutation and live payload transfer remain deferred.
+- Persist leases, routes and plans in the canonical state file
+  (`synapse.continuity.state/v1`): `route plan/apply/rollback` now load-or-init
+  the state, mutate, and save atomically (mode 0600), so leases and plans
+  survive across separate CLI processes. Plans carry an expiry (`expiresAt`, TTL
+  300s); apply rejects expired, stale-revision and conflicting plans. The
+  deterministic `route scenario` fixture still uses the in-memory cores and
+  never touches the state file. State schema now carries `peers`, `leases`,
+  `plans` and `routes` arrays.
 - Record the clipboard backend protocol split: `ext-data-control-v1` primary,
   `wlr-data-control-unstable-v1` as compatibility adapter.
 

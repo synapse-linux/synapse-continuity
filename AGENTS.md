@@ -31,6 +31,11 @@
   Synapse peer IDs from transport device IDs; transport device IDs and names are
   untrusted display data. Discovery must not pair, mutate or contact devices;
   it fails closed to `disabled` when no session bus or KDE Connect is present.
+- Leases, routes and plans persist in the canonical state file
+  (`synapse.continuity.state/v1`, mode 0600). `route plan/apply/rollback` load the
+  state, mutate, and save atomically; plans carry an expiry and apply rejects
+  expired, stale-revision and conflicting plans. The `route scenario` fixture is
+  deterministic and never touches the state file.
 - Device names, addresses, MACs, paths and labels are untrusted display data.
   Trust uses opaque IDs and verified transport fingerprints only.
 - Only one adapter may automatically own a capability for a peer and direction.

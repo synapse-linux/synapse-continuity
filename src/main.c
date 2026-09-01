@@ -64,6 +64,12 @@ int main(int argc, char **argv) {
             fputs("synapse-continuity: route requires a subcommand\n", stderr);
             return 2;
         }
+        char state_path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(state_path, sizeof(state_path)) == 0) {
+            continuity_route_set_state_path(state_path);
+        } else {
+            continuity_route_set_state_path(NULL);
+        }
         if (strcmp(argv[2], "list") == 0) return continuity_print_routes_model(OUTPUT_JSON);
         if (strcmp(argv[2], "scenario") == 0) {
             continuity_route_report report;

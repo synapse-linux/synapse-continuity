@@ -15,8 +15,11 @@ generated at build time from `protocols/*.xml` via `wayland-scanner`. The daemon
 authenticates AF_UNIX clients via SO_PEERCRED uid and dispatches framed requests
 over the socket. Discovery derives stable opaque peer IDs from KDE Connect transport
 device IDs and reports `discoveryEnabled`/`reason`; it fails closed to `disabled`
-without a session bus. Live clipboard payload read/write, pairing, canonical-state
-persistence of leases/routes and external-provider mutation remain deferred.
+without a session bus. Leases, routes and plans persist in the canonical state file
+(`synapse.continuity.state/v1`, mode 0600); `route plan/apply/rollback` load, mutate
+and save atomically across processes, plans carry an expiry, and apply rejects
+expired, stale-revision and conflicting plans. Live clipboard payload read/write,
+pairing and external-provider mutation remain deferred.
 
 ## 1. Process boundary
 

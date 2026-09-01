@@ -193,4 +193,59 @@ assert j["adapter"]=="clipboard-wayland" and j["direction"]=="push"
 assert j["originProven"] is True and j["revision"]==0 and j["applied"] is False
 '
 
+# canonical-state persistence: plan/apply/rollback across separate processes
+rtp="$root/routepersist"
+mkdir -p "$rtp/synapse-continuity"
+RP="env ${env_base[@]} XDG_RUNTIME_DIR=$rtp"
+# plan-1 -> apply -> 1 lease persisted (revision 1)
+$RP "$binary" route plan --peer peer-abc --capability clipboard.text.push/v1 --adapter clipboard-wayland --direction push --origin-proven >/dev/null
+$RP "$binary" route apply --plan plan-1 --revision 0 >/dev/null
+state=$(env "${env_base[@]}" XDG_RUNTIME_DIR="$rtp" "$binary" state --format json)
+printf '%s' "$state" | python -c '
+import json,sys
+j=json.load(sys.stdin)
+assert len(j["leases"])==1
+assert j["leases"][0]["peer"]=="peer-abc" and j["leases"][0]["revision"]==1
+assert j["leases"][0]["adapter"]=="clipboard-wayland"
+'
+# conflict: same peer/capability/direction, different adapter -> apply denied
+$RP "$binary" route plan --peer peer-abc --capability clipboard.text.push/v1 --adapter kdeconnect --direction push --origin-proven >/dev/null
+if env "${env_base[@]}" XDG_RUNTIME_DIR="$rtp" "$binary" route apply --plan plan-2 --revision 0 >/dev/null 2>&1; then
+    echo 'expected conflict denial' >&2; exit 1
+fi
+# expiry: forge plan-2 expiresAt in the past -> apply denied (preserve compact JSON format)
+python3 - "$rtp/synapse-continuity/state.json" <<'PY'
+import re,sys
+p=sys.argv[1]
+t=open(p).read()
+# find plan-2 object and set its expiresAt to 1
+m=re.search(r'\{"id":"plan-2".*?\}', t)
+assert m
+obj=m.group(0)
+obj=re.sub(r'"expiresAt":\d+', '"expiresAt":1', obj)
+t=t[:m.start()]+obj+t[m.end():]
+open(p,'w').write(t)
+PY
+if env "${env_base[@]}" XDG_RUNTIME_DIR="$rtp" "$binary" route apply --plan plan-2 --revision 0 >/dev/null 2>&1; then
+    echo 'expected expiry denial' >&2; exit 1
+fi
+# rollback plan-1 -> leases empty
+$RP "$binary" route rollback --plan plan-1 >/dev/null
+state=$(env "${env_base[@]}" XDG_RUNTIME_DIR="$rtp" "$binary" state --format json)
+printf '%s' "$state" | python -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["leases"]==[]
+'
+rm -rf "$rtp"
+
+# scenario remains deterministic (in-memory cores, no persistence)
+scenario2=$(env "${env_base[@]}" "$binary" route scenario)
+printf '%s' "$scenario2" | python -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["applied"] is True and j["conflictDenied"] is True
+assert j["staleDenied"] is True and j["rollbackOk"] is True and j["leasesAfter"]==0
+'
+
 echo 'synapse-continuity tests: PASS'

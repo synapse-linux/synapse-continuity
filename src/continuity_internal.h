@@ -42,6 +42,7 @@ extern const continuity_capability continuity_capabilities[CONTINUITY_CAPABILITY
 
 #define CONTINUITY_STATE_MAX_PEERS 16U
 #define CONTINUITY_STATE_MAX_LEASES 32U
+#define CONTINUITY_STATE_MAX_PLANS 16U
 #define CONTINUITY_STATE_MAX_ROUTES 32U
 #define CONTINUITY_PEER_ID_LEN 48U
 #define CONTINUITY_FINGERPRINT_LEN 72U
@@ -82,6 +83,7 @@ typedef struct {
     bool origin_proven;
     uint64_t revision;
     bool applied;
+    uint64_t expires_at;
 } continuity_plan;
 
 typedef struct {
@@ -99,6 +101,8 @@ typedef struct {
     size_t peer_count;
     continuity_lease leases[CONTINUITY_STATE_MAX_LEASES];
     size_t lease_count;
+    continuity_plan plans[CONTINUITY_STATE_MAX_PLANS];
+    size_t plan_count;
     continuity_route routes[CONTINUITY_STATE_MAX_ROUTES];
     size_t route_count;
 } continuity_state;
@@ -198,6 +202,7 @@ int continuity_print_loopback(const continuity_loopback_report *report, output_f
 
 int continuity_route_plan(const char *peer, const char *capability, const char *adapter, const char *direction,
                           bool origin_proven, continuity_plan *out);
+void continuity_route_set_state_path(const char *path);
 int continuity_route_apply(const char *plan_id, uint64_t revision, continuity_plan *out);
 int continuity_route_rollback(const char *plan_id);
 int continuity_print_routes_model(output_format format);
