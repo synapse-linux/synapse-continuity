@@ -18,8 +18,10 @@ device IDs and reports `discoveryEnabled`/`reason`; it fails closed to `disabled
 without a session bus. Leases, routes and plans persist in the canonical state file
 (`synapse.continuity.state/v1`, mode 0600); `route plan/apply/rollback` load, mutate
 and save atomically across processes, plans carry an expiry, and apply rejects
-expired, stale-revision and conflicting plans. Live clipboard payload read/write,
-pairing and external-provider mutation remain deferred.
+expired, stale-revision and conflicting plans. The `peers` command syncs KDE Connect
+discovery into the state `peers` array (opaque id + display name only, no verified
+fingerprint). Live clipboard payload read/write, pairing and external-provider
+mutation remain deferred.
 
 ## 1. Process boundary
 

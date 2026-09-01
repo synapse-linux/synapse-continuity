@@ -188,6 +188,7 @@ int continuity_print_routes(output_format format);
 int continuity_state_path(char *buf, size_t cap);
 int continuity_socket_path(char *buf, size_t cap);
 int continuity_state_load_or_init(continuity_state *state, const char *path);
+int continuity_state_sync_peers(continuity_state *state, const continuity_peer_discovery *discovery);
 int continuity_state_load(continuity_state *state, const char *path);
 int continuity_state_save(const continuity_state *state, const char *path);
 int continuity_print_state(const continuity_state *state, output_format format);

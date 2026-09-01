@@ -36,6 +36,9 @@
   state, mutate, and save atomically; plans carry an expiry and apply rejects
   expired, stale-revision and conflicting plans. The `route scenario` fixture is
   deterministic and never touches the state file.
+- The `peers` command syncs discovery into the canonical state `peers` array
+  (opaque id + display name only, no verified fingerprint) and saves it; a
+  missing session bus leaves the state peers empty.
 - Device names, addresses, MACs, paths and labels are untrusted display data.
   Trust uses opaque IDs and verified transport fingerprints only.
 - Only one adapter may automatically own a capability for a peer and direction.

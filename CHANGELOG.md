@@ -42,6 +42,11 @@
   deterministic `route scenario` fixture still uses the in-memory cores and
   never touches the state file. State schema now carries `peers`, `leases`,
   `plans` and `routes` arrays.
+- Sync KDE Connect peer discovery into the canonical state: the `peers` command
+  (CLI and daemon) discovers paired devices read-only, then merges the opaque
+  peer records into the state file (`peers` array) and saves it (mode 0600).
+  Peer records carry the opaque Synapse id and display name only; no verified
+  fingerprint is claimed. A missing session bus leaves the state peers empty.
 - Record the clipboard backend protocol split: `ext-data-control-v1` primary,
   `wlr-data-control-unstable-v1` as compatibility adapter.
 

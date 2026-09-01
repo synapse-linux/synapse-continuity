@@ -144,6 +144,14 @@ int main(int argc, char **argv) {
     if (strcmp(argv[1], "peers") == 0) {
         continuity_peer_discovery peers;
         (void)continuity_peer_discover(&peers);
+        char path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(path, sizeof(path)) == 0) {
+            continuity_state state;
+            if (continuity_state_load_or_init(&state, path) == 0) {
+                (void)continuity_state_sync_peers(&state, &peers);
+                (void)continuity_state_save(&state, path);
+            }
+        }
         return continuity_print_peers_discovery(&peers, format);
     }
     if (strcmp(argv[1], "routes") == 0) return continuity_print_routes(format);

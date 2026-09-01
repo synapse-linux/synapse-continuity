@@ -78,6 +78,8 @@ assert all(x["state"]=="planned" for x in j["capabilities"] if x["id"]!="device-
 '
 
 env "${env_base[@]}" "$binary" peers --format json | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.peers/v1" and j["peers"]==[] and j["discoveryEnabled"] is False'
+# peers command syncs discovery into canonical state (hostile -> empty peers)
+env "${env_base[@]}" "$binary" state --format json | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.state/v1" and j["peers"]==[]'
 "$binary" routes --format json | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.routes/v1" and j["routes"]==[] and j["automaticRouting"] is False and j["revision"]==0'
 env "${env_base[@]}" "$binary" providers --format text | grep -Fq 'clipboard-wayland: available'
 

@@ -226,6 +226,18 @@ int continuity_state_load_or_init(continuity_state *state, const char *path) {
     return continuity_state_load(state, path);
 }
 
+int continuity_state_sync_peers(continuity_state *state, const continuity_peer_discovery *discovery) {
+    if (!state || !discovery) return -1;
+    state->peer_count = 0;
+    for (size_t i = 0; i < discovery->count && i < CONTINUITY_STATE_MAX_PEERS; i++) {
+        continuity_peer *peer = &state->peers[state->peer_count++];
+        snprintf(peer->peer_id, sizeof(peer->peer_id), "%s", discovery->peers[i].peer_id);
+        snprintf(peer->display, sizeof(peer->display), "%s", discovery->peers[i].display);
+        peer->fingerprint[0] = '\0'; /* opaque id only; no verified fingerprint */
+    }
+    return 0;
+}
+
 int continuity_print_state(const continuity_state *state, output_format format) {
     if (!state) return -1;
     if (format == OUTPUT_JSON) {
