@@ -18,6 +18,10 @@
   SO_PEERCRED uid authentication, framed request/response dispatch over the
   socket, and a `daemon <command>` client subcommand. Unknown commands fail
   closed with an error frame.
+- Add the lease/route model: exclusive leases per peer/capability/direction,
+  plan-apply-rollback with revision checking, conflict and stale-revision
+  denial, and a deterministic `route scenario` fixture. Interactive route
+  commands stay in-memory until peer discovery and canonical-state persistence.
 - Record the clipboard backend protocol split: `ext-data-control-v1` primary,
   `wlr-data-control-unstable-v1` as compatibility adapter.
 

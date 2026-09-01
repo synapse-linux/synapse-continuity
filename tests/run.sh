@@ -166,4 +166,27 @@ assert j["error"]=="unknown-command"
     wait "$daemon_pid" 2>/dev/null || true
 fi
 
+# route/lease model: plan -> apply -> conflict -> rollback (single-process scenario)
+scenario=$(env "${env_base[@]}" "$binary" route scenario)
+printf '%s' "$scenario" | python -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["schema"]=="synapse.continuity.route-scenario/v1"
+assert j["applied"] is True
+assert j["conflictDenied"] is True
+assert j["staleDenied"] is True
+assert j["rollbackOk"] is True
+assert j["leasesAfter"]==0
+'
+# interactive surface: single-process plan/apply (model is in-memory until peer discovery)
+plan=$(env "${env_base[@]}" "$binary" route plan --peer loopback --capability clipboard.text.push/v1 --adapter clipboard-wayland --direction push --origin-proven)
+printf '%s' "$plan" | python -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["schema"]=="synapse.continuity.plan/v1"
+assert j["peer"]=="loopback" and j["capability"]=="clipboard.text.push/v1"
+assert j["adapter"]=="clipboard-wayland" and j["direction"]=="push"
+assert j["originProven"] is True and j["revision"]==0 and j["applied"] is False
+'
+
 echo 'synapse-continuity tests: PASS'

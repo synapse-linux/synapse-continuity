@@ -26,6 +26,10 @@
   Trust uses opaque IDs and verified transport fingerprints only.
 - Only one adapter may automatically own a capability for a peer and direction.
   Missing origin metadata downgrades automatic routing to explicit transfer.
+- The lease/route model is in-memory until peer discovery and canonical-state
+  persistence land: `route plan/apply/rollback` and the deterministic
+  `route scenario` fixture enforce exclusive leases, revision checks and
+  conflict/stale denial without touching external providers.
 - Mutations require bounded plan/apply, expiry, revision checking, direct argv,
   visible consent and rollback. Phase 0 contains no mutation implementation.
 - KDE Connect and Deskflow remain available until a native capability reaches

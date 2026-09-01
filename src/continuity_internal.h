@@ -74,6 +74,25 @@ typedef struct {
 } continuity_route;
 
 typedef struct {
+    char id[32];
+    char peer[CONTINUITY_PEER_ID_LEN];
+    char capability[CONTINUITY_CAPABILITY_LEN];
+    char adapter[CONTINUITY_ADAPTER_LEN];
+    char direction[CONTINUITY_DIRECTION_LEN];
+    bool origin_proven;
+    uint64_t revision;
+    bool applied;
+} continuity_plan;
+
+typedef struct {
+    bool applied;
+    bool conflict_denied;
+    bool stale_denied;
+    bool rollback_ok;
+    uint64_t leases_after;
+} continuity_route_report;
+
+typedef struct {
     uint64_t revision;
     bool mutation_enabled;
     continuity_peer peers[CONTINUITY_STATE_MAX_PEERS];
@@ -154,6 +173,15 @@ int continuity_selftest(void);
 
 int continuity_loopback_run(continuity_loopback_report *report);
 int continuity_print_loopback(const continuity_loopback_report *report, output_format format);
+
+int continuity_route_plan(const char *peer, const char *capability, const char *adapter, const char *direction,
+                          bool origin_proven, continuity_plan *out);
+int continuity_route_apply(const char *plan_id, uint64_t revision, continuity_plan *out);
+int continuity_route_rollback(const char *plan_id);
+int continuity_print_routes_model(output_format format);
+int continuity_print_plan(const continuity_plan *plan, output_format format);
+int continuity_route_scenario(continuity_route_report *report);
+int continuity_print_route_scenario(const continuity_route_report *report, output_format format);
 
 int continuity_client_request(const char *path, const char *command, char *out, size_t cap);
 
