@@ -157,12 +157,28 @@ typedef struct {
     char reason[32];
 } continuity_clipboard_status;
 
+typedef struct {
+    char peer_id[CONTINUITY_PEER_ID_LEN];
+    char transport[64];
+    char display[CONTINUITY_DISPLAY_LEN];
+    char adapter[CONTINUITY_ADAPTER_LEN];
+    bool reachable;
+} continuity_peer_record;
+
+typedef struct {
+    continuity_peer_record peers[16];
+    size_t count;
+    bool enabled;
+    char reason[32];
+} continuity_peer_discovery;
+
 void continuity_inventory_probe(continuity_inventory *inventory);
 int continuity_parse_format(int argc, char **argv, int start, output_format *format);
 int continuity_print_status(const continuity_inventory *inventory, output_format format);
 int continuity_print_providers(const continuity_inventory *inventory, output_format format);
 int continuity_print_capabilities(output_format format);
-int continuity_print_peers(output_format format);
+int continuity_peer_discover(continuity_peer_discovery *out);
+int continuity_print_peers_discovery(const continuity_peer_discovery *out, output_format format);
 int continuity_print_routes(output_format format);
 
 int continuity_state_path(char *buf, size_t cap);

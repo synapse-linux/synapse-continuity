@@ -29,7 +29,11 @@ static int dispatch(const char *command, output_format format) {
         return continuity_print_providers(&inventory, format);
     }
     if (strcmp(command, "capabilities") == 0) return continuity_print_capabilities(format);
-    if (strcmp(command, "peers") == 0) return continuity_print_peers(format);
+    if (strcmp(command, "peers") == 0) {
+        continuity_peer_discovery peers;
+        (void)continuity_peer_discover(&peers);
+        return continuity_print_peers_discovery(&peers, format);
+    }
     if (strcmp(command, "routes") == 0) return continuity_print_routes(format);
     if (strcmp(command, "state") == 0) {
         char path[SYNAPSE_PATH_MAX];

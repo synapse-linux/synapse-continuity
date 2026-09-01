@@ -4,16 +4,19 @@ Status: **design draft; partially implemented**
 Parent: [`docs/architecture.md`](architecture.md)
 
 Implementation status (commit `HEAD`): `state`, `loopback`, `--self-test`, `daemon`,
-`route`, `clipboard` CLI commands are implemented in C17 against `libsynapse-core`
-and `libwayland-client`; the canonical state model, framed IPC primitives, sealed
-`memfd`, the `synapse-continuityd` broker daemon, the lease/route plan-apply-rollback
-model and the Wayland clipboard backend scaffold are in `src/state.c`, `src/ipc.c`,
-`src/loopback.c`, `src/daemon.c`, `src/route.c`, `src/clipboard.c` and `src/client.c`;
-hostile fixtures are in `tests/run.sh`. Protocol bindings are generated at build time
-from `protocols/*.xml` via `wayland-scanner`. The daemon authenticates AF_UNIX clients
-via SO_PEERCRED uid and dispatches framed requests over the socket. Live clipboard
-payload read/write, peer discovery, canonical-state persistence of leases/routes and
-external-provider mutation remain deferred.
+`route`, `clipboard`, `peers` CLI commands are implemented in C17 against
+`libsynapse-core`, `libsystemd` and `libwayland-client`; the canonical state model,
+framed IPC primitives, sealed `memfd`, the `synapse-continuityd` broker daemon, the
+lease/route plan-apply-rollback model, the Wayland clipboard backend scaffold and
+read-only KDE Connect peer discovery are in `src/state.c`, `src/ipc.c`,
+`src/loopback.c`, `src/daemon.c`, `src/route.c`, `src/clipboard.c`, `src/discovery.c`
+and `src/client.c`; hostile fixtures are in `tests/run.sh`. Protocol bindings are
+generated at build time from `protocols/*.xml` via `wayland-scanner`. The daemon
+authenticates AF_UNIX clients via SO_PEERCRED uid and dispatches framed requests
+over the socket. Discovery derives stable opaque peer IDs from KDE Connect transport
+device IDs and reports `discoveryEnabled`/`reason`; it fails closed to `disabled`
+without a session bus. Live clipboard payload read/write, pairing, canonical-state
+persistence of leases/routes and external-provider mutation remain deferred.
 
 ## 1. Process boundary
 

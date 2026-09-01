@@ -26,6 +26,11 @@
   readiness only; it must not read or write clipboard payloads until live
   read/write passes physical acceptance. Dispatch is bounded and non-blocking so
   a missing or non-compositor socket fails closed without hanging.
+- Peer discovery (Phase 3) probes the session D-Bus `org.kde.kdeconnect` daemon
+  read-only (`devices` paired list + `deviceNames` map) and derives stable opaque
+  Synapse peer IDs from transport device IDs; transport device IDs and names are
+  untrusted display data. Discovery must not pair, mutate or contact devices;
+  it fails closed to `disabled` when no session bus or KDE Connect is present.
 - Device names, addresses, MACs, paths and labels are untrusted display data.
   Trust uses opaque IDs and verified transport fingerprints only.
 - Only one adapter may automatically own a capability for a peer and direction.

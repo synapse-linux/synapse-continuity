@@ -143,18 +143,6 @@ int continuity_print_capabilities(output_format format) {
     return 0;
 }
 
-int continuity_print_peers(output_format format) {
-    if (format == OUTPUT_JSON) {
-        fputs("{\"schema\":\"synapse.continuity.peers/v1\",\"discoveryEnabled\":false,"
-              "\"reason\":\"phase-0-read-only\",\"peers\":[]}\n",
-              stdout);
-    } else {
-        puts("peers: 0");
-        puts("discovery: disabled (phase-0-read-only)");
-    }
-    return 0;
-}
-
 int continuity_print_routes(output_format format) {
     if (format == OUTPUT_JSON) {
         fputs("{\"schema\":\"synapse.continuity.routes/v1\",\"automaticRouting\":false,"

@@ -28,6 +28,12 @@
   `clipboard` command reports backend readiness with a bounded, non-blocking
   dispatch (no compositor fails closed without hanging). Live payload read/write
   remains deferred pending physical acceptance.
+- Add Phase 3 KDE Connect peer discovery: the `peers` command probes the session
+  D-Bus `org.kde.kdeconnect` daemon (`devices` paired list + `deviceNames` map),
+  derives stable opaque Synapse peer IDs from transport device IDs, and reports
+  `synapse.continuity.peers/v1` with `discoveryEnabled` + `reason`. No session
+  bus or KDE Connect unavailable fails closed to `disabled`. Discovery is
+  read-only; pairing, mutation and live payload transfer remain deferred.
 - Record the clipboard backend protocol split: `ext-data-control-v1` primary,
   `wlr-data-control-unstable-v1` as compatibility adapter.
 

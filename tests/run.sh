@@ -77,7 +77,7 @@ assert next(x for x in j["capabilities"] if x["id"]=="device-status/v1")["state"
 assert all(x["state"]=="planned" for x in j["capabilities"] if x["id"]!="device-status/v1")
 '
 
-"$binary" peers --format json | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.peers/v1" and j["peers"]==[] and j["discoveryEnabled"] is False'
+env "${env_base[@]}" "$binary" peers --format json | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.peers/v1" and j["peers"]==[] and j["discoveryEnabled"] is False'
 "$binary" routes --format json | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.routes/v1" and j["routes"]==[] and j["automaticRouting"] is False and j["revision"]==0'
 env "${env_base[@]}" "$binary" providers --format text | grep -Fq 'clipboard-wayland: available'
 

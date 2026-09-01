@@ -135,7 +135,11 @@ int main(int argc, char **argv) {
                                                 : continuity_print_providers(&inventory, format);
     }
     if (strcmp(argv[1], "capabilities") == 0) return continuity_print_capabilities(format);
-    if (strcmp(argv[1], "peers") == 0) return continuity_print_peers(format);
+    if (strcmp(argv[1], "peers") == 0) {
+        continuity_peer_discovery peers;
+        (void)continuity_peer_discover(&peers);
+        return continuity_print_peers_discovery(&peers, format);
+    }
     if (strcmp(argv[1], "routes") == 0) return continuity_print_routes(format);
 
     if (strcmp(argv[1], "clipboard") == 0) {
