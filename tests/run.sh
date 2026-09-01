@@ -84,6 +84,10 @@ env "${env_base[@]}" "$binary" providers --format text | grep -Fq 'clipboard-way
 hostile=$(env "${env_base[@]}" WAYLAND_DISPLAY='../../foreign.sock' "$binary" providers --format json)
 printf '%s' "$hostile" | python -c 'import json,sys;j=json.load(sys.stdin);p={x["id"]:x for x in j["providers"]};assert p["clipboard-wayland"]["ready"] is False'
 
+# clipboard backend: hostile env, no compositor -> not ready, no hang
+clip=$(env "${env_base[@]}" "$binary" clipboard --format json)
+printf '%s' "$clip" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.clipboard/v1" and j["ready"] is False'
+
 expect_fail "$binary"
 expect_fail "$binary" status --format yaml
 expect_fail "$binary" status trailing

@@ -22,6 +22,12 @@
   plan-apply-rollback with revision checking, conflict and stale-revision
   denial, and a deterministic `route scenario` fixture. Interactive route
   commands stay in-memory until peer discovery and canonical-state persistence.
+- Add the Wayland clipboard backend scaffold: bindings generated at build time
+  from vendored `protocols/ext-data-control-v1.xml` (primary) and
+  `protocols/wlr-data-control-unstable-v1.xml` (compatibility adapter); the
+  `clipboard` command reports backend readiness with a bounded, non-blocking
+  dispatch (no compositor fails closed without hanging). Live payload read/write
+  remains deferred pending physical acceptance.
 - Record the clipboard backend protocol split: `ext-data-control-v1` primary,
   `wlr-data-control-unstable-v1` as compatibility adapter.
 

@@ -151,6 +151,12 @@ typedef struct {
     char adapter[CONTINUITY_ADAPTER_LEN];
 } continuity_loopback_report;
 
+typedef struct {
+    bool ready;
+    char protocol[32];
+    char reason[32];
+} continuity_clipboard_status;
+
 void continuity_inventory_probe(continuity_inventory *inventory);
 int continuity_parse_format(int argc, char **argv, int start, output_format *format);
 int continuity_print_status(const continuity_inventory *inventory, output_format format);
@@ -184,6 +190,9 @@ int continuity_route_scenario(continuity_route_report *report);
 int continuity_print_route_scenario(const continuity_route_report *report, output_format format);
 
 int continuity_client_request(const char *path, const char *command, char *out, size_t cap);
+
+int continuity_clipboard_probe(continuity_clipboard_status *out);
+int continuity_print_clipboard(const continuity_clipboard_status *out, output_format format);
 
 void continuity_usage(FILE *out);
 

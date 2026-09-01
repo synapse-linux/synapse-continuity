@@ -22,6 +22,10 @@
 - The local Wayland clipboard backend is `ext-data-control-v1` primary with
   `wlr-data-control-unstable-v1` as a compatibility adapter; only one adapter may
   auto-own the clipboard capability for a peer and direction.
+- The clipboard backend scaffold binds the data-control manager and reports
+  readiness only; it must not read or write clipboard payloads until live
+  read/write passes physical acceptance. Dispatch is bounded and non-blocking so
+  a missing or non-compositor socket fails closed without hanging.
 - Device names, addresses, MACs, paths and labels are untrusted display data.
   Trust uses opaque IDs and verified transport fingerprints only.
 - Only one adapter may automatically own a capability for a peer and direction.

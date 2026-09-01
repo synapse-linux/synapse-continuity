@@ -4,13 +4,19 @@ First-party C17 Continuity capability broker for Synapse. Synapse owns the
 feature contracts and safety policy; KDE Connect, Deskflow, built-in macOS
 SSH/HTTPS and future native protocols are interoperable transport providers.
 
-This repository currently contains **Phase 1 (broker skeleton)**: bounded read-only
-inventory, versioned JSON contracts, the canonical state model, a `synapse-continuityd`
-broker daemon (AF_UNIX + SO_PEERCRED + framed IPC), the lease/route plan-apply-rollback
-model, framed local IPC primitives and hostile/loopback fixtures. It does not read
-clipboard contents, discover peers, contact devices, change routes or mutate KDE
-Connect, Deskflow, Bluetooth, networking or macOS. The only write is its own
-canonical state file (`mode 0600`) in the runtime dir; no external state is touched.
+This repository currently contains **Phase 1 (broker skeleton) + Phase 2 clipboard
+backend scaffold**: bounded read-only inventory, versioned JSON contracts, the
+canonical state model, a `synapse-continuityd` broker daemon (AF_UNIX + SO_PEERCRED
++ framed IPC), the lease/route plan-apply-rollback model, a Wayland clipboard
+backend that binds `ext-data-control-v1` (primary) with `wlr-data-control-unstable-v1`
+(compatibility adapter), framed local IPC primitives and hostile/loopback fixtures.
+It does not read clipboard contents, discover peers, contact devices, change routes
+or mutate KDE Connect, Deskflow, Bluetooth, networking or macOS. The only write is
+its own canonical state file (`mode 0600`) in the runtime dir; no external state is
+touched.
+
+Build requires `libwayland-client` and `wayland-scanner` (protocol bindings are
+generated at build time from the vendored `protocols/*.xml`).
 
 ```bash
 make CORE_ROOT=/path/to/staged-libsynapse-core clean all test
@@ -22,6 +28,7 @@ build/synapse-continuity loopback --format json
 build/synapse-continuity daemon status
 build/synapse-continuityd [socket-path]
 build/synapse-continuity route scenario
+build/synapse-continuity clipboard --format json
 build/synapse-continuity --self-test
 build/synapse-continuity --version
 ```

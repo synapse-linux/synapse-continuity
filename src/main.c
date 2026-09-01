@@ -138,6 +138,15 @@ int main(int argc, char **argv) {
     if (strcmp(argv[1], "peers") == 0) return continuity_print_peers(format);
     if (strcmp(argv[1], "routes") == 0) return continuity_print_routes(format);
 
+    if (strcmp(argv[1], "clipboard") == 0) {
+        continuity_clipboard_status status;
+        if (continuity_clipboard_probe(&status) != 0) {
+            fputs("synapse-continuity: clipboard probe failed\n", stderr);
+            return 2;
+        }
+        return continuity_print_clipboard(&status, format);
+    }
+
     if (strcmp(argv[1], "state") == 0) {
         char path[SYNAPSE_PATH_MAX];
         if (continuity_state_path(path, sizeof(path)) != 0) {

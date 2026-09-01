@@ -28,11 +28,18 @@ CFLAGS ?=
 LDFLAGS ?=
 LDLIBS ?=
 
-PKGS = libsystemd
+PKGS = libsystemd wayland-client
 PKG_CFLAGS = $(shell $(PKG_CONFIG) --cflags $(PKGS))
 PKG_LIBS = $(shell $(PKG_CONFIG) --libs $(PKGS))
-SOURCES = src/main.c src/inventory.c src/output.c src/state.c src/ipc.c src/loopback.c src/route.c src/client.c
-DAEMON_SOURCES = src/daemon.c src/inventory.c src/output.c src/state.c src/ipc.c src/loopback.c src/route.c
+WAYLAND_SCANNER ?= wayland-scanner
+
+PROTOCOLS = protocols/ext-data-control-v1.xml protocols/wlr-data-control-unstable-v1.xml
+GENERATED_HEADERS = $(patsubst protocols/%.xml,$(BUILD_DIR)/gen/%-protocol.h,$(PROTOCOLS))
+GENERATED_CODE = $(patsubst protocols/%.xml,$(BUILD_DIR)/gen/%-protocol.c,$(PROTOCOLS))
+GEN_OBJECTS = $(patsubst $(BUILD_DIR)/gen/%.c,$(BUILD_DIR)/gen/%.o,$(GENERATED_CODE))
+
+SOURCES = src/main.c src/inventory.c src/output.c src/state.c src/ipc.c src/loopback.c src/route.c src/clipboard.c src/client.c
+DAEMON_SOURCES = src/daemon.c src/inventory.c src/output.c src/state.c src/ipc.c src/loopback.c src/route.c src/clipboard.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 DAEMON_OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(DAEMON_SOURCES))
 TARGET = $(BUILD_DIR)/synapse-continuity
@@ -44,20 +51,33 @@ all: $(TARGET) $(DAEMON_TARGET)
 $(BUILD_DIR):
 	install -d -m 0755 "$@"
 
-$(BUILD_DIR)/%.o: src/%.c src/continuity_internal.h | $(BUILD_DIR)
+$(BUILD_DIR)/gen:
+	install -d -m 0755 "$@"
+
+$(BUILD_DIR)/gen/%-protocol.h: protocols/%.xml | $(BUILD_DIR)/gen
+	$(WAYLAND_SCANNER) client-header "$<" "$@"
+
+$(BUILD_DIR)/gen/%-protocol.c: protocols/%.xml | $(BUILD_DIR)/gen
+	$(WAYLAND_SCANNER) private-code "$<" "$@"
+
+$(BUILD_DIR)/gen/%.o: $(BUILD_DIR)/gen/%.c $(BUILD_DIR)/gen/%-protocol.h
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(PKG_CFLAGS) -c -o "$@" "$<"
+
+$(BUILD_DIR)/%.o: src/%.c src/continuity_internal.h $(GENERATED_HEADERS) | $(BUILD_DIR)
 	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(CORE_CFLAGS) $(PKG_CFLAGS) -c -o "$@" "$<"
 
-$(TARGET): $(OBJECTS)
-	$(CC) -o "$@" $(OBJECTS) $(BASE_LDFLAGS) $(LDFLAGS) $(CORE_LIBS) $(PKG_LIBS) $(LDLIBS)
+$(TARGET): $(OBJECTS) $(GEN_OBJECTS)
+	$(CC) -o "$@" $(OBJECTS) $(GEN_OBJECTS) $(BASE_LDFLAGS) $(LDFLAGS) $(CORE_LIBS) $(PKG_LIBS) $(LDLIBS)
 
-$(DAEMON_TARGET): $(DAEMON_OBJECTS)
-	$(CC) -o "$@" $(DAEMON_OBJECTS) $(BASE_LDFLAGS) $(LDFLAGS) $(CORE_LIBS) $(PKG_LIBS) $(LDLIBS)
+$(DAEMON_TARGET): $(DAEMON_OBJECTS) $(GEN_OBJECTS)
+	$(CC) -o "$@" $(DAEMON_OBJECTS) $(GEN_OBJECTS) $(BASE_LDFLAGS) $(LDFLAGS) $(CORE_LIBS) $(PKG_LIBS) $(LDLIBS)
 
 test: $(TARGET) $(DAEMON_TARGET)
 	$(TEST_ENV) ./tests/run.sh "$(abspath $(TARGET))" "$(abspath $(DAEMON_TARGET))"
 
 install: $(TARGET)
 	install -D -m 0755 "$(TARGET)" "$(DESTDIR)$(BINDIR)/synapse-continuity"
+	install -D -m 0755 "$(DAEMON_TARGET)" "$(DESTDIR)$(BINDIR)/synapse-continuityd"
 	install -D -m 0644 README.md "$(DESTDIR)$(DATADIR)/doc/synapse-continuity/README.md"
 	install -D -m 0644 CHANGELOG.md "$(DESTDIR)$(DATADIR)/doc/synapse-continuity/CHANGELOG.md"
 	install -D -m 0644 docs/architecture.md "$(DESTDIR)$(DATADIR)/doc/synapse-continuity/architecture.md"

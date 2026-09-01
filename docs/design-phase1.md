@@ -4,14 +4,16 @@ Status: **design draft; partially implemented**
 Parent: [`docs/architecture.md`](architecture.md)
 
 Implementation status (commit `HEAD`): `state`, `loopback`, `--self-test`, `daemon`,
-`route` CLI commands are implemented in C17 against `libsynapse-core`; the canonical
-state model, framed IPC primitives, sealed `memfd`, the `synapse-continuityd` broker
-daemon and the lease/route plan-apply-rollback model are in `src/state.c`, `src/ipc.c`,
-`src/loopback.c`, `src/daemon.c`, `src/route.c` and `src/client.c`; hostile fixtures
-are in `tests/run.sh`. The daemon authenticates AF_UNIX clients via SO_PEERCRED uid
-and dispatches framed requests over the socket. Live clipboard access, peer
-discovery, canonical-state persistence of leases/routes and external-provider
-mutation remain deferred.
+`route`, `clipboard` CLI commands are implemented in C17 against `libsynapse-core`
+and `libwayland-client`; the canonical state model, framed IPC primitives, sealed
+`memfd`, the `synapse-continuityd` broker daemon, the lease/route plan-apply-rollback
+model and the Wayland clipboard backend scaffold are in `src/state.c`, `src/ipc.c`,
+`src/loopback.c`, `src/daemon.c`, `src/route.c`, `src/clipboard.c` and `src/client.c`;
+hostile fixtures are in `tests/run.sh`. Protocol bindings are generated at build time
+from `protocols/*.xml` via `wayland-scanner`. The daemon authenticates AF_UNIX clients
+via SO_PEERCRED uid and dispatches framed requests over the socket. Live clipboard
+payload read/write, peer discovery, canonical-state persistence of leases/routes and
+external-provider mutation remain deferred.
 
 ## 1. Process boundary
 
