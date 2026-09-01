@@ -1,0 +1,227 @@
+# Synapse Continuity — Phase 1 broker design
+
+Status: **design draft; no implementation yet**  
+Parent: [`docs/architecture.md`](architecture.md)
+
+This document specifies the Phase 1 broker skeleton: framed local IPC, the
+peer/capability/lease/routing state model, canonical state, JSON schemas and the
+hostile/loopback fixtures. Phase 1 adds no live clipboard access, no peer
+discovery and no mutation of KDE Connect, Deskflow, Bluetooth or macOS.
+
+## 1. Process boundary
+
+`synapse-continuityd` is the policy broker. The CLI (`synapse-continuity`) is a
+thin inbound adapter that speaks the same application boundary as the daemon.
+
+```text
+CLI (C17)  --versioned JSON over direct argv / read-only status-->  user
+CLI (C17)  --AF_UNIX framed, SO_PEERCRED, FD passing-->  synapse-continuityd
+synapse-continuityd --policy broker-->
+   +-- adapter-kdeconnect   -> session D-Bus -> kdeconnectd
+   +-- adapter-deskflow     -> systemd D-Bus / config health -> deskflow-core
+   +-- adapter-macos-ssh    -> restricted built-in ssh/pbcopy/pbpaste
+   +-- adapter-https        -> authenticated one-shot browser transfer
+   +-- clipboard-wayland    -> ext-data-control-v1 primary, wlr-data-control-v1 adapter
+```
+
+## 2. IPC framing
+
+Transport: `AF_UNIX` stream, `SOCK_STREAM`, listener socket in the runtime dir
+(`mode 0700`, owner only). Authentication: `SO_PEERCRED` on every accept; the
+daemon trusts only the CLI binary's uid/gid and the invoking session.
+
+Message framing (length-prefixed, little-endian):
+
+```text
+magic   : 4 bytes   "SC1\0"
+version : u8        frame version = 1
+type    : u8        request | response | event
+flags   : u16       bit0 = has_fd, bit1 = final
+seq     : u32       request sequence id (echoed on response)
+length  : u32       length of payload bytes (0..16 MiB)
+payload : length bytes (one or more JSON objects)
+```
+
+Rules:
+
+- Unknown magic or version fails closed (connection rejected).
+- One FD may be attached per frame via `SCM_RIGHTS`. It is a sealed `memfd`
+  (`MFD_ALLOW_SEALING`, `F_SEAL_WRITE`) and carries only the bounded payload
+  bytes. Payload bytes never appear in argv, env, logs, JSON status or history.
+- FDs are bounded (single, sealed, size-capped) and revoked on any protocol
+  violation.
+- Requests are idempotent where possible; a duplicate `seq` with identical
+  revision is a no-op.
+
+## 3. State model
+
+### Peer
+
+Stable opaque Synapse identifier (random 128-bit, base64url) plus explicitly
+linked transport identities. Names, IPs, MACs and paths are display-only and
+never establish identity. Two transport records merge into one physical peer
+only after human confirmation of both fingerprints.
+
+### Capability
+
+Versioned values (from architecture):
+
+```text
+clipboard.text.push/v1   clipboard.text.pull/v1   files.send/v1
+input.pointer/v1         input.keyboard/v1        notifications.receive/v1
+battery.observe/v1       audio.airpods-handoff/v1
+```
+
+Each capability declares `requires`, `provides` and `conflicts`.
+
+### Lease
+
+One adapter may automatically own a capability for one peer and direction.
+Leases are exclusive and versioned. A lease record:
+
+```text
+peerId, capabilityId, direction (push|pull), adapterId, originProof, revision
+```
+
+### Route
+
+A resolved ownership decision: peer + capability + direction + adapter.
+Automatic routing requires an origin-proven lease. Missing origin metadata
+downgrades to manual/one-shot instead of guessing.
+
+## 4. Canonical state
+
+State is a single canonical document, versioned and atomically rewritten:
+
+- stored as JSON in the runtime dir, `mode 0600`, owner only;
+- every write is canonical (stable key order), atomic (temp + rename),
+  revision checked (`revision` counter increments per accepted change);
+- readers reject any document whose `schema` major differs from the running
+  schema; unknown majors fail closed.
+
+Document shape (draft `synapse.continuity.state/v1`):
+
+```json
+{
+  "schema": "synapse.continuity.state/v1",
+  "revision": 0,
+  "peers": [],
+  "leases": [],
+  "routes": [],
+  "adapters": [],
+  "mutationEnabled": false
+}
+```
+
+## 5. JSON schemas (drafts)
+
+All begin with `synapse.continuity.*/v1`; unknown major versions fail closed.
+QML consumes JSON only and never parses human text.
+
+### `synapse.continuity.status/v1`
+
+```json
+{
+  "schema": "synapse.continuity.status/v1",
+  "version": "0.1.0-alpha.1",
+  "mode": "inventory-only",
+  "mutationEnabled": false,
+  "summary": { "providers": 4, "ready": 1, "capabilities": 8 },
+  "providers": [ ... ]
+}
+```
+
+### `synapse.continuity.providers/v1`
+
+Each provider: `id`, `inventorySupported`, `installed`, `ready`, `state`
+(`available`|`installed`|`unavailable`|`not-configured`), `reason` (fixed
+metadata-only code).
+
+### `synapse.continuity.capabilities/v1`
+
+Declares the bounded first-party capability IDs and maturity. Phase 1 marks only
+`device-status/v1` as `inventory-only`; transfer/control capabilities remain
+`planned`.
+
+### `synapse.continuity.peers/v1`
+
+Phase 1: `discoveryEnabled: false`, reason `phase-1-no-discovery`, empty `peers`.
+
+### `synapse.continuity.routes/v1`
+
+Phase 1: `automaticRouting: false`, revision zero, empty `routes`. A route
+schema is published only together with a reviewed plan/apply contract.
+
+## 6. Plan/apply + rollback (draft, Phase 2+)
+
+Mutations require a bounded plan then an explicit apply. A plan:
+
+```text
+schema synapse.continuity.plan/v1
+  id          : random plan id
+  source      : opaque peer id
+  target      : opaque peer id
+  capability  : capability id
+  adapter     : adapter id
+  mimeClass   : fixed class (text|image|file|url|none)
+  byteCount   : bounded count
+  expiry      : monotonic deadline
+  ownership   : lease change (acquire|release|transfer)
+  rollback    : revert steps
+```
+
+Clipboard contents never appear in a plan. Apply requires `--apply <plan-id>
+--revision <n>`; a stale revision fails closed. Rollback restores the prior
+canonical state.
+
+## 7. Loop and conflict prevention
+
+- One automatic route lease per peer, capability and direction.
+- Never route an event back through its recorded origin adapter.
+- Random event IDs and bounded hop count for Synapse-aware transports.
+- In-memory, process-keyed HMAC of MIME plus bytes for short-term duplicate
+  suppression; raw SHA-256 digests are not persisted (short text is
+  dictionary-guessable).
+- Do not rewrite the local clipboard when MIME and bytes are already identical.
+- Bounded echo window; an explicit user send always creates a new event.
+- If origin cannot be proven, downgrade to manual outbound instead of guessing.
+- A route conflict fails closed and is visible in `status`.
+
+## 8. Clipboard backend (Phase 2)
+
+- `ext-data-control-v1` is the primary Synapse-owned backend.
+- `wlr-data-control-unstable-v1` is a compatibility adapter (GTK/GDK toolkits,
+  e.g. LocalSend's pasteboard plugin).
+- Both exposed by the Synapse Hyprland fork (`ProtocolManager.cpp`:
+  `PROTO::dataWlr` v2, `PROTO::extDataDevice` v1).
+- Only one adapter may auto-own the clipboard capability for a peer and
+  direction; ext and wlr never auto-write the same clipboard in parallel.
+- Compare content, not MIME lists (the Deskflow MIME-polling bug).
+
+## 9. Hostile fixtures and loopback
+
+Phase 1 must pass without KDE Connect, Deskflow or a network peer:
+
+- loopback adapter: a simulated peer that exercises send/pull/pause and loop
+  suppression end-to-end;
+- hostile fixtures: bounded PATH, foreign Wayland socket (`../../foreign.sock`),
+  oversized frames, unknown schema majors, invalid UTF-8, secret MIME, NUL data,
+  duplicate `seq`, stale revisions, restart and disconnect.
+
+## 10. Acceptance gates (Phase 1)
+
+- No echo storm with KDE Connect and Deskflow present simultaneously.
+- Same text copied repeatedly remains a valid explicit action.
+- Secrets, invalid UTF-8, NUL data, oversized payloads and unknown MIME fail
+  closed.
+- Restart, disconnect, stale revision and duplicate-peer tests pass.
+- No SSID, address, MAC, path, label or clipboard content enters logs.
+- Deskflow input remains usable when Synapse clipboard routing is disabled.
+- KDE Connect native behavior remains usable when Synapse is stopped.
+
+## Deferred (explicitly out of Phase 1)
+
+- live clipboard payload access;
+- peer discovery, trust and pairing;
+- clipboard/file payload handling;
+- daemon lifecycle, packaging, signing and OS composition.
