@@ -141,6 +141,7 @@ int continuity_print_peers(output_format format);
 int continuity_print_routes(output_format format);
 
 int continuity_state_path(char *buf, size_t cap);
+int continuity_socket_path(char *buf, size_t cap);
 int continuity_state_load_or_init(continuity_state *state, const char *path);
 int continuity_state_load(continuity_state *state, const char *path);
 int continuity_state_save(const continuity_state *state, const char *path);
@@ -153,6 +154,8 @@ int continuity_selftest(void);
 
 int continuity_loopback_run(continuity_loopback_report *report);
 int continuity_print_loopback(const continuity_loopback_report *report, output_format format);
+
+int continuity_client_request(const char *path, const char *command, char *out, size_t cap);
 
 void continuity_usage(FILE *out);
 

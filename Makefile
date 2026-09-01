@@ -31,12 +31,15 @@ LDLIBS ?=
 PKGS = libsystemd
 PKG_CFLAGS = $(shell $(PKG_CONFIG) --cflags $(PKGS))
 PKG_LIBS = $(shell $(PKG_CONFIG) --libs $(PKGS))
-SOURCES = src/main.c src/inventory.c src/output.c src/state.c src/ipc.c src/loopback.c
+SOURCES = src/main.c src/inventory.c src/output.c src/state.c src/ipc.c src/loopback.c src/client.c
+DAEMON_SOURCES = src/daemon.c src/inventory.c src/output.c src/state.c src/ipc.c src/loopback.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
+DAEMON_OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(DAEMON_SOURCES))
 TARGET = $(BUILD_DIR)/synapse-continuity
+DAEMON_TARGET = $(BUILD_DIR)/synapse-continuityd
 
 .PHONY: all clean test install
-all: $(TARGET)
+all: $(TARGET) $(DAEMON_TARGET)
 
 $(BUILD_DIR):
 	install -d -m 0755 "$@"
@@ -47,8 +50,11 @@ $(BUILD_DIR)/%.o: src/%.c src/continuity_internal.h | $(BUILD_DIR)
 $(TARGET): $(OBJECTS)
 	$(CC) -o "$@" $(OBJECTS) $(BASE_LDFLAGS) $(LDFLAGS) $(CORE_LIBS) $(PKG_LIBS) $(LDLIBS)
 
-test: $(TARGET)
-	$(TEST_ENV) ./tests/run.sh "$(abspath $(TARGET))"
+$(DAEMON_TARGET): $(DAEMON_OBJECTS)
+	$(CC) -o "$@" $(DAEMON_OBJECTS) $(BASE_LDFLAGS) $(LDFLAGS) $(CORE_LIBS) $(PKG_LIBS) $(LDLIBS)
+
+test: $(TARGET) $(DAEMON_TARGET)
+	$(TEST_ENV) ./tests/run.sh "$(abspath $(TARGET))" "$(abspath $(DAEMON_TARGET))"
 
 install: $(TARGET)
 	install -D -m 0755 "$(TARGET)" "$(DESTDIR)$(BINDIR)/synapse-continuity"

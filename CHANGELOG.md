@@ -14,6 +14,10 @@
   revisioned, atomic, mode 0600), framed local IPC primitives (AF_UNIX
   `SC1\0` framing, sealed `memfd`), loopback adapter with loop suppression and
   secret/oversized denial, and a `--self-test` gate.
+- Add the `synapse-continuityd` broker daemon: AF_UNIX listener (mode 0700),
+  SO_PEERCRED uid authentication, framed request/response dispatch over the
+  socket, and a `daemon <command>` client subcommand. Unknown commands fail
+  closed with an error frame.
 - Record the clipboard backend protocol split: `ext-data-control-v1` primary,
   `wlr-data-control-unstable-v1` as compatibility adapter.
 

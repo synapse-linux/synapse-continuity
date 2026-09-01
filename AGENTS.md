@@ -7,7 +7,8 @@
   and exclusive keyboard/pointer sharing.
 - Phase 0 is strictly read-only. It may inventory local adapter availability but
   must not pair, connect, start, stop, reload, reconfigure or contact peers.
-- Phase 1 adds the broker skeleton: canonical state, framed IPC primitives and
+- Phase 1 adds the broker skeleton: canonical state, the `synapse-continuityd`
+  daemon (AF_UNIX + SO_PEERCRED + framed IPC), IPC primitives and
   loopback/hostile fixtures. The only write is its own canonical state file
   (`mode 0600`, revisioned, atomic) in the runtime dir; it must never mutate
   external providers, read clipboard content or discover peers.

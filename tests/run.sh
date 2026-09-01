@@ -2,6 +2,7 @@
 set -euo pipefail
 
 binary=${1:?binary path required}
+daemon=${2:-}
 root=$(mktemp -d)
 socket_pid=
 cleanup() {
@@ -9,7 +10,7 @@ cleanup() {
     rm -rf "$root"
 }
 trap cleanup EXIT
-install -d -m 0700 "$root/runtime" "$root/bin"
+install -d -m 0700 "$root/runtime" "$root/bin" "$root/runtime/synapse-continuity"
 for executable in kdeconnect-cli deskflow-core; do
     cat >"$root/bin/$executable" <<'SH'
 #!/usr/bin/env sh
@@ -127,6 +128,42 @@ assert j["paused"] is True
 if printf '%s' "$status" | grep -Fq "$root"; then
     echo 'status leaked a runtime path' >&2
     exit 1
+fi
+
+# daemon broker: SO_PEERCRED + framed IPC + client dispatch
+if [[ -n $daemon ]]; then
+    sock="$root/runtime/synapse-continuity/continuity.sock"
+    env "${env_base[@]}" "$daemon" "$sock" &
+    daemon_pid=$!
+    for _ in $(seq 1 100); do [[ -S $sock ]] && break; sleep 0.02; done
+    [[ -S $sock ]] || { echo 'daemon socket missing' >&2; exit 1; }
+    perms=$(stat -c '%a' "$sock")
+    [[ $perms == '700' ]] || { echo "daemon socket perms $perms != 700" >&2; exit 1; }
+
+    dstatus=$(env "${env_base[@]}" "$binary" daemon status)
+    printf '%s' "$dstatus" | python -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["schema"]=="synapse.continuity.status/v1"
+assert j["mode"]=="inventory-only"
+'
+    dloop=$(env "${env_base[@]}" "$binary" daemon loopback)
+    printf '%s' "$dloop" | python -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["schema"]=="synapse.continuity.loopback/v1"
+assert j["accepted"]==2 and j["suppressed"]==2 and j["denied"]==2
+'
+    # unknown command -> error frame (fail closed, surfaced as error JSON)
+    dunknown=$(env "${env_base[@]}" "$binary" daemon nonsense)
+    printf '%s' "$dunknown" | python -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["schema"]=="synapse.continuity.error/v1"
+assert j["error"]=="unknown-command"
+'
+    kill "$daemon_pid" 2>/dev/null || true
+    wait "$daemon_pid" 2>/dev/null || true
 fi
 
 echo 'synapse-continuity tests: PASS'

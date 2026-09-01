@@ -13,6 +13,7 @@
 
 #define STATE_SCHEMA "synapse.continuity.state/v1"
 #define STATE_SUBDIR "synapse-continuity/state.json"
+#define SOCKET_SUBDIR "synapse-continuity/continuity.sock"
 
 static void json_string_field(const char *key, const char *value) {
     synapse_json_string(stdout, key);
@@ -30,6 +31,16 @@ int continuity_state_path(char *buf, size_t cap) {
     char home[SYNAPSE_PATH_MAX];
     if (synapse_xdg_state_home(home, sizeof(home))) {
         if (snprintf(buf, cap, "%s/%s", home, STATE_SUBDIR) < 0) return -1;
+        return 0;
+    }
+    return -1;
+}
+
+int continuity_socket_path(char *buf, size_t cap) {
+    if (!buf || cap == 0) return -1;
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    if (runtime && runtime[0] == '/' && strnlen(runtime, SYNAPSE_PATH_MAX) < SYNAPSE_PATH_MAX) {
+        if (snprintf(buf, cap, "%s/%s", runtime, SOCKET_SUBDIR) < 0) return -1;
         return 0;
     }
     return -1;

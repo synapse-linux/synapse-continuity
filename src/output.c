@@ -14,6 +14,7 @@ void continuity_usage(FILE *out) {
           "  synapse-continuity routes [--format text|json]\n"
           "  synapse-continuity state [--format text|json]\n"
           "  synapse-continuity loopback [--format text|json]\n"
+          "  synapse-continuity daemon <command>\n"
           "  synapse-continuity --version\n"
           "\nPhase 1 is a broker skeleton: read-only inventory plus the canonical\n"
           "state model and hostile/loopback fixtures. No transfer or mutation\n"
