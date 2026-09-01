@@ -43,6 +43,25 @@ explicit confirmation. One adapter may automatically own a capability for one
 peer and direction. Missing origin metadata disables automatic fan-out instead
 of guessing.
 
+## Clipboard backend protocol
+
+The local Wayland clipboard backend is a first-party capability, not a third-party
+transport. Its protocol choice is split between core and adapter:
+
+- `ext-data-control-v1` is the **primary Synapse-owned backend**. The feature
+  semantics (contracts, policy, loop control, MIME/size limits, secret denial)
+  and the ext path must pass without any other protocol present.
+- `wlr-data-control-unstable-v1` is a **compatibility adapter**. GTK and most
+  toolkits (e.g. LocalSend's pasteboard plugin) still read/write clipboard through
+  `wlr-data-control` via GDK, so wlr must remain available for real interop but
+  never becomes a core path.
+
+Both protocols are exposed by the Synapse Hyprland fork (`ProtocolManager.cpp`:
+`PROTO::dataWlr` v2 and `PROTO::extDataDevice` v1). Only one adapter may
+automatically own the clipboard capability for a peer and direction; ext and wlr
+must not both auto-write the same clipboard. wlr engages only as a compatibility
+fallback, never in parallel automatic routing.
+
 ## Phase 0
 
 The current executable performs local read-only inventory only:
