@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "continuity_internal.h"
 
 #include <synapse/core.h>
@@ -12,8 +12,12 @@ void continuity_usage(FILE *out) {
           "  synapse-continuity capabilities [--format text|json]\n"
           "  synapse-continuity peers [--format text|json]\n"
           "  synapse-continuity routes [--format text|json]\n"
+          "  synapse-continuity state [--format text|json]\n"
+          "  synapse-continuity loopback [--format text|json]\n"
           "  synapse-continuity --version\n"
-          "\nPhase 0 is read-only and implements no transfer or mutation commands.\n",
+          "\nPhase 1 is a broker skeleton: read-only inventory plus the canonical\n"
+          "state model and hostile/loopback fixtures. No transfer or mutation\n"
+          "command is implemented against external providers.\n",
           out);
 }
 

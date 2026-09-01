@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #ifndef SYNAPSE_CONTINUITY_INTERNAL_H
 #define SYNAPSE_CONTINUITY_INTERNAL_H
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
 #ifndef SYNAPSE_CONTINUITY_VERSION
@@ -39,6 +40,98 @@ typedef struct {
 
 extern const continuity_capability continuity_capabilities[CONTINUITY_CAPABILITY_COUNT];
 
+#define CONTINUITY_STATE_MAX_PEERS 16U
+#define CONTINUITY_STATE_MAX_LEASES 32U
+#define CONTINUITY_STATE_MAX_ROUTES 32U
+#define CONTINUITY_PEER_ID_LEN 48U
+#define CONTINUITY_FINGERPRINT_LEN 72U
+#define CONTINUITY_DISPLAY_LEN 128U
+#define CONTINUITY_CAPABILITY_LEN 48U
+#define CONTINUITY_DIRECTION_LEN 8U
+#define CONTINUITY_ADAPTER_LEN 32U
+
+/* State model */
+typedef struct {
+    char peer_id[CONTINUITY_PEER_ID_LEN];
+    char fingerprint[CONTINUITY_FINGERPRINT_LEN];
+    char display[CONTINUITY_DISPLAY_LEN];
+} continuity_peer;
+
+typedef struct {
+    char peer_id[CONTINUITY_PEER_ID_LEN];
+    char capability[CONTINUITY_CAPABILITY_LEN];
+    char direction[CONTINUITY_DIRECTION_LEN];
+    char adapter[CONTINUITY_ADAPTER_LEN];
+    bool origin_proven;
+    uint64_t revision;
+} continuity_lease;
+
+typedef struct {
+    char peer_id[CONTINUITY_PEER_ID_LEN];
+    char capability[CONTINUITY_CAPABILITY_LEN];
+    char direction[CONTINUITY_DIRECTION_LEN];
+    char adapter[CONTINUITY_ADAPTER_LEN];
+} continuity_route;
+
+typedef struct {
+    uint64_t revision;
+    bool mutation_enabled;
+    continuity_peer peers[CONTINUITY_STATE_MAX_PEERS];
+    size_t peer_count;
+    continuity_lease leases[CONTINUITY_STATE_MAX_LEASES];
+    size_t lease_count;
+    continuity_route routes[CONTINUITY_STATE_MAX_ROUTES];
+    size_t route_count;
+} continuity_state;
+
+/* IPC framing */
+#define CONTINUITY_IPC_MAGIC "SC1\0"
+#define CONTINUITY_IPC_VERSION 1U
+#define CONTINUITY_IPC_MAX_LENGTH (16U * 1024U * 1024U)
+#define CONTINUITY_FRAME_HEADER 16U
+
+typedef enum {
+    CONTINUITY_MSG_REQUEST = 1,
+    CONTINUITY_MSG_RESPONSE = 2,
+    CONTINUITY_MSG_EVENT = 3
+} continuity_msg_type;
+
+typedef struct {
+    uint8_t type;
+    uint16_t flags; /* bit0 = has_fd, bit1 = final */
+    uint32_t seq;
+    uint32_t length;
+    const uint8_t *payload;
+} continuity_frame;
+
+/* Loopback adapter */
+#define CONTINUITY_LOOPBACK_MIME_LEN 16U
+#define CONTINUITY_LOOPBACK_BYTE_LIMIT (256U * 1024U)
+
+typedef struct {
+    char peer_id[CONTINUITY_PEER_ID_LEN];
+    char mime_class[CONTINUITY_LOOPBACK_MIME_LEN];
+    uint64_t byte_count;
+    uint64_t mono_us;
+    uint8_t hop_budget;
+    uint64_t hmac[2];
+    bool explicit_user;
+    bool denied;
+    const char *deny_reason;
+} continuity_event;
+
+typedef struct {
+    uint64_t accepted;
+    uint64_t suppressed;
+    uint64_t denied;
+    uint64_t pulls;
+    bool paused;
+    char peer_id[CONTINUITY_PEER_ID_LEN];
+    char fingerprint[CONTINUITY_FINGERPRINT_LEN];
+    char capability[CONTINUITY_CAPABILITY_LEN];
+    char adapter[CONTINUITY_ADAPTER_LEN];
+} continuity_loopback_report;
+
 void continuity_inventory_probe(continuity_inventory *inventory);
 int continuity_parse_format(int argc, char **argv, int start, output_format *format);
 int continuity_print_status(const continuity_inventory *inventory, output_format format);
@@ -46,6 +139,21 @@ int continuity_print_providers(const continuity_inventory *inventory, output_for
 int continuity_print_capabilities(output_format format);
 int continuity_print_peers(output_format format);
 int continuity_print_routes(output_format format);
+
+int continuity_state_path(char *buf, size_t cap);
+int continuity_state_load_or_init(continuity_state *state, const char *path);
+int continuity_state_load(continuity_state *state, const char *path);
+int continuity_state_save(const continuity_state *state, const char *path);
+int continuity_print_state(const continuity_state *state, output_format format);
+
+int continuity_frame_encode(const continuity_frame *frame, uint8_t *buf, size_t cap, size_t *out_len);
+int continuity_frame_decode(const uint8_t *buf, size_t len, continuity_frame *frame);
+int continuity_sealed_memfd(size_t size);
+int continuity_selftest(void);
+
+int continuity_loopback_run(continuity_loopback_report *report);
+int continuity_print_loopback(const continuity_loopback_report *report, output_format format);
+
 void continuity_usage(FILE *out);
 
 #endif

@@ -7,13 +7,20 @@
   and exclusive keyboard/pointer sharing.
 - Phase 0 is strictly read-only. It may inventory local adapter availability but
   must not pair, connect, start, stop, reload, reconfigure or contact peers.
+- Phase 1 adds the broker skeleton: canonical state, framed IPC primitives and
+  loopback/hostile fixtures. The only write is its own canonical state file
+  (`mode 0600`, revisioned, atomic) in the runtime dir; it must never mutate
+  external providers, read clipboard content or discover peers.
 - Build the authoritative core and CLI in C17 against released
   `libsynapse-core`; never copy the core source into this repository.
 - Every command supports useful text and versioned JSON. Unknown schema majors
   fail closed and QML must never parse human text.
 - Clipboard payloads must never enter argv, environment variables, logs,
-  persistent history or JSON status. Future local IPC passes bounded payloads by
-  sealed file descriptor.
+  persistent history or JSON status. Local IPC passes bounded payloads by sealed
+  file descriptor (`memfd`, `F_SEAL_WRITE`).
+- The local Wayland clipboard backend is `ext-data-control-v1` primary with
+  `wlr-data-control-unstable-v1` as a compatibility adapter; only one adapter may
+  auto-own the clipboard capability for a peer and direction.
 - Device names, addresses, MACs, paths and labels are untrusted display data.
   Trust uses opaque IDs and verified transport fingerprints only.
 - Only one adapter may automatically own a capability for a peer and direction.

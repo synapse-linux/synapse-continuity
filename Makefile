@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 CC ?= cc
 PKG_CONFIG ?= pkg-config
 PREFIX ?= /usr
@@ -31,7 +31,7 @@ LDLIBS ?=
 PKGS = libsystemd
 PKG_CFLAGS = $(shell $(PKG_CONFIG) --cflags $(PKGS))
 PKG_LIBS = $(shell $(PKG_CONFIG) --libs $(PKGS))
-SOURCES = src/main.c src/inventory.c src/output.c
+SOURCES = src/main.c src/inventory.c src/output.c src/state.c src/ipc.c src/loopback.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 TARGET = $(BUILD_DIR)/synapse-continuity
 

@@ -2,7 +2,7 @@
 
 ## 0.1.0-alpha.1 — unreleased
 
-- Establish independent GPL-3.0-or-later C17 project.
+- Establish independent MIT C17 project.
 - Add read-only Phase 0 provider inventory for KDE Connect, Deskflow, the local
   Wayland session socket and the planned macOS built-in adapter.
 - Add text and `synapse.continuity.*/v1` JSON output for status, providers,
@@ -10,5 +10,11 @@
 - Declare the full first-party capability suite while keeping every transfer,
   peer-discovery and mutation path disabled.
 - Add deterministic hostile-environment CLI tests.
+- Add Phase 1 broker skeleton: canonical state model (`synapse.continuity.state/v1`,
+  revisioned, atomic, mode 0600), framed local IPC primitives (AF_UNIX
+  `SC1\0` framing, sealed `memfd`), loopback adapter with loop suppression and
+  secret/oversized denial, and a `--self-test` gate.
+- Record the clipboard backend protocol split: `ext-data-control-v1` primary,
+  `wlr-data-control-unstable-v1` as compatibility adapter.
 
 No physical interoperability testing or deployment is included in this version.

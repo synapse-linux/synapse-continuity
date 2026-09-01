@@ -42,7 +42,8 @@ env_base=(
 expect_fail() { if env "${env_base[@]}" "$@" >/dev/null 2>&1; then echo "expected failure: $*" >&2; exit 1; fi; }
 
 "$binary" --version | grep -Fqx 'synapse-continuity 0.1.0-alpha.1'
-"$binary" --help | grep -Fq 'Phase 0 is read-only'
+"$binary" --help | grep -Fq 'Phase 1 is a broker skeleton'
+"$binary" --self-test | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.selftest/v1" and j["framing"]=="pass" and j["memfd"]=="pass"'
 
 status=$(env "${env_base[@]}" "$binary" status --format json)
 printf '%s' "$status" | python -c '
@@ -87,6 +88,41 @@ expect_fail "$binary" status --format yaml
 expect_fail "$binary" status trailing
 expect_fail "$binary" clipboard send
 expect_fail "$binary" pair
+expect_fail "$binary" state --format yaml
+
+# canonical state: read-only init + load, schema, revision, mode 0600
+state=$(env "${env_base[@]}" "$binary" state --format json)
+printf '%s' "$state" | python -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["schema"]=="synapse.continuity.state/v1"
+assert j["revision"]==0
+assert j["peers"]==[] and j["leases"]==[] and j["routes"]==[]
+assert j["mutationEnabled"] is False
+'
+state_path="$root/runtime/synapse-continuity/state.json"
+[[ -f $state_path ]] || { echo 'state file missing' >&2; exit 1; }
+perms=$(stat -c '%a' "$state_path")
+[[ $perms == '600' ]] || { echo "state perms $perms != 600" >&2; exit 1; }
+# hostile: unknown schema major fails closed
+printf '{"schema":"synapse.continuity.state/v9","revision":99}
+' >"$state_path"
+expect_fail env "${env_base[@]}" "$binary" state --format json
+# restore canonical default
+rm -f "$state_path"
+
+# loopback fixture: peer model + loop suppression + secret/oversized denial
+loopback=$(env "${env_base[@]}" "$binary" loopback --format json)
+printf '%s' "$loopback" | python -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["schema"]=="synapse.continuity.loopback/v1"
+assert j["peer"]=={"id":"loopback","fingerprint":"test-fingerprint"}
+assert j["capability"]=="clipboard.text.push/v1"
+assert j["adapter"]=="clipboard-wayland"
+assert j["accepted"]==2 and j["suppressed"]==2 and j["denied"]==2 and j["pulls"]==1
+assert j["paused"] is True
+'
 
 if printf '%s' "$status" | grep -Fq "$root"; then
     echo 'status leaked a runtime path' >&2

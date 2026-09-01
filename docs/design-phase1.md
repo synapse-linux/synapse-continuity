@@ -1,12 +1,14 @@
 # Synapse Continuity — Phase 1 broker design
 
-Status: **design draft; no implementation yet**  
+Status: **design draft; partially implemented**  
 Parent: [`docs/architecture.md`](architecture.md)
 
-This document specifies the Phase 1 broker skeleton: framed local IPC, the
-peer/capability/lease/routing state model, canonical state, JSON schemas and the
-hostile/loopback fixtures. Phase 1 adds no live clipboard access, no peer
-discovery and no mutation of KDE Connect, Deskflow, Bluetooth or macOS.
+Implementation status (commit `HEAD`): `state`, `loopback`, `--self-test` CLI
+commands are implemented in C17 against `libsynapse-core`; the canonical state
+model, framed IPC primitives and sealed `memfd` are in `src/state.c`, `src/ipc.c`
+and `src/loopback.c`; hostile fixtures are in `tests/run.sh`. The `synapse-continuityd`
+daemon, live clipboard access, peer discovery and external-provider mutation
+remain deferred.
 
 ## 1. Process boundary
 

@@ -4,16 +4,21 @@ First-party C17 Continuity capability broker for Synapse. Synapse owns the
 feature contracts and safety policy; KDE Connect, Deskflow, built-in macOS
 SSH/HTTPS and future native protocols are interoperable transport providers.
 
-This repository currently contains **Phase 0 only**: bounded read-only inventory
-and versioned JSON contracts. It does not read clipboard contents, discover
-peers, contact devices, change routes or mutate KDE Connect, Deskflow, Bluetooth,
-networking or macOS.
+This repository currently contains **Phase 1 (broker skeleton)**: bounded read-only
+inventory, versioned JSON contracts, the canonical state model, framed local IPC
+primitives and hostile/loopback fixtures. It does not read clipboard contents,
+discover peers, contact devices, change routes or mutate KDE Connect, Deskflow,
+Bluetooth, networking or macOS. The only write is its own canonical state file
+(`mode 0600`) in the runtime dir; no external state is touched.
 
 ```bash
 make CORE_ROOT=/path/to/staged-libsynapse-core clean all test
 build/synapse-continuity status --format json
 build/synapse-continuity providers --format text
 build/synapse-continuity capabilities --format json
+build/synapse-continuity state --format json
+build/synapse-continuity loopback --format json
+build/synapse-continuity --self-test
 build/synapse-continuity --version
 ```
 
@@ -25,5 +30,6 @@ entire product.
 No live interoperability claim has been made. Physical KDE Connect, Deskflow,
 iPhone, Mac and cross-machine tests remain future acceptance gates.
 
-See [`docs/architecture.md`](docs/architecture.md) and
+See [`docs/architecture.md`](docs/architecture.md),
+[`docs/design-phase1.md`](docs/design-phase1.md) and
 [`docs/json-contracts.md`](docs/json-contracts.md).
