@@ -47,6 +47,17 @@
   peer records into the state file (`peers` array) and saves it (mode 0600).
   Peer records carry the opaque Synapse id and display name only; no verified
   fingerprint is claimed. A missing session bus leaves the state peers empty.
+- Implement clipboard payload read/write over `ext-data-control-v1`: `clipboard
+  write --in <file> --mime <mime>` loads the payload into a sealed memfd
+  (`memfd`, F_SEAL_WRITE|F_SEAL_SHRINK), creates a data source, offers the MIME
+  and sets the selection; `clipboard read --out <file>` receives the selection
+  into a sealed memfd and writes it to the user file. Payloads never appear in
+  argv, env, logs or JSON output (only the destination file and metadata). A
+  missing compositor fails closed (`no-compositor`) without hanging.
+  `clipboard loopback` deterministically exercises the sealed-memfd payload
+  path (seal, copy round-trip, content check) without a compositor. Live
+  payload transfer against a real compositor still requires physical
+  acceptance before any interop claim.
 - Record the clipboard backend protocol split: `ext-data-control-v1` primary,
   `wlr-data-control-unstable-v1` as compatibility adapter.
 

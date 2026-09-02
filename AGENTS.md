@@ -39,6 +39,12 @@
 - The `peers` command syncs discovery into the canonical state `peers` array
   (opaque id + display name only, no verified fingerprint) and saves it; a
   missing session bus leaves the state peers empty.
+- Clipboard payload read/write (`clipboard write/read`) transfers data over
+  `ext-data-control-v1` using sealed memfds: the payload is never placed in
+  argv, env, logs or JSON output, only in a sealed memfd and (for read) the
+  user-chosen destination file. A missing compositor fails closed without
+  hanging. Live transfer against a real compositor must pass physical
+  acceptance before any interop claim.
 - Device names, addresses, MACs, paths and labels are untrusted display data.
   Trust uses opaque IDs and verified transport fingerprints only.
 - Only one adapter may automatically own a capability for a peer and direction.

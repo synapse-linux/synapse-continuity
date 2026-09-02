@@ -1,19 +1,25 @@
 // SPDX-License-Identifier: MIT
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 
 #include "continuity_internal.h"
 
+#include <linux/memfd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/syscall.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 #include <wayland-client.h>
 
 #include "../build/gen/ext-data-control-v1-protocol.h"
 #include "../build/gen/wlr-data-control-unstable-v1-protocol.h"
 
 #define DISPLAY_NAME_LIMIT 128U
+#define CLIPBOARD_MIME_LIMIT 64U
+#define CLIPBOARD_MAX_PAYLOAD (16U * 1024U * 1024U)
 
 typedef struct {
     uint32_t ext_manager;
@@ -46,6 +52,253 @@ static const struct wl_registry_listener registry_listener = {
     .global_remove = global_remove_handler,
 };
 
+static bool scan_ext_ready(void *data);
+
+static int memfd_create_unsealed(void) {
+#ifdef __linux__
+    return (int)syscall(SYS_memfd_create, "synapse-continuity", MFD_ALLOW_SEALING);
+#else
+    return -1;
+#endif
+}
+
+static int memfd_seal(int fd) {
+    return fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK);
+}
+
+int continuity_clipboard_load_file(const char *path, int *fd_out, uint64_t *len_out) {
+    if (!path || !fd_out || !len_out) return -1;
+    int fd = memfd_create_unsealed();
+    if (fd < 0) return -1;
+    int in = open(path, O_RDONLY);
+    if (in < 0) {
+        close(fd);
+        return -1;
+    }
+    uint64_t total = 0;
+    char buf[4096];
+    for (;;) {
+        ssize_t r = read(in, buf, sizeof(buf));
+        if (r < 0) {
+            close(in);
+            close(fd);
+            return -1;
+        }
+        if (r == 0) break;
+        if (total + (uint64_t)r > CLIPBOARD_MAX_PAYLOAD) {
+            close(in);
+            close(fd);
+            return -1;
+        }
+        if (write(fd, buf, (size_t)r) != r) {
+            close(in);
+            close(fd);
+            return -1;
+        }
+        total += (uint64_t)r;
+    }
+    close(in);
+    if (memfd_seal(fd) != 0) {
+        close(fd);
+        return -1;
+    }
+    *fd_out = fd;
+    *len_out = total;
+    return 0;
+}
+
+int continuity_clipboard_copy(int src, uint64_t len, int dst) {
+    char buf[4096];
+    uint64_t remaining = len;
+    if (lseek(src, 0, SEEK_SET) < 0) return -1;
+    while (remaining > 0) {
+        size_t chunk = (remaining < sizeof(buf)) ? (size_t)remaining : sizeof(buf);
+        ssize_t r = read(src, buf, chunk);
+        if (r <= 0) return -1;
+        ssize_t w = write(dst, buf, (size_t)r);
+        if (w != r) return -1;
+        remaining -= (uint64_t)r;
+    }
+    return 0;
+}
+
+/* ---- write path ---- */
+
+typedef struct {
+    int source_fd;
+    uint64_t payload_len;
+    bool send_seen;
+    bool cancelled;
+} write_ctx;
+
+static void source_send_handler(void *data, struct ext_data_control_source_v1 *source,
+                                const char *mime_type, int fd) {
+    (void)source;
+    (void)mime_type;
+    write_ctx *ctx = (write_ctx *)data;
+    (void)continuity_clipboard_copy(ctx->source_fd, ctx->payload_len, fd);
+    close(fd);
+    ctx->send_seen = true;
+}
+
+static void source_cancelled_handler(void *data, struct ext_data_control_source_v1 *source) {
+    (void)source;
+    write_ctx *ctx = (write_ctx *)data;
+    ctx->cancelled = true;
+}
+
+static const struct ext_data_control_source_v1_listener source_listener = {
+    .send = source_send_handler,
+    .cancelled = source_cancelled_handler,
+};
+
+/* ---- read path ---- */
+
+typedef struct {
+    int receive_fd;
+    char mime[CLIPBOARD_MIME_LIMIT];
+    bool offer_seen;
+    bool selection_seen;
+} read_ctx;
+
+static void offer_offer_handler(void *data, struct ext_data_control_offer_v1 *offer, const char *mime_type) {
+    read_ctx *ctx = (read_ctx *)data;
+    snprintf(ctx->mime, sizeof(ctx->mime), "%s", mime_type);
+    if (ctx->receive_fd < 0) {
+        ctx->receive_fd = memfd_create_unsealed();
+        if (ctx->receive_fd >= 0) ext_data_control_offer_v1_receive(offer, mime_type, ctx->receive_fd);
+    }
+    ctx->offer_seen = true;
+}
+
+static const struct ext_data_control_offer_v1_listener offer_listener = {
+    .offer = offer_offer_handler,
+};
+
+static void device_data_offer_handler(void *data, struct ext_data_control_device_v1 *device,
+                                      struct ext_data_control_offer_v1 *offer) {
+    (void)device;
+    read_ctx *ctx = (read_ctx *)data;
+    (void)ext_data_control_offer_v1_add_listener(offer, &offer_listener, ctx);
+}
+
+static void device_selection_handler(void *data, struct ext_data_control_device_v1 *device,
+                                     struct ext_data_control_offer_v1 *offer) {
+    (void)device;
+    (void)offer;
+    read_ctx *ctx = (read_ctx *)data;
+    ctx->selection_seen = true;
+}
+
+static void device_finished_handler(void *data, struct ext_data_control_device_v1 *device) {
+    (void)data;
+    (void)device;
+}
+
+static void device_primary_selection_handler(void *data, struct ext_data_control_device_v1 *device,
+                                             struct ext_data_control_offer_v1 *offer) {
+    (void)data;
+    (void)device;
+    (void)offer;
+}
+
+static const struct ext_data_control_device_v1_listener device_listener = {
+    .data_offer = device_data_offer_handler,
+    .selection = device_selection_handler,
+    .finished = device_finished_handler,
+    .primary_selection = device_primary_selection_handler,
+};
+
+/* ---- bounded dispatch ---- */
+
+static void bounded_dispatch(struct wl_display *wl, int fd, bool (*done)(void *), void *ctx) {
+    struct timespec deadline;
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    deadline.tv_sec += 1;
+    for (;;) {
+        if (done(ctx)) break;
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec > deadline.tv_sec) break;
+        struct pollfd pfd = {.fd = fd, .events = POLLIN, .revents = 0};
+        int r = poll(&pfd, 1, 50);
+        if (r <= 0) break;
+        if (wl_display_dispatch(wl) < 0) break;
+    }
+}
+
+static bool write_done(void *data) {
+    write_ctx *ctx = (write_ctx *)data;
+    return ctx->send_seen || ctx->cancelled;
+}
+
+static bool read_done(void *data) {
+    read_ctx *ctx = (read_ctx *)data;
+    return ctx->selection_seen && ctx->offer_seen;
+}
+
+/* ---- connect/bind helpers ---- */
+
+static int connect_and_bind(global_scan *scan, struct wl_display **wl_out,
+                            struct ext_data_control_manager_v1 **manager_out,
+                            struct ext_data_control_device_v1 **device_out) {
+    if (!scan || !wl_out || !manager_out || !device_out) return -1;
+    const char *display = getenv("WAYLAND_DISPLAY");
+    if (!display || !*display || strnlen(display, DISPLAY_NAME_LIMIT) >= DISPLAY_NAME_LIMIT) return -1;
+
+    struct wl_display *wl = wl_display_connect(display);
+    if (!wl) return -1;
+    struct wl_registry *registry = wl_display_get_registry(wl);
+    if (!registry) {
+        wl_display_disconnect(wl);
+        return -1;
+    }
+    memset(scan, 0, sizeof(*scan));
+    wl_registry_add_listener(registry, &registry_listener, scan);
+
+    int fd = wl_display_get_fd(wl);
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    bounded_dispatch(wl, fd, (bool (*)(void *))scan_ext_ready, scan);
+
+    if (scan->ext_manager == 0) {
+        wl_display_disconnect(wl);
+        return -1;
+    }
+    struct ext_data_control_manager_v1 *manager =
+        wl_registry_bind(registry, scan->ext_manager, &ext_data_control_manager_v1_interface, 1);
+    struct wl_seat *seat = scan->seat ? wl_registry_bind(registry, scan->seat, &wl_seat_interface, 1) : NULL;
+    if (!manager || !seat) {
+        if (manager) ext_data_control_manager_v1_destroy(manager);
+        if (seat) wl_seat_destroy(seat);
+        wl_display_disconnect(wl);
+        return -1;
+    }
+    struct ext_data_control_device_v1 *device = ext_data_control_manager_v1_get_data_device(manager, seat);
+    if (!device) {
+        ext_data_control_manager_v1_destroy(manager);
+        wl_seat_destroy(seat);
+        wl_display_disconnect(wl);
+        return -1;
+    }
+    *wl_out = wl;
+    *manager_out = manager;
+    *device_out = device;
+    return 0;
+}
+
+static bool scan_ext_ready(void *data) {
+    global_scan *scan = (global_scan *)data;
+    return scan->ext_manager != 0;
+}
+
+static void disconnect_all(struct wl_display *wl, struct ext_data_control_manager_v1 *manager,
+                           struct ext_data_control_device_v1 *device) {
+    if (device) ext_data_control_device_v1_destroy(device);
+    if (manager) ext_data_control_manager_v1_destroy(manager);
+    if (wl) wl_display_disconnect(wl);
+}
+
 int continuity_clipboard_probe(continuity_clipboard_status *out) {
     if (!out) return -1;
     memset(out, 0, sizeof(*out));
@@ -76,23 +329,10 @@ int continuity_clipboard_probe(continuity_clipboard_status *out) {
     }
     wl_registry_add_listener(registry, &registry_listener, &scan);
 
-    /* bounded dispatch: never block forever on a non-compositor socket */
     int fd = wl_display_get_fd(wl);
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-    struct timespec deadline;
-    clock_gettime(CLOCK_MONOTONIC, &deadline);
-    deadline.tv_sec += 1;
-    for (;;) {
-        if (scan.ext_manager != 0 || scan.wlr_manager != 0) break;
-        struct timespec now;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        if (now.tv_sec > deadline.tv_sec) break;
-        struct pollfd pfd = {.fd = fd, .events = POLLIN, .revents = 0};
-        int r = poll(&pfd, 1, 50);
-        if (r <= 0) break;
-        if (wl_display_dispatch(wl) < 0) break;
-    }
+    bounded_dispatch(wl, fd, (bool (*)(void *))scan_ext_ready, &scan);
 
     if (scan.ext_manager == 0 && scan.wlr_manager == 0) {
         wl_display_disconnect(wl);
@@ -115,7 +355,6 @@ int continuity_clipboard_probe(continuity_clipboard_status *out) {
     }
 
     if (!manager) {
-        /* only the wlr adapter is present: report it as the compatibility adapter */
         out->ready = true;
         snprintf(out->reason, sizeof(out->reason), "%s", "wlr-adapter-available");
         wl_display_disconnect(wl);
@@ -135,10 +374,138 @@ int continuity_clipboard_probe(continuity_clipboard_status *out) {
 
     out->ready = true;
     snprintf(out->reason, sizeof(out->reason), "%s", "manager-bound");
-    if (device) ext_data_control_device_v1_destroy(device);
-    if (manager) ext_data_control_manager_v1_destroy(manager);
-    if (seat) wl_seat_destroy(seat);
-    wl_display_disconnect(wl);
+    disconnect_all(wl, manager, device);
+    return 0;
+}
+
+int continuity_clipboard_write(const char *mime, int payload_fd, uint64_t payload_len,
+                               continuity_clipboard_status *out) {
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+    snprintf(out->protocol, sizeof(out->protocol), "%s", "ext-data-control-v1");
+    if (!mime || !*mime || payload_fd < 0 || payload_len > CLIPBOARD_MAX_PAYLOAD) {
+        out->ready = false;
+        snprintf(out->reason, sizeof(out->reason), "%s", "invalid-input");
+        return 0;
+    }
+
+    struct wl_display *wl = NULL;
+    struct ext_data_control_manager_v1 *manager = NULL;
+    struct ext_data_control_device_v1 *device = NULL;
+    global_scan scan;
+    if (connect_and_bind(&scan, &wl, &manager, &device) != 0) {
+        out->ready = false;
+        snprintf(out->reason, sizeof(out->reason), "%s", "no-compositor");
+        return 0;
+    }
+
+    struct ext_data_control_source_v1 *source = ext_data_control_manager_v1_create_data_source(manager);
+    if (!source) {
+        disconnect_all(wl, manager, device);
+        out->ready = false;
+        snprintf(out->reason, sizeof(out->reason), "%s", "source-failed");
+        return 0;
+    }
+    ext_data_control_source_v1_offer(source, mime);
+
+    write_ctx ctx = {.source_fd = payload_fd, .payload_len = payload_len, .send_seen = false, .cancelled = false};
+    (void)ext_data_control_source_v1_add_listener(source, &source_listener, &ctx);
+    ext_data_control_device_v1_set_selection(device, source);
+
+    int fd = wl_display_get_fd(wl);
+    bounded_dispatch(wl, fd, write_done, &ctx);
+
+    if (!ctx.send_seen) {
+        ext_data_control_source_v1_destroy(source);
+        disconnect_all(wl, manager, device);
+        out->ready = false;
+        snprintf(out->reason, sizeof(out->reason), "%s", "no-transfer");
+        return 0;
+    }
+
+    ext_data_control_source_v1_destroy(source);
+    disconnect_all(wl, manager, device);
+    out->ready = true;
+    snprintf(out->reason, sizeof(out->reason), "%s", "written");
+    return 0;
+}
+
+int continuity_clipboard_read(const char *mime, int *payload_fd, uint64_t *len_out, char *mime_out,
+                              size_t mime_cap, continuity_clipboard_status *out) {
+    if (!out || !payload_fd || !len_out || !mime_out) return -1;
+    memset(out, 0, sizeof(*out));
+    snprintf(out->protocol, sizeof(out->protocol), "%s", "ext-data-control-v1");
+    *payload_fd = -1;
+    *len_out = 0;
+    mime_out[0] = '\0';
+
+    struct wl_display *wl = NULL;
+    struct ext_data_control_manager_v1 *manager = NULL;
+    struct ext_data_control_device_v1 *device = NULL;
+    global_scan scan;
+    if (connect_and_bind(&scan, &wl, &manager, &device) != 0) {
+        out->ready = false;
+        snprintf(out->reason, sizeof(out->reason), "%s", "no-compositor");
+        return 0;
+    }
+
+    read_ctx ctx = {.receive_fd = -1, .mime = {0}, .offer_seen = false, .selection_seen = false};
+    (void)ext_data_control_device_v1_add_listener(device, &device_listener, &ctx);
+
+    int fd = wl_display_get_fd(wl);
+    bounded_dispatch(wl, fd, read_done, &ctx);
+
+    if (!ctx.selection_seen || ctx.receive_fd < 0) {
+        if (ctx.receive_fd >= 0) close(ctx.receive_fd);
+        disconnect_all(wl, manager, device);
+        out->ready = false;
+        snprintf(out->reason, sizeof(out->reason), "%s", "no-selection");
+        return 0;
+    }
+
+    /* wait for the compositor to write the payload into the receive fd */
+    struct timespec deadline;
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    deadline.tv_sec += 1;
+    for (;;) {
+        struct pollfd pfd = {.fd = ctx.receive_fd, .events = POLLIN, .revents = 0};
+        int r = poll(&pfd, 1, 50);
+        if (r > 0) break;
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec > deadline.tv_sec) break;
+    }
+
+    uint64_t total = 0;
+    char buf[4096];
+    for (;;) {
+        ssize_t r = read(ctx.receive_fd, buf, sizeof(buf));
+        if (r < 0) break;
+        if (r == 0) break;
+        total += (uint64_t)r;
+    }
+    if (total == 0) {
+        close(ctx.receive_fd);
+        disconnect_all(wl, manager, device);
+        out->ready = false;
+        snprintf(out->reason, sizeof(out->reason), "%s", "empty");
+        return 0;
+    }
+
+    if (memfd_seal(ctx.receive_fd) != 0) {
+        close(ctx.receive_fd);
+        disconnect_all(wl, manager, device);
+        out->ready = false;
+        snprintf(out->reason, sizeof(out->reason), "%s", "seal-failed");
+        return 0;
+    }
+
+    snprintf(mime_out, mime_cap, "%s", ctx.mime[0] ? ctx.mime : (mime ? mime : "text/plain"));
+    *payload_fd = ctx.receive_fd;
+    *len_out = total;
+    disconnect_all(wl, manager, device);
+    out->ready = true;
+    snprintf(out->reason, sizeof(out->reason), "%s", "read");
     return 0;
 }
 
@@ -152,5 +519,58 @@ int continuity_print_clipboard(const continuity_clipboard_status *out, output_fo
     printf("clipboard backend: %s\n", out->ready ? "ready" : "not ready");
     printf("protocol: %s\n", out->protocol);
     printf("reason: %s\n", out->reason);
+    return 0;
+}
+
+int continuity_clipboard_loopback(continuity_clipboard_loopback_report *report) {
+    if (!report) return -1;
+    memset(report, 0, sizeof(*report));
+    const char payload[] = "clipboard-payload";
+    const size_t payload_len = sizeof(payload) - 1;
+
+    int fd = memfd_create_unsealed();
+    if (fd < 0) return -1;
+    if (write(fd, payload, payload_len) != (ssize_t)payload_len) {
+        close(fd);
+        return -1;
+    }
+    if (memfd_seal(fd) != 0) {
+        close(fd);
+        return -1;
+    }
+    report->sealed_ok = true;
+
+    int out = memfd_create_unsealed();
+    if (out < 0) {
+        close(fd);
+        return -1;
+    }
+    report->copy_ok = continuity_clipboard_copy(fd, payload_len, out) == 0;
+
+    char buf[64];
+    if (lseek(out, 0, SEEK_SET) < 0) {
+        close(fd);
+        close(out);
+        return -1;
+    }
+    ssize_t r = read(out, buf, sizeof(buf));
+    report->content_ok = (r == (ssize_t)payload_len && memcmp(buf, payload, payload_len) == 0);
+
+    close(fd);
+    close(out);
+    return 0;
+}
+
+int continuity_print_clipboard_loopback(const continuity_clipboard_loopback_report *report, output_format format) {
+    if (!report) return -1;
+    if (format == OUTPUT_JSON) {
+        printf("{\"schema\":\"synapse.continuity.clipboard-loopback/v1\",\"sealed\":%s,\"copy\":%s,\"content\":%s}\n",
+               report->sealed_ok ? "true" : "false", report->copy_ok ? "true" : "false",
+               report->content_ok ? "true" : "false");
+        return 0;
+    }
+    printf("sealed memfd: %s\n", report->sealed_ok ? "ok" : "failed");
+    printf("copy: %s\n", report->copy_ok ? "ok" : "failed");
+    printf("content: %s\n", report->content_ok ? "ok" : "mismatch");
     return 0;
 }

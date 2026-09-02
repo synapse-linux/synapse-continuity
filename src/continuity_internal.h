@@ -162,6 +162,22 @@ typedef struct {
 } continuity_clipboard_status;
 
 typedef struct {
+    bool sealed_ok;
+    bool copy_ok;
+    bool content_ok;
+} continuity_clipboard_loopback_report;
+
+int continuity_clipboard_probe(continuity_clipboard_status *out);
+int continuity_clipboard_write(const char *mime, int payload_fd, uint64_t payload_len,
+                               continuity_clipboard_status *out);
+int continuity_clipboard_read(const char *mime, int *payload_fd, uint64_t *len_out, char *mime_out,
+                              size_t mime_cap, continuity_clipboard_status *out);
+int continuity_clipboard_load_file(const char *path, int *fd_out, uint64_t *len_out);
+int continuity_clipboard_copy(int src, uint64_t len, int dst);
+int continuity_clipboard_loopback(continuity_clipboard_loopback_report *report);
+int continuity_print_clipboard_loopback(const continuity_clipboard_loopback_report *report, output_format format);
+
+typedef struct {
     char peer_id[CONTINUITY_PEER_ID_LEN];
     char transport[64];
     char display[CONTINUITY_DISPLAY_LEN];

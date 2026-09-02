@@ -20,8 +20,11 @@ without a session bus. Leases, routes and plans persist in the canonical state f
 and save atomically across processes, plans carry an expiry, and apply rejects
 expired, stale-revision and conflicting plans. The `peers` command syncs KDE Connect
 discovery into the state `peers` array (opaque id + display name only, no verified
-fingerprint). Live clipboard payload read/write, pairing and external-provider
-mutation remain deferred.
+fingerprint). Clipboard payload read/write (`clipboard write/read`) transfers data
+over `ext-data-control-v1` via sealed memfds — payloads never in argv/env/logs/JSON —
+and fails closed without a compositor; `clipboard loopback` deterministically tests
+the sealed-memfd payload path. Live clipboard transfer against a real compositor and
+external-provider mutation remain deferred pending physical acceptance.
 
 ## 1. Process boundary
 

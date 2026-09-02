@@ -5,6 +5,8 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 static const char *route_arg(int argc, char **argv, int start, const char *key) {
     for (int i = start; i + 1 < argc; i++)
@@ -125,6 +127,69 @@ int main(int argc, char **argv) {
         }
         fputs("synapse-continuity: unknown route subcommand\n", stderr);
         return 2;
+    }
+
+    if (strcmp(argv[1], "clipboard") == 0 && argc >= 3 && strcmp(argv[2], "loopback") == 0) {
+        continuity_clipboard_loopback_report report;
+        if (continuity_clipboard_loopback(&report) != 0) {
+            fputs("synapse-continuity: clipboard loopback failed\n", stderr);
+            return 2;
+        }
+        return continuity_print_clipboard_loopback(&report, OUTPUT_JSON);
+    }
+    if (strcmp(argv[1], "clipboard") == 0 && argc >= 3 && strcmp(argv[2], "write") == 0) {
+        const char *in = route_arg(argc, argv, 3, "--in");
+        const char *mime = route_arg(argc, argv, 3, "--mime");
+        if (!in || !mime) {
+            fputs("synapse-continuity: clipboard write requires --in <file> --mime <mime>\n", stderr);
+            return 2;
+        }
+        int payload_fd = -1;
+        uint64_t payload_len = 0;
+        if (continuity_clipboard_load_file(in, &payload_fd, &payload_len) != 0) {
+            fputs("synapse-continuity: cannot load clipboard payload\n", stderr);
+            return 2;
+        }
+        continuity_clipboard_status status;
+        if (continuity_clipboard_write(mime, payload_fd, payload_len, &status) != 0) {
+            close(payload_fd);
+            fputs("synapse-continuity: clipboard write failed\n", stderr);
+            return 2;
+        }
+        close(payload_fd);
+        return continuity_print_clipboard(&status, OUTPUT_JSON);
+    }
+    if (strcmp(argv[1], "clipboard") == 0 && argc >= 3 && strcmp(argv[2], "read") == 0) {
+        const char *out_path = route_arg(argc, argv, 3, "--out");
+        const char *mime = route_arg(argc, argv, 3, "--mime");
+        if (!out_path) {
+            fputs("synapse-continuity: clipboard read requires --out <file>\n", stderr);
+            return 2;
+        }
+        continuity_clipboard_status status;
+        int payload_fd = -1;
+        uint64_t payload_len = 0;
+        char mime_out[64];
+        if (continuity_clipboard_read(mime ? mime : "text/plain;charset=utf-8", &payload_fd, &payload_len,
+                                      mime_out, sizeof(mime_out), &status) != 0) {
+            fputs("synapse-continuity: clipboard read failed\n", stderr);
+            return 2;
+        }
+        if (status.ready && payload_fd >= 0) {
+            int dst = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (dst < 0 || continuity_clipboard_copy(payload_fd, payload_len, dst) != 0) {
+                if (dst >= 0) close(dst);
+                close(payload_fd);
+                fputs("synapse-continuity: cannot write clipboard output\n", stderr);
+                return 2;
+            }
+            close(dst);
+            close(payload_fd);
+            printf("{\"schema\":\"synapse.continuity.clipboard.read/v1\",\"ready\":true,\"mime\":\"%s\",\"bytes\":%llu}\n",
+                   mime_out, (unsigned long long)payload_len);
+            return 0;
+        }
+        return continuity_print_clipboard(&status, OUTPUT_JSON);
     }
 
     output_format format;

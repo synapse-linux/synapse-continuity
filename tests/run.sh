@@ -90,6 +90,18 @@ printf '%s' "$hostile" | python -c 'import json,sys;j=json.load(sys.stdin);p={x[
 clip=$(env "${env_base[@]}" "$binary" clipboard --format json)
 printf '%s' "$clip" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.clipboard/v1" and j["ready"] is False'
 
+# clipboard read/write payload: hostile env, no compositor -> fail closed, no hang
+printf 'payload-bytes' > "$root/clip-in.txt"
+w=$(env "${env_base[@]}" "$binary" clipboard write --in "$root/clip-in.txt" --mime 'text/plain;charset=utf-8')
+printf '%s' "$w" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.clipboard/v1" and j["ready"] is False and j["reason"]=="no-compositor"'
+r=$(env "${env_base[@]}" "$binary" clipboard read --out "$root/clip-out.txt")
+printf '%s' "$r" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.clipboard/v1" and j["ready"] is False'
+[[ ! -e "$root/clip-out.txt" ]]
+
+# clipboard sealed-payload loopback (no compositor needed): sealed memfd -> copy -> content
+lb=$(env "${env_base[@]}" "$binary" clipboard loopback)
+printf '%s' "$lb" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.clipboard-loopback/v1" and j["sealed"] is True and j["copy"] is True and j["content"] is True'
+
 expect_fail "$binary"
 expect_fail "$binary" status --format yaml
 expect_fail "$binary" status trailing
