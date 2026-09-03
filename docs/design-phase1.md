@@ -23,8 +23,11 @@ discovery into the state `peers` array (opaque id + display name only, no verifi
 fingerprint). Clipboard payload read/write (`clipboard write/read`) transfers data
 over `ext-data-control-v1` via sealed memfds — payloads never in argv/env/logs/JSON —
 and fails closed without a compositor; `clipboard loopback` deterministically tests
-the sealed-memfd payload path. Live clipboard transfer against a real compositor and
-external-provider mutation remain deferred pending physical acceptance.
+the sealed-memfd payload path. Physical acceptance passed on a real compositor
+(KWin + ext-data-control-v1): a local write->read round-trip returned the identical
+payload, with the read surviving the desktop clipboard manager re-grabbing the
+selection. Cross-device clipboard transfer to a paired peer and external-provider
+mutation remain deferred pending pairing.
 
 ## 1. Process boundary
 

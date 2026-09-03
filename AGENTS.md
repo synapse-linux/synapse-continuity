@@ -43,8 +43,14 @@
   `ext-data-control-v1` using sealed memfds: the payload is never placed in
   argv, env, logs or JSON output, only in a sealed memfd and (for read) the
   user-chosen destination file. A missing compositor fails closed without
-  hanging. Live transfer against a real compositor must pass physical
-  acceptance before any interop claim.
+  hanging.
+- Physical acceptance passed on a real compositor (KWin, `ext-data-control-v1`
+  name 16): a local write->read round-trip returned the identical payload
+  (MATCH). The registry scan flushes the bind so globals arrive without a
+  blocking roundtrip; the write serves its source for a bounded window; the
+  read dispatches continuously and receives on the current selection, so it
+  survives the desktop clipboard manager re-grabbing the selection. Cross-device
+  transfer to a peer still requires pairing (no paired KDE Connect device yet).
 - Device names, addresses, MACs, paths and labels are untrusted display data.
   Trust uses opaque IDs and verified transport fingerprints only.
 - Only one adapter may automatically own a capability for a peer and direction.

@@ -55,9 +55,14 @@
   argv, env, logs or JSON output (only the destination file and metadata). A
   missing compositor fails closed (`no-compositor`) without hanging.
   `clipboard loopback` deterministically exercises the sealed-memfd payload
-  path (seal, copy round-trip, content check) without a compositor. Live
-  payload transfer against a real compositor still requires physical
-  acceptance before any interop claim.
+  path (seal, copy round-trip, content check) without a compositor.
+- Physical acceptance on a real compositor (KWin + ext-data-control-v1): the
+  registry scan now flushes the registry bind (`wl_display_flush`) so globals
+  arrive without a blocking roundtrip, and the write serves the source for a
+  bounded 5s window (it must stay alive to answer `send` requests). The read
+  dispatches continuously and receives on the current selection, so it survives
+  the desktop clipboard manager re-grabbing the selection. Verified round-trip:
+  write `SYNAPSE-CLIP-TEST-42` -> read returns the same 20 bytes (MATCH).
 - Record the clipboard backend protocol split: `ext-data-control-v1` primary,
   `wlr-data-control-unstable-v1` as compatibility adapter.
 

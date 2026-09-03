@@ -162,12 +162,9 @@ typedef struct {
 } read_ctx;
 
 static void offer_offer_handler(void *data, struct ext_data_control_offer_v1 *offer, const char *mime_type) {
+    (void)offer;
+    (void)mime_type;
     read_ctx *ctx = (read_ctx *)data;
-    snprintf(ctx->mime, sizeof(ctx->mime), "%s", mime_type);
-    if (ctx->receive_fd < 0) {
-        ctx->receive_fd = memfd_create_unsealed();
-        if (ctx->receive_fd >= 0) ext_data_control_offer_v1_receive(offer, mime_type, ctx->receive_fd);
-    }
     ctx->offer_seen = true;
 }
 
@@ -185,9 +182,13 @@ static void device_data_offer_handler(void *data, struct ext_data_control_device
 static void device_selection_handler(void *data, struct ext_data_control_device_v1 *device,
                                      struct ext_data_control_offer_v1 *offer) {
     (void)device;
-    (void)offer;
     read_ctx *ctx = (read_ctx *)data;
     ctx->selection_seen = true;
+    if (offer && ctx->receive_fd < 0) {
+        ctx->receive_fd = memfd_create_unsealed();
+        if (ctx->receive_fd >= 0)
+            ext_data_control_offer_v1_receive(offer, ctx->mime[0] ? ctx->mime : "text/plain", ctx->receive_fd);
+    }
 }
 
 static void device_finished_handler(void *data, struct ext_data_control_device_v1 *device) {
@@ -211,10 +212,10 @@ static const struct ext_data_control_device_v1_listener device_listener = {
 
 /* ---- bounded dispatch ---- */
 
-static void bounded_dispatch(struct wl_display *wl, int fd, bool (*done)(void *), void *ctx) {
+static void bounded_dispatch(struct wl_display *wl, int fd, bool (*done)(void *), void *ctx, int seconds) {
     struct timespec deadline;
     clock_gettime(CLOCK_MONOTONIC, &deadline);
-    deadline.tv_sec += 1;
+    deadline.tv_sec += seconds;
     for (;;) {
         if (done(ctx)) break;
         struct timespec now;
@@ -222,19 +223,15 @@ static void bounded_dispatch(struct wl_display *wl, int fd, bool (*done)(void *)
         if (now.tv_sec > deadline.tv_sec) break;
         struct pollfd pfd = {.fd = fd, .events = POLLIN, .revents = 0};
         int r = poll(&pfd, 1, 50);
-        if (r <= 0) break;
-        if (wl_display_dispatch(wl) < 0) break;
+        if (r > 0) {
+            if (wl_display_dispatch(wl) < 0) break;
+        }
     }
 }
 
 static bool write_done(void *data) {
     write_ctx *ctx = (write_ctx *)data;
-    return ctx->send_seen || ctx->cancelled;
-}
-
-static bool read_done(void *data) {
-    read_ctx *ctx = (read_ctx *)data;
-    return ctx->selection_seen && ctx->offer_seen;
+    return ctx->cancelled;
 }
 
 /* ---- connect/bind helpers ---- */
@@ -255,11 +252,12 @@ static int connect_and_bind(global_scan *scan, struct wl_display **wl_out,
     }
     memset(scan, 0, sizeof(*scan));
     wl_registry_add_listener(registry, &registry_listener, scan);
+    (void)wl_display_flush(wl);
 
     int fd = wl_display_get_fd(wl);
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-    bounded_dispatch(wl, fd, (bool (*)(void *))scan_ext_ready, scan);
+    bounded_dispatch(wl, fd, (bool (*)(void *))scan_ext_ready, scan, 1);
 
     if (scan->ext_manager == 0) {
         wl_display_disconnect(wl);
@@ -281,6 +279,7 @@ static int connect_and_bind(global_scan *scan, struct wl_display **wl_out,
         wl_display_disconnect(wl);
         return -1;
     }
+    (void)wl_display_flush(wl);
     *wl_out = wl;
     *manager_out = manager;
     *device_out = device;
@@ -328,11 +327,12 @@ int continuity_clipboard_probe(continuity_clipboard_status *out) {
         return 0;
     }
     wl_registry_add_listener(registry, &registry_listener, &scan);
+    (void)wl_display_flush(wl);
 
     int fd = wl_display_get_fd(wl);
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-    bounded_dispatch(wl, fd, (bool (*)(void *))scan_ext_ready, &scan);
+    bounded_dispatch(wl, fd, (bool (*)(void *))scan_ext_ready, &scan, 1);
 
     if (scan.ext_manager == 0 && scan.wlr_manager == 0) {
         wl_display_disconnect(wl);
@@ -411,22 +411,30 @@ int continuity_clipboard_write(const char *mime, int payload_fd, uint64_t payloa
     write_ctx ctx = {.source_fd = payload_fd, .payload_len = payload_len, .send_seen = false, .cancelled = false};
     (void)ext_data_control_source_v1_add_listener(source, &source_listener, &ctx);
     ext_data_control_device_v1_set_selection(device, source);
+    (void)wl_display_flush(wl);
 
     int fd = wl_display_get_fd(wl);
-    bounded_dispatch(wl, fd, write_done, &ctx);
+    bounded_dispatch(wl, fd, write_done, &ctx, 5);
 
-    if (!ctx.send_seen) {
+    if (ctx.send_seen) {
+        ext_data_control_source_v1_destroy(source);
+        disconnect_all(wl, manager, device);
+        out->ready = true;
+        snprintf(out->reason, sizeof(out->reason), "%s", "written");
+        return 0;
+    }
+    if (ctx.cancelled) {
         ext_data_control_source_v1_destroy(source);
         disconnect_all(wl, manager, device);
         out->ready = false;
-        snprintf(out->reason, sizeof(out->reason), "%s", "no-transfer");
+        snprintf(out->reason, sizeof(out->reason), "%s", "cancelled");
         return 0;
     }
 
     ext_data_control_source_v1_destroy(source);
     disconnect_all(wl, manager, device);
     out->ready = true;
-    snprintf(out->reason, sizeof(out->reason), "%s", "written");
+    snprintf(out->reason, sizeof(out->reason), "%s", "set");
     return 0;
 }
 
@@ -450,45 +458,89 @@ int continuity_clipboard_read(const char *mime, int *payload_fd, uint64_t *len_o
     }
 
     read_ctx ctx = {.receive_fd = -1, .mime = {0}, .offer_seen = false, .selection_seen = false};
+    if (mime && *mime) snprintf(ctx.mime, sizeof(ctx.mime), "%s", mime);
     (void)ext_data_control_device_v1_add_listener(device, &device_listener, &ctx);
 
-    int fd = wl_display_get_fd(wl);
-    bounded_dispatch(wl, fd, read_done, &ctx);
+    int wfd = wl_display_get_fd(wl);
+    int wflags = fcntl(wfd, F_GETFL, 0);
+    if (wflags >= 0) (void)fcntl(wfd, F_SETFL, wflags | O_NONBLOCK);
 
-    if (!ctx.selection_seen || ctx.receive_fd < 0) {
-        if (ctx.receive_fd >= 0) close(ctx.receive_fd);
-        disconnect_all(wl, manager, device);
-        out->ready = false;
-        snprintf(out->reason, sizeof(out->reason), "%s", "no-selection");
-        return 0;
-    }
-
-    /* wait for the compositor to write the payload into the receive fd */
     struct timespec deadline;
     clock_gettime(CLOCK_MONOTONIC, &deadline);
-    deadline.tv_sec += 1;
+    deadline.tv_sec += 3;
+
+    uint64_t total = 0;
+    int saw_selection = 0;
     for (;;) {
-        struct pollfd pfd = {.fd = ctx.receive_fd, .events = POLLIN, .revents = 0};
-        int r = poll(&pfd, 1, 50);
-        if (r > 0) break;
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
         if (now.tv_sec > deadline.tv_sec) break;
+
+        /* dispatch events for up to 200ms; selection handler issues receive */
+        struct timespec d2 = now;
+        d2.tv_nsec += 200000000L;
+        if (d2.tv_nsec >= 1000000000L) {
+            d2.tv_sec += 1;
+            d2.tv_nsec -= 1000000000L;
+        }
+        for (;;) {
+            struct timespec t;
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            if (t.tv_sec > d2.tv_sec || (t.tv_sec == d2.tv_sec && t.tv_nsec >= d2.tv_nsec)) break;
+            struct pollfd p = {.fd = wfd, .events = POLLIN, .revents = 0};
+            int r = poll(&p, 1, 50);
+            if (r > 0) {
+                if (wl_display_dispatch(wl) < 0) break;
+            }
+        }
+
+        if (ctx.receive_fd < 0) {
+            if (!ctx.selection_seen) {
+                /* no selection available yet */
+                continue;
+            }
+            continue;
+        }
+        saw_selection = 1;
+
+        /* flush the receive request, then poll the fd for the compositor's write */
+        (void)wl_display_flush(wl);
+        struct timespec d3;
+        clock_gettime(CLOCK_MONOTONIC, &d3);
+        d3.tv_nsec += 100000000L;
+        if (d3.tv_nsec >= 1000000000L) {
+            d3.tv_sec += 1;
+            d3.tv_nsec -= 1000000000L;
+        }
+        for (;;) {
+            struct timespec t;
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            if (t.tv_sec > d3.tv_sec || (t.tv_sec == d3.tv_sec && t.tv_nsec >= d3.tv_nsec)) break;
+            struct pollfd pf = {.fd = ctx.receive_fd, .events = POLLIN, .revents = 0};
+            int pr = poll(&pf, 1, 50);
+            if (pr > 0) break;
+        }
+
+        char buf[4096];
+        off_t e = lseek(ctx.receive_fd, 0, SEEK_END);
+        lseek(ctx.receive_fd, 0, SEEK_SET);
+        for (;;) {
+            ssize_t r = read(ctx.receive_fd, buf, sizeof(buf));
+            if (r < 0) break;
+            if (r == 0) break;
+            total += (uint64_t)r;
+        }
+        (void)e;
+        if (total > 0) break;
+
+        /* no data yet: keep the fd for the current selection, await newer events */
     }
 
-    uint64_t total = 0;
-    char buf[4096];
-    for (;;) {
-        ssize_t r = read(ctx.receive_fd, buf, sizeof(buf));
-        if (r < 0) break;
-        if (r == 0) break;
-        total += (uint64_t)r;
-    }
-    if (total == 0) {
-        close(ctx.receive_fd);
+    if (!saw_selection || total == 0) {
+        if (ctx.receive_fd >= 0) close(ctx.receive_fd);
         disconnect_all(wl, manager, device);
         out->ready = false;
-        snprintf(out->reason, sizeof(out->reason), "%s", "empty");
+        snprintf(out->reason, sizeof(out->reason), "%s", total == 0 ? "empty" : "no-selection");
         return 0;
     }
 
