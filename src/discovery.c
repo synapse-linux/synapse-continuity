@@ -30,78 +30,94 @@ int continuity_peer_discover(continuity_peer_discovery *out) {
     memset(out, 0, sizeof(*out));
     snprintf(out->reason, sizeof(out->reason), "%s", "disabled");
 
+    bool kde_enabled = false;
+    size_t kde_before = out->count;
+
     sd_bus *bus = NULL;
-    if (sd_bus_open_user(&bus) < 0) return 0; /* no session bus */
-    (void)sd_bus_set_method_call_timeout(bus, DISCOVERY_PROBE_TIMEOUT_USEC);
+    if (sd_bus_open_user(&bus) == 0) {
+        (void)sd_bus_set_method_call_timeout(bus, DISCOVERY_PROBE_TIMEOUT_USEC);
 
-    sd_bus_error error = SD_BUS_ERROR_NULL;
-    sd_bus_message *reply = NULL;
-    int result = sd_bus_call_method(bus,
-                                    "org.kde.kdeconnect",
-                                    "/modules/kdeconnect",
-                                    "org.kde.kdeconnect.daemon",
-                                    "devices",
-                                    &error,
-                                    &reply,
-                                    "bb",
-                                    false,
-                                    true);
-    if (result < 0) {
-        sd_bus_error_free(&error);
-        sd_bus_message_unref(reply);
-        sd_bus_unref(bus);
-        return 0; /* kdeconnect unavailable */
-    }
-
-    /* read string array of paired device ids */
-    result = sd_bus_message_enter_container(reply, 'a', "s");
-    if (result >= 0) {
-        const char *id = NULL;
-        while (sd_bus_message_read(reply, "s", &id) > 0 && out->count < DISCOVERY_MAX_PEERS) {
-            continuity_peer_record *peer = &out->peers[out->count++];
-            opaque_id(peer->peer_id, sizeof(peer->peer_id), id);
-            snprintf(peer->transport, sizeof(peer->transport), "%s", id);
-            snprintf(peer->adapter, sizeof(peer->adapter), "%s", "kdeconnect");
-            peer->reachable = true;
-        }
-        (void)sd_bus_message_exit_container(reply);
-    }
-    sd_bus_message_unref(reply);
-    sd_bus_error_free(&error);
-
-    /* fetch display names: deviceNames -> a{ss} */
-    sd_bus_message *names = NULL;
-    result = sd_bus_call_method(bus,
-                                "org.kde.kdeconnect",
-                                "/modules/kdeconnect",
-                                "org.kde.kdeconnect.daemon",
-                                "deviceNames",
-                                &error,
-                                &names,
-                                "",
-                                NULL);
-    if (result >= 0) {
-        result = sd_bus_message_enter_container(names, 'a', "{ss}");
+        sd_bus_error error = SD_BUS_ERROR_NULL;
+        sd_bus_message *reply = NULL;
+        int result = sd_bus_call_method(bus,
+                                        "org.kde.kdeconnect",
+                                        "/modules/kdeconnect",
+                                        "org.kde.kdeconnect.daemon",
+                                        "devices",
+                                        &error,
+                                        &reply,
+                                        "bb",
+                                        false,
+                                        true);
         if (result >= 0) {
-            const char *key = NULL;
-            const char *value = NULL;
-            while (sd_bus_message_read(names, "{ss}", &key, &value) > 0) {
-                for (size_t i = 0; i < out->count; i++) {
-                    if (strcmp(out->peers[i].transport, key) == 0) {
-                        snprintf(out->peers[i].display, sizeof(out->peers[i].display), "%s", value);
-                        break;
-                    }
+            /* read string array of paired device ids */
+            result = sd_bus_message_enter_container(reply, 'a', "s");
+            if (result >= 0) {
+                const char *id = NULL;
+                while (sd_bus_message_read(reply, "s", &id) > 0 && out->count < DISCOVERY_MAX_PEERS) {
+                    continuity_peer_record *peer = &out->peers[out->count++];
+                    opaque_id(peer->peer_id, sizeof(peer->peer_id), id);
+                    snprintf(peer->transport, sizeof(peer->transport), "%s", id);
+                    snprintf(peer->adapter, sizeof(peer->adapter), "%s", "kdeconnect");
+                    peer->reachable = true;
                 }
+                (void)sd_bus_message_exit_container(reply);
             }
-            (void)sd_bus_message_exit_container(names);
-        }
-        sd_bus_message_unref(names);
-    }
-    sd_bus_error_free(&error);
+            sd_bus_message_unref(reply);
+            sd_bus_error_free(&error);
+            kde_enabled = true;
 
-    sd_bus_unref(bus);
-    snprintf(out->reason, sizeof(out->reason), "%s", "kdeconnect");
-    out->enabled = true;
+            /* fetch display names: deviceNames -> a{ss} */
+            sd_bus_message *names = NULL;
+            result = sd_bus_call_method(bus,
+                                        "org.kde.kdeconnect",
+                                        "/modules/kdeconnect",
+                                        "org.kde.kdeconnect.daemon",
+                                        "deviceNames",
+                                        &error,
+                                        &names,
+                                        "",
+                                        NULL);
+            if (result >= 0) {
+                result = sd_bus_message_enter_container(names, 'a', "{ss}");
+                if (result >= 0) {
+                    const char *key = NULL;
+                    const char *value = NULL;
+                    while (sd_bus_message_read(names, "{ss}", &key, &value) > 0) {
+                        for (size_t i = kde_before; i < out->count; i++) {
+                            if (strcmp(out->peers[i].transport, key) == 0) {
+                                snprintf(out->peers[i].display, sizeof(out->peers[i].display), "%s", value);
+                                break;
+                            }
+                        }
+                    }
+                    (void)sd_bus_message_exit_container(names);
+                }
+                sd_bus_message_unref(names);
+            }
+            sd_bus_error_free(&error);
+        } else {
+            sd_bus_error_free(&error);
+            sd_bus_message_unref(reply);
+        }
+        sd_bus_unref(bus);
+    }
+
+    /* native Synapse peer discovery over mDNS/Avahi (read-only) */
+    size_t native_before = out->count;
+    (void)continuity_native_peer_discover(out);
+    bool native_enabled = out->count > native_before;
+
+    if (kde_enabled && native_enabled) {
+        snprintf(out->reason, sizeof(out->reason), "%s", "kdeconnect+native");
+    } else if (kde_enabled) {
+        snprintf(out->reason, sizeof(out->reason), "%s", "kdeconnect");
+    } else if (native_enabled) {
+        snprintf(out->reason, sizeof(out->reason), "%s", "native-synapse");
+    } else {
+        snprintf(out->reason, sizeof(out->reason), "%s", "disabled");
+    }
+    out->enabled = kde_enabled || native_enabled;
     return 0;
 }
 

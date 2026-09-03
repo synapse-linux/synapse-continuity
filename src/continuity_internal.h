@@ -192,12 +192,20 @@ typedef struct {
     char reason[32];
 } continuity_peer_discovery;
 
+typedef struct {
+    bool committed;
+    char reason[32];
+} continuity_native_advertise_report;
+
 void continuity_inventory_probe(continuity_inventory *inventory);
 int continuity_parse_format(int argc, char **argv, int start, output_format *format);
 int continuity_print_status(const continuity_inventory *inventory, output_format format);
 int continuity_print_providers(const continuity_inventory *inventory, output_format format);
 int continuity_print_capabilities(output_format format);
 int continuity_peer_discover(continuity_peer_discovery *out);
+int continuity_native_peer_discover(continuity_peer_discovery *out);
+int continuity_native_advertise(continuity_native_advertise_report *out);
+int continuity_print_native_advertise(const continuity_native_advertise_report *out, output_format format);
 int continuity_print_peers_discovery(const continuity_peer_discovery *out, output_format format);
 int continuity_print_routes(output_format format);
 

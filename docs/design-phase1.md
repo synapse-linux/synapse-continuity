@@ -23,10 +23,16 @@ discovery into the state `peers` array (opaque id + display name only, no verifi
 fingerprint). Clipboard payload read/write (`clipboard write/read`) transfers data
 over `ext-data-control-v1` via sealed memfds — payloads never in argv/env/logs/JSON —
 and fails closed without a compositor; `clipboard loopback` deterministically tests
-the sealed-memfd payload path. Physical acceptance passed on a real compositor
-(KWin + ext-data-control-v1): a local write->read round-trip returned the identical
-payload, with the read surviving the desktop clipboard manager re-grabbing the
-selection. Cross-device clipboard transfer to a paired peer and external-provider
+the sealed-memfd payload path. - Physical acceptance passed on a real compositor (KWin + ext-data-control-v1):
+  a local write->read round-trip returned the identical payload (MATCH), with
+  the read surviving the desktop clipboard manager re-grabbing the selection.
+- Native Synapse peer discovery + advertisement over mDNS/Avahi (first-party
+  cross-device path): `peers` browses `_synapse-continuity._tcp` via libavahi-client
+  and resolves native peers (opaque id from hostname) alongside KDE Connect;
+  `advertise` publishes the service for a bounded window. Verified live: this host
+  advertises and discovers itself as one deduplicated native peer, synced into
+  canonical state. Hostile env (no system bus) fails closed to `disabled`.
+Cross-device clipboard transfer to a paired peer and external-provider
 mutation remain deferred pending pairing.
 
 ## Native Synapse peer transport (first-party cross-device path)

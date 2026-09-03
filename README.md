@@ -11,8 +11,10 @@ contracts, the canonical state model, a `synapse-continuityd` broker daemon
 canonical-state persistence of leases/routes/plans, a Wayland clipboard backend that
 binds `ext-data-control-v1` (primary) with `wlr-data-control-unstable-v1`
 (compatibility adapter), clipboard payload read/write over sealed memfds (physical
-acceptance passed on a real KWin compositor), read-only KDE Connect peer discovery
-over session D-Bus, framed local IPC primitives and hostile/loopback fixtures. It does not pair or contact devices, or mutate KDE Connect, Deskflow, Bluetooth,
+acceptance passed on a real KWin compositor), native Synapse peer discovery and
+advertisement over mDNS/Avahi (first-party cross-device path), read-only KDE Connect
+peer discovery over session D-Bus, framed local IPC primitives and hostile/loopback
+fixtures. It does not pair or contact devices, or mutate KDE Connect, Deskflow, Bluetooth,
 networking or macOS. The only write is its own canonical state file (`mode 0600`)
 in the runtime dir; no external state is touched. Local clipboard payload read/write
 against the compositor is implemented and physically verified; cross-device
@@ -32,6 +34,7 @@ build/synapse-continuity daemon status
 build/synapse-continuityd [socket-path]
 build/synapse-continuity route scenario
 build/synapse-continuity peers --format json
+build/synapse-continuity advertise
 build/synapse-continuity clipboard --format json
 build/synapse-continuity clipboard write --in <file> --mime <mime>
 build/synapse-continuity clipboard read --out <file> [--mime <mime>]

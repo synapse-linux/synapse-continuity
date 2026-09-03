@@ -137,6 +137,11 @@ int main(int argc, char **argv) {
         }
         return continuity_print_clipboard_loopback(&report, OUTPUT_JSON);
     }
+    if (strcmp(argv[1], "advertise") == 0) {
+        continuity_native_advertise_report report;
+        (void)continuity_native_advertise(&report);
+        return continuity_print_native_advertise(&report, OUTPUT_JSON);
+    }
     if (strcmp(argv[1], "clipboard") == 0 && argc >= 3 && strcmp(argv[2], "write") == 0) {
         const char *in = route_arg(argc, argv, 3, "--in");
         const char *mime = route_arg(argc, argv, 3, "--mime");

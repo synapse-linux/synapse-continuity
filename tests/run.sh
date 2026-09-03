@@ -39,6 +39,7 @@ env_base=(
     "XDG_RUNTIME_DIR=$root/runtime"
     "WAYLAND_DISPLAY=wayland-test"
     "DBUS_SESSION_BUS_ADDRESS=unix:path=$root/no-session-bus"
+    "DBUS_SYSTEM_BUS_ADDRESS=unix:path=$root/no-system-bus"
 )
 expect_fail() { if env "${env_base[@]}" "$@" >/dev/null 2>&1; then echo "expected failure: $*" >&2; exit 1; fi; }
 
@@ -80,6 +81,9 @@ assert all(x["state"]=="planned" for x in j["capabilities"] if x["id"]!="device-
 env "${env_base[@]}" "$binary" peers --format json | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.peers/v1" and j["peers"]==[] and j["discoveryEnabled"] is False'
 # peers command syncs discovery into canonical state (hostile -> empty peers)
 env "${env_base[@]}" "$binary" state --format json | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.state/v1" and j["peers"]==[]'
+# native advertise: hostile env, no system bus -> fail closed, no hang
+adv=$(env "${env_base[@]}" "$binary" advertise)
+printf '%s' "$adv" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.advertise/v1" and j["committed"] is False'
 "$binary" routes --format json | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.routes/v1" and j["routes"]==[] and j["automaticRouting"] is False and j["revision"]==0'
 env "${env_base[@]}" "$binary" providers --format text | grep -Fq 'clipboard-wayland: available'
 

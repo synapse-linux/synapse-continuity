@@ -49,7 +49,15 @@
   (MATCH). The registry scan flushes the bind so globals arrive without a
   blocking roundtrip; the write serves its source for a bounded window; the
   read dispatches continuously and receives on the current selection, so it
-  survives the desktop clipboard manager re-grabbing the selection. Cross-device
+  survives the desktop clipboard manager re-grabbing the selection.
+- Native Synapse peer discovery + advertisement over mDNS/Avahi (first-party
+  cross-device path): `peers` now also browses `_synapse-continuity._tcp` via
+  libavahi-client and resolves native Synapse peers (adapter `native-synapse`,
+  opaque peer id from hostname FNV-1a), alongside KDE Connect peers; `advertise`
+  publishes `_synapse-continuity._tcp` for a bounded window so this host is a
+  discoverable native peer. Discovery is read-only; hostile env (no system bus)
+  fails closed to `disabled`. Verified live: this host advertises and discovers
+  itself as one deduplicated native peer, synced into canonical state. Cross-device
   transfer to a peer still requires pairing (no paired KDE Connect device yet).
 - Device names, addresses, MACs, paths and labels are untrusted display data.
   Trust uses opaque IDs and verified transport fingerprints only.

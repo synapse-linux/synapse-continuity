@@ -28,7 +28,7 @@ CFLAGS ?=
 LDFLAGS ?=
 LDLIBS ?=
 
-PKGS = libsystemd wayland-client
+PKGS = libsystemd wayland-client avahi-client
 PKG_CFLAGS = $(shell $(PKG_CONFIG) --cflags $(PKGS))
 PKG_LIBS = $(shell $(PKG_CONFIG) --libs $(PKGS))
 WAYLAND_SCANNER ?= wayland-scanner
@@ -38,8 +38,8 @@ GENERATED_HEADERS = $(patsubst protocols/%.xml,$(BUILD_DIR)/gen/%-protocol.h,$(P
 GENERATED_CODE = $(patsubst protocols/%.xml,$(BUILD_DIR)/gen/%-protocol.c,$(PROTOCOLS))
 GEN_OBJECTS = $(patsubst $(BUILD_DIR)/gen/%.c,$(BUILD_DIR)/gen/%.o,$(GENERATED_CODE))
 
-SOURCES = src/main.c src/inventory.c src/output.c src/state.c src/ipc.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/client.c
-DAEMON_SOURCES = src/daemon.c src/inventory.c src/output.c src/state.c src/ipc.c src/loopback.c src/route.c src/clipboard.c src/discovery.c
+SOURCES = src/main.c src/inventory.c src/output.c src/state.c src/ipc.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/client.c
+DAEMON_SOURCES = src/daemon.c src/inventory.c src/output.c src/state.c src/ipc.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 DAEMON_OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(DAEMON_SOURCES))
 TARGET = $(BUILD_DIR)/synapse-continuity
