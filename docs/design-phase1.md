@@ -29,6 +29,16 @@ payload, with the read surviving the desktop clipboard manager re-grabbing the
 selection. Cross-device clipboard transfer to a paired peer and external-provider
 mutation remain deferred pending pairing.
 
+## Native Synapse peer transport (first-party cross-device path)
+
+The correct cross-device path for Synapse peers (e.g. this PC and the MacBook,
+both running Synapse) is the **native Synapse-to-Synapse continuity transport**,
+not KDE Connect. KDE Connect is an optional interop adapter for non-Synapse
+peers only. The native transport is not yet implemented (the architecture lists
+it as "future native Synapse"); it must be designed and built before a
+PC<->MacBook physical test. KDE Connect pairing is the wrong path for a
+Synapse-to-Synapse test.
+
 ## 1. Process boundary
 
 `synapse-continuityd` is the policy broker. The CLI (`synapse-continuity`) is a

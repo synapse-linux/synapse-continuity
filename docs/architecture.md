@@ -14,6 +14,12 @@ Transport adapters map those semantics onto existing ecosystems:
 - restricted built-in macOS SSH `pbcopy`/`pbpaste` or explicit HTTPS/Safari;
 - future native Synapse and specialized adapters.
 
+For Synapse-to-Synapse peers (e.g. this PC and the MacBook, both running
+Synapse), the correct cross-device path is the **native Synapse continuity
+transport**, not KDE Connect. KDE Connect remains an optional interop adapter
+for non-Synapse peers. The native transport is future work and must be
+implemented before a PC<->MacBook physical test.
+
 ## Capability suite
 
 The minimum useful suite is:
