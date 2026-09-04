@@ -36,6 +36,8 @@ the sealed-memfd payload path. - Physical acceptance passed on a real compositor
   (`ntransport loopback`): deterministic in-process socketpair exchange of a
   framed payload sealed into a memfd on the receiver, content verified. This
   exercises the native peer transport payload path without a live peer.
+  `ntransport tcploopback` runs the same exchange over a real localhost TCP
+  socket (bind/connect/accept), exercising the physical transport path.
 Cross-device clipboard transfer to a paired peer and external-provider
 mutation remain deferred pending pairing.
 

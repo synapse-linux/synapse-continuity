@@ -60,8 +60,11 @@
   itself as one deduplicated native peer, synced into canonical state. Native
   Synapse peer transport framing + sealed-FD payload loopback (`ntransport
   loopback`) deterministically exercises a framed payload exchange sealed into a
-  memfd on the receiver, without a live peer. Cross-device transfer to a peer
-  still requires pairing (no paired KDE Connect device yet).
+  memfd on the receiver, without a live peer. The TCP transport loopback
+  (`ntransport tcploopback`) runs the same exchange over a real localhost TCP
+  socket (bind/connect/accept), exercising the physical transport path.
+  Cross-device transfer to a peer still requires pairing (no paired KDE Connect
+  device yet).
 - Device names, addresses, MACs, paths and labels are untrusted display data.
   Trust uses opaque IDs and verified transport fingerprints only.
 - Only one adapter may automatically own a capability for a peer and direction.
