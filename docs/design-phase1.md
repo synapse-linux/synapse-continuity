@@ -32,6 +32,10 @@ the sealed-memfd payload path. - Physical acceptance passed on a real compositor
   `advertise` publishes the service for a bounded window. Verified live: this host
   advertises and discovers itself as one deduplicated native peer, synced into
   canonical state. Hostile env (no system bus) fails closed to `disabled`.
+- Native Synapse peer transport framing + sealed-FD payload loopback
+  (`ntransport loopback`): deterministic in-process socketpair exchange of a
+  framed payload sealed into a memfd on the receiver, content verified. This
+  exercises the native peer transport payload path without a live peer.
 Cross-device clipboard transfer to a paired peer and external-provider
 mutation remain deferred pending pairing.
 

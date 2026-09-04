@@ -35,6 +35,7 @@ build/synapse-continuityd [socket-path]
 build/synapse-continuity route scenario
 build/synapse-continuity peers --format json
 build/synapse-continuity advertise
+build/synapse-continuity ntransport loopback
 build/synapse-continuity clipboard --format json
 build/synapse-continuity clipboard write --in <file> --mime <mime>
 build/synapse-continuity clipboard read --out <file> [--mime <mime>]

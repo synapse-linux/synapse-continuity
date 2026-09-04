@@ -106,6 +106,10 @@ printf '%s' "$r" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["s
 lb=$(env "${env_base[@]}" "$binary" clipboard loopback)
 printf '%s' "$lb" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.clipboard-loopback/v1" and j["sealed"] is True and j["copy"] is True and j["content"] is True'
 
+# native transport loopback: framed payload over a peer socketpair -> sealed memfd -> content
+nt=$(env "${env_base[@]}" "$binary" ntransport loopback)
+printf '%s' "$nt" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.native-transport-loopback/v1" and j["framed"] is True and j["sealed"] is True and j["content"] is True'
+
 expect_fail "$binary"
 expect_fail "$binary" status --format yaml
 expect_fail "$binary" status trailing

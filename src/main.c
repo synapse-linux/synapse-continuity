@@ -142,6 +142,14 @@ int main(int argc, char **argv) {
         (void)continuity_native_advertise(&report);
         return continuity_print_native_advertise(&report, OUTPUT_JSON);
     }
+    if (strcmp(argv[1], "ntransport") == 0 && argc >= 3 && strcmp(argv[2], "loopback") == 0) {
+        continuity_native_transport_loopback_report report;
+        if (continuity_native_transport_loopback(&report) != 0) {
+            fputs("synapse-continuity: ntransport loopback failed\n", stderr);
+            return 2;
+        }
+        return continuity_print_native_transport_loopback(&report, OUTPUT_JSON);
+    }
     if (strcmp(argv[1], "clipboard") == 0 && argc >= 3 && strcmp(argv[2], "write") == 0) {
         const char *in = route_arg(argc, argv, 3, "--in");
         const char *mime = route_arg(argc, argv, 3, "--mime");

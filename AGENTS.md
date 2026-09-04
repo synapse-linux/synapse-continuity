@@ -57,8 +57,11 @@
   publishes `_synapse-continuity._tcp` for a bounded window so this host is a
   discoverable native peer. Discovery is read-only; hostile env (no system bus)
   fails closed to `disabled`. Verified live: this host advertises and discovers
-  itself as one deduplicated native peer, synced into canonical state. Cross-device
-  transfer to a peer still requires pairing (no paired KDE Connect device yet).
+  itself as one deduplicated native peer, synced into canonical state. Native
+  Synapse peer transport framing + sealed-FD payload loopback (`ntransport
+  loopback`) deterministically exercises a framed payload exchange sealed into a
+  memfd on the receiver, without a live peer. Cross-device transfer to a peer
+  still requires pairing (no paired KDE Connect device yet).
 - Device names, addresses, MACs, paths and labels are untrusted display data.
   Trust uses opaque IDs and verified transport fingerprints only.
 - Only one adapter may automatically own a capability for a peer and direction.
