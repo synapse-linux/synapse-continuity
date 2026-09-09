@@ -114,6 +114,10 @@ printf '%s' "$nt" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["
 tcp=$(env "${env_base[@]}" "$binary" ntransport tcploopback)
 printf '%s' "$tcp" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.native-tcp-loopback/v1" and j["framed"] is True and j["sealed"] is True and j["content"] is True'
 
+# native peer transport loopback: TCP server accept + client connect + handshake + payload
+pl=$(env "${env_base[@]}" "$binary" ntransport peerloop)
+printf '%s' "$pl" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.peer-loopback/v1" and j["handshake"] is True and j["sealed"] is True and j["content"] is True'
+
 expect_fail "$binary"
 expect_fail "$binary" status --format yaml
 expect_fail "$binary" status trailing

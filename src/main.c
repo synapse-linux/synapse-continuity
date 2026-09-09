@@ -158,6 +158,14 @@ int main(int argc, char **argv) {
         }
         return continuity_print_native_transport_tcp_loopback(&report, OUTPUT_JSON);
     }
+    if (strcmp(argv[1], "ntransport") == 0 && argc >= 3 && strcmp(argv[2], "peerloop") == 0) {
+        continuity_native_peer_loopback_report report;
+        if (continuity_native_peer_loopback(&report) != 0) {
+            fputs("synapse-continuity: ntransport peerloop failed\n", stderr);
+            return 2;
+        }
+        return continuity_print_native_peer_loopback(&report, OUTPUT_JSON);
+    }
     if (strcmp(argv[1], "clipboard") == 0 && argc >= 3 && strcmp(argv[2], "write") == 0) {
         const char *in = route_arg(argc, argv, 3, "--in");
         const char *mime = route_arg(argc, argv, 3, "--mime");

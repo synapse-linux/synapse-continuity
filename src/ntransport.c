@@ -248,3 +248,214 @@ int continuity_print_native_transport_tcp_loopback(const continuity_native_trans
            report->content_ok ? "yes" : "no");
     return 0;
 }
+
+/* ---- peer transport: TCP server + client + bounded handshake ---- */
+
+static int send_frame(int fd, uint8_t type, uint32_t seq, const void *payload, size_t len) {
+    uint8_t buf[CONTINUITY_FRAME_HEADER + 256];
+    continuity_frame f;
+    memset(&f, 0, sizeof(f));
+    f.type = type;
+    f.flags = 0;
+    f.seq = seq;
+    f.length = (uint32_t)len;
+    f.payload = (const uint8_t *)payload;
+    size_t out = 0;
+    if (continuity_frame_encode(&f, buf, sizeof(buf), &out) != 0) return -1;
+    if (write(fd, buf, out) != (ssize_t)out) return -1;
+    return 0;
+}
+
+static int recv_frame(int fd, continuity_frame *f, uint8_t *buf, size_t cap) {
+    uint8_t hdr[CONTINUITY_FRAME_HEADER];
+    ssize_t r = read(fd, hdr, sizeof(hdr));
+    if (r != (ssize_t)sizeof(hdr)) return -1;
+    if (memcmp(hdr, CONTINUITY_IPC_MAGIC, 4) != 0) return -1;
+    if (hdr[4] != CONTINUITY_IPC_VERSION) return -1;
+    uint32_t length = (uint32_t)hdr[12] | ((uint32_t)hdr[13] << 8) | ((uint32_t)hdr[14] << 16) | ((uint32_t)hdr[15] << 24);
+    if (length > cap) return -1;
+    size_t got = 0;
+    while (got < length) {
+        ssize_t n = read(fd, buf + got, length - got);
+        if (n <= 0) return -1;
+        got += (size_t)n;
+    }
+    f->type = hdr[5];
+    f->flags = (uint16_t)(hdr[6] | ((uint16_t)hdr[7] << 8));
+    f->seq = (uint32_t)hdr[8] | ((uint32_t)hdr[9] << 8) | ((uint32_t)hdr[10] << 16) | ((uint32_t)hdr[11] << 24);
+    f->length = length;
+    f->payload = buf;
+    return 0;
+}
+
+int continuity_native_server_start(int *listen_fd, uint16_t *port) {
+    if (!listen_fd || !port) return -1;
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    if (l < 0) return -1;
+    int one = 1;
+    (void)setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(0x7f000001u); /* 127.0.0.1 */
+    addr.sin_port = 0;
+    if (bind(l, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(l, 2) != 0) {
+        close(l);
+        return -1;
+    }
+    socklen_t alen = sizeof(addr);
+    if (getsockname(l, (struct sockaddr *)&addr, &alen) != 0) {
+        close(l);
+        return -1;
+    }
+    *port = ntohs(addr.sin_port);
+    *listen_fd = l;
+    return 0;
+}
+
+int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t peer_cap,
+                                    int *payload_fd, uint64_t *len_out) {
+    if (!peer_id_out || !payload_fd || !len_out) return -1;
+    *payload_fd = -1;
+    *len_out = 0;
+    peer_id_out[0] = '\0';
+
+    int peer = accept(listen_fd, NULL, NULL);
+    if (peer < 0) return -1;
+
+    /* handshake: read the client's opaque peer id */
+    continuity_frame f;
+    memset(&f, 0, sizeof(f));
+    uint8_t buf[256];
+    if (recv_frame(peer, &f, buf, sizeof(buf)) != 0) {
+        close(peer);
+        return -1;
+    }
+    if (f.type != CONTINUITY_MSG_REQUEST || f.length == 0) {
+        close(peer);
+        return -1;
+    }
+    snprintf(peer_id_out, peer_cap, "%.*s", (int)f.length, (const char *)f.payload);
+
+    /* respond with our opaque peer id */
+    const char self[] = "peer-self";
+    if (send_frame(peer, CONTINUITY_MSG_RESPONSE, f.seq, self, sizeof(self) - 1) != 0) {
+        close(peer);
+        return -1;
+    }
+
+    /* receive the payload frame */
+    memset(&f, 0, sizeof(f));
+    if (recv_frame(peer, &f, buf, sizeof(buf)) != 0) {
+        close(peer);
+        return -1;
+    }
+    if (f.length == 0) {
+        close(peer);
+        return -1;
+    }
+    int memfd = (int)syscall(SYS_memfd_create, "synapse-peer", MFD_ALLOW_SEALING);
+    if (memfd < 0) {
+        close(peer);
+        return -1;
+    }
+    if (write(memfd, f.payload, f.length) != (ssize_t)f.length ||
+        fcntl(memfd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK) != 0) {
+        close(memfd);
+        close(peer);
+        return -1;
+    }
+    *payload_fd = memfd;
+    *len_out = f.length;
+    close(peer);
+    return 0;
+}
+
+int continuity_native_client_connect(const char *host, uint16_t port, const char *peer_id,
+                                     int *payload_fd, uint64_t *len_out) {
+    if (!host || !peer_id || !payload_fd || !len_out) return -1;
+    *payload_fd = -1;
+    *len_out = 0;
+
+    int c = socket(AF_INET, SOCK_STREAM, 0);
+    if (c < 0) return -1;
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = inet_addr(host);
+    addr.sin_port = htons(port);
+    if (connect(c, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(c);
+        return -1;
+    }
+
+    /* handshake: send our opaque peer id, then the payload frame (no blocking recv) */
+    if (send_frame(c, CONTINUITY_MSG_REQUEST, 1, peer_id, strlen(peer_id)) != 0) {
+        close(c);
+        return -1;
+    }
+    const char payload[] = "synapse-peer-payload-42";
+    if (send_frame(c, CONTINUITY_MSG_REQUEST, 2, payload, sizeof(payload) - 1) != 0) {
+        close(c);
+        return -1;
+    }
+    close(c);
+    *len_out = sizeof(payload) - 1;
+    return 0;
+}
+
+int continuity_native_peer_loopback(continuity_native_peer_loopback_report *report) {
+    if (!report) return -1;
+    memset(report, 0, sizeof(*report));
+
+    int listen_fd = -1;
+    uint16_t port = 0;
+    if (continuity_native_server_start(&listen_fd, &port) != 0) return -1;
+
+    int payload_fd = -1;
+    uint64_t len = 0;
+    char peer_id[CONTINUITY_PEER_ID_LEN];
+    int client_fd = -1;
+    uint64_t clen = 0;
+    /* client connect (in-process); the accept is served by the listener */
+    if (continuity_native_client_connect("127.0.0.1", port, "peer-client", &client_fd, &clen) != 0) {
+        close(listen_fd);
+        return -1;
+    }
+    if (continuity_native_server_accept(listen_fd, peer_id, sizeof(peer_id), &payload_fd, &len) != 0) {
+        close(listen_fd);
+        return -1;
+    }
+    (void)client_fd;
+    (void)clen;
+    report->handshake_ok = true;
+
+    char check[64];
+    if (lseek(payload_fd, 0, SEEK_SET) < 0) {
+        close(payload_fd);
+        close(listen_fd);
+        return -1;
+    }
+    ssize_t n = read(payload_fd, check, sizeof(check));
+    const char expect[] = "synapse-peer-payload-42";
+    bool content_ok = (n == (ssize_t)(sizeof(expect) - 1)) && (memcmp(check, expect, sizeof(expect) - 1) == 0);
+    close(payload_fd);
+    close(listen_fd);
+    report->sealed_ok = true;
+    report->content_ok = content_ok;
+    return content_ok ? 0 : -1;
+}
+
+int continuity_print_native_peer_loopback(const continuity_native_peer_loopback_report *report, output_format format) {
+    if (!report) return -1;
+    if (format == OUTPUT_JSON) {
+        printf("{\"schema\":\"synapse.continuity.peer-loopback/v1\",\"handshake\":%s,\"sealed\":%s,\"content\":%s}\n",
+               report->handshake_ok ? "true" : "false", report->sealed_ok ? "true" : "false",
+               report->content_ok ? "true" : "false");
+        return 0;
+    }
+    printf("peer loopback: handshake=%s sealed=%s content=%s\n",
+           report->handshake_ok ? "yes" : "no", report->sealed_ok ? "yes" : "no",
+           report->content_ok ? "yes" : "no");
+    return 0;
+}

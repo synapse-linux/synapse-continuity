@@ -203,6 +203,12 @@ typedef struct {
     bool content_ok;
 } continuity_native_transport_loopback_report;
 
+typedef struct {
+    bool handshake_ok;
+    bool sealed_ok;
+    bool content_ok;
+} continuity_native_peer_loopback_report;
+
 void continuity_inventory_probe(continuity_inventory *inventory);
 int continuity_parse_format(int argc, char **argv, int start, output_format *format);
 int continuity_print_status(const continuity_inventory *inventory, output_format format);
@@ -216,6 +222,11 @@ int continuity_native_transport_loopback(continuity_native_transport_loopback_re
 int continuity_print_native_transport_loopback(const continuity_native_transport_loopback_report *report, output_format format);
 int continuity_native_transport_tcp_loopback(continuity_native_transport_loopback_report *report);
 int continuity_print_native_transport_tcp_loopback(const continuity_native_transport_loopback_report *report, output_format format);
+int continuity_native_server_start(int *listen_fd, uint16_t *port);
+int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t peer_cap, int *payload_fd, uint64_t *len_out);
+int continuity_native_client_connect(const char *host, uint16_t port, const char *peer_id, int *payload_fd, uint64_t *len_out);
+int continuity_native_peer_loopback(continuity_native_peer_loopback_report *report);
+int continuity_print_native_peer_loopback(const continuity_native_peer_loopback_report *report, output_format format);
 int continuity_print_peers_discovery(const continuity_peer_discovery *out, output_format format);
 int continuity_print_routes(output_format format);
 
