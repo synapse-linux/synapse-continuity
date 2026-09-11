@@ -11,6 +11,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <poll.h>
 
 #ifdef __linux__
 #include <linux/memfd.h>
@@ -251,6 +252,57 @@ int continuity_print_native_transport_tcp_loopback(const continuity_native_trans
 
 /* ---- peer transport: TCP server + client + bounded handshake ---- */
 
+#define CONTINUITY_IO_TIMEOUT_MS 5000
+#define CONTINUITY_ACCEPT_TIMEOUT_MS 10000
+#define CONTINUITY_MAX_PAYLOAD (1024u * 1024u)
+
+static int set_io_timeouts(int fd, int timeout_ms) {
+    struct timeval tv;
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    return 0;
+}
+
+static int wait_fd(int fd, short events, int timeout_ms) {
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = events;
+    int r = poll(&pfd, 1, timeout_ms);
+    if (r <= 0) return -1;
+    if (pfd.revents & (POLLERR | POLLNVAL | POLLHUP)) return -1;
+    if (!(pfd.revents & events)) return -1;
+    return 0;
+}
+
+static int connect_bounded(int fd, const struct sockaddr *addr, socklen_t alen, int timeout_ms) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return -1;
+    if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) return -1;
+    int rc = connect(fd, addr, alen);
+    if (rc == 0) {
+        (void)fcntl(fd, F_SETFL, flags);
+        return 0;
+    }
+    if (errno != EINPROGRESS) {
+        (void)fcntl(fd, F_SETFL, flags);
+        return -1;
+    }
+    if (wait_fd(fd, POLLOUT, timeout_ms) != 0) {
+        (void)fcntl(fd, F_SETFL, flags);
+        return -1;
+    }
+    int err = 0;
+    socklen_t elen = sizeof(err);
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0) {
+        (void)fcntl(fd, F_SETFL, flags);
+        return -1;
+    }
+    (void)fcntl(fd, F_SETFL, flags);
+    return err == 0 ? 0 : -1;
+}
+
 static int send_frame(int fd, uint8_t type, uint32_t seq, const void *payload, size_t len) {
     uint8_t buf[CONTINUITY_FRAME_HEADER + 256];
     continuity_frame f;
@@ -313,6 +365,87 @@ int continuity_native_server_start(int *listen_fd, uint16_t *port) {
     return 0;
 }
 
+int continuity_native_server_start_lan(int *listen_fd, uint16_t *port) {
+    if (!listen_fd || !port) return -1;
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    if (l < 0) return -1;
+    int one = 1;
+    (void)setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY); /* 0.0.0.0: LAN-reachable */
+    addr.sin_port = 0;
+    if (bind(l, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(l, 2) != 0) {
+        close(l);
+        return -1;
+    }
+    socklen_t alen = sizeof(addr);
+    if (getsockname(l, (struct sockaddr *)&addr, &alen) != 0) {
+        close(l);
+        return -1;
+    }
+    *port = ntohs(addr.sin_port);
+    *listen_fd = l;
+    return 0;
+}
+
+int continuity_native_server_start_lan_port(int *listen_fd, uint16_t port) {
+    if (!listen_fd) return -1;
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    if (l < 0) return -1;
+    int one = 1;
+    (void)setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(port);
+    if (bind(l, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(l, 2) != 0) {
+        close(l);
+        return -1;
+    }
+    *listen_fd = l;
+    return 0;
+}
+
+int continuity_native_client_send(const char *host, uint16_t port, const char *peer_id, const char *in_path) {
+    if (!host || !peer_id || !in_path) return -1;
+    int c = socket(AF_INET, SOCK_STREAM, 0);
+    if (c < 0) return -1;
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = inet_addr(host);
+    addr.sin_port = htons(port);
+    if (connect_bounded(c, (struct sockaddr *)&addr, sizeof(addr), CONTINUITY_IO_TIMEOUT_MS) != 0) {
+        close(c);
+        return -1;
+    }
+    set_io_timeouts(c, CONTINUITY_IO_TIMEOUT_MS);
+    if (send_frame(c, CONTINUITY_MSG_REQUEST, 1, peer_id, strlen(peer_id)) != 0) {
+        close(c);
+        return -1;
+    }
+    int ifd = open(in_path, O_RDONLY);
+    if (ifd < 0) {
+        close(c);
+        return -1;
+    }
+    uint8_t chunk[4096];
+    ssize_t n;
+    while ((n = read(ifd, chunk, sizeof(chunk))) > 0) {
+        if (send_frame(c, CONTINUITY_MSG_REQUEST, 2, chunk, (size_t)n) != 0) {
+            close(ifd);
+            close(c);
+            return -1;
+        }
+    }
+    close(ifd);
+    close(c);
+    return 0;
+}
+
 int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t peer_cap,
                                     int *payload_fd, uint64_t *len_out) {
     if (!peer_id_out || !payload_fd || !len_out) return -1;
@@ -320,8 +453,10 @@ int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t pee
     *len_out = 0;
     peer_id_out[0] = '\0';
 
+    if (wait_fd(listen_fd, POLLIN, CONTINUITY_ACCEPT_TIMEOUT_MS) != 0) return -1;
     int peer = accept(listen_fd, NULL, NULL);
     if (peer < 0) return -1;
+    set_io_timeouts(peer, CONTINUITY_IO_TIMEOUT_MS);
 
     /* handshake: read the client's opaque peer id */
     continuity_frame f;
@@ -344,13 +479,17 @@ int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t pee
         return -1;
     }
 
-    /* receive the payload frame */
-    memset(&f, 0, sizeof(f));
-    if (recv_frame(peer, &f, buf, sizeof(buf)) != 0) {
-        close(peer);
-        return -1;
+    /* receive payload frames until EOF or cap */
+    uint8_t payload[CONTINUITY_MAX_PAYLOAD];
+    size_t total = 0;
+    for (;;) {
+        memset(&f, 0, sizeof(f));
+        if (recv_frame(peer, &f, buf, sizeof(buf)) != 0) break;
+        if (f.length == 0 || total + f.length > sizeof(payload)) break;
+        memcpy(payload + total, f.payload, f.length);
+        total += f.length;
     }
-    if (f.length == 0) {
+    if (total == 0) {
         close(peer);
         return -1;
     }
@@ -359,14 +498,14 @@ int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t pee
         close(peer);
         return -1;
     }
-    if (write(memfd, f.payload, f.length) != (ssize_t)f.length ||
+    if (write(memfd, payload, total) != (ssize_t)total ||
         fcntl(memfd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK) != 0) {
         close(memfd);
         close(peer);
         return -1;
     }
     *payload_fd = memfd;
-    *len_out = f.length;
+    *len_out = total;
     close(peer);
     return 0;
 }
@@ -384,10 +523,11 @@ int continuity_native_client_connect(const char *host, uint16_t port, const char
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = inet_addr(host);
     addr.sin_port = htons(port);
-    if (connect(c, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+    if (connect_bounded(c, (struct sockaddr *)&addr, sizeof(addr), CONTINUITY_IO_TIMEOUT_MS) != 0) {
         close(c);
         return -1;
     }
+    set_io_timeouts(c, CONTINUITY_IO_TIMEOUT_MS);
 
     /* handshake: send our opaque peer id, then the payload frame (no blocking recv) */
     if (send_frame(c, CONTINUITY_MSG_REQUEST, 1, peer_id, strlen(peer_id)) != 0) {

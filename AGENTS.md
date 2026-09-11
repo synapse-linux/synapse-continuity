@@ -65,8 +65,12 @@
   socket (bind/connect/accept), exercising the physical transport path. The peer
   transport loopback (`ntransport peerloop`) runs a TCP server accept + client
   connect + bounded handshake (exchange opaque peer ids) + payload receive into a
-  sealed memfd, verifying content. Cross-device transfer to a peer still requires
-  pairing (no paired KDE Connect device yet).
+  sealed memfd, verifying content. `ntransport serve` binds a LAN-reachable TCP
+  listener (0.0.0.0, optional `--port`) and writes a received payload to a file;
+  `ntransport send` connects to a peer and sends a payload from a file. Both use
+  bounded timeouts (connect/accept/recv/send, 5s IO + 10s accept) and fail closed.
+  Cross-device transfer to a peer still requires pairing (no paired KDE Connect
+  device yet).
 - Device names, addresses, MACs, paths and labels are untrusted display data.
   Trust uses opaque IDs and verified transport fingerprints only.
 - Only one adapter may automatically own a capability for a peer and direction.

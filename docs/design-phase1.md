@@ -41,6 +41,10 @@ the sealed-memfd payload path. - Physical acceptance passed on a real compositor
   `ntransport peerloop` runs a TCP server accept + client connect + bounded
   handshake (exchange opaque peer ids) + payload receive into a sealed memfd,
   verifying content.
+`ntransport serve`/`send` exercise the real cross-host path: `serve` binds a
+LAN-reachable TCP listener (0.0.0.0, optional `--port`) and writes a received
+payload to a file; `send` connects to a peer and sends a payload from a file.
+All network operations are bounded (5s IO, 10s accept) and fail closed.
 Cross-device clipboard transfer to a paired peer and external-provider
 mutation remain deferred pending pairing.
 

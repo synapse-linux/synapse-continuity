@@ -7,6 +7,7 @@
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <errno.h>
 
 static const char *route_arg(int argc, char **argv, int start, const char *key) {
     for (int i = start; i + 1 < argc; i++)
@@ -165,6 +166,69 @@ int main(int argc, char **argv) {
             return 2;
         }
         return continuity_print_native_peer_loopback(&report, OUTPUT_JSON);
+    }
+    if (strcmp(argv[1], "ntransport") == 0 && argc >= 5 && strcmp(argv[2], "serve") == 0 && strcmp(argv[3], "--out") == 0) {
+        const char *out_path = argv[4];
+        int listen_fd = -1;
+        uint16_t port = 0;
+        if (argc >= 7 && strcmp(argv[5], "--port") == 0) {
+            port = (uint16_t)strtoul(argv[6], NULL, 10);
+            if (continuity_native_server_start_lan_port(&listen_fd, port) != 0) {
+                fputs("synapse-continuity: ntransport serve failed\n", stderr);
+                return 2;
+            }
+        } else {
+            if (continuity_native_server_start_lan(&listen_fd, &port) != 0) {
+                fputs("synapse-continuity: ntransport serve failed\n", stderr);
+                return 2;
+            }
+        }
+        printf("{\"schema\":\"synapse.continuity.peer-serve/v1\",\"port\":%u,\"waiting\":true}\n", (unsigned)port);
+        fflush(stdout);
+        char peer_out[CONTINUITY_PEER_ID_LEN];
+        int pfd = -1;
+        uint64_t len = 0;
+        if (continuity_native_server_accept(listen_fd, peer_out, sizeof(peer_out), &pfd, &len) != 0) {
+            close(listen_fd);
+            fputs("synapse-continuity: ntransport serve accept failed\n", stderr);
+            return 2;
+        }
+        close(listen_fd);
+        int ofd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (ofd < 0) {
+            close(pfd);
+            fputs("synapse-continuity: ntransport serve out failed\n", stderr);
+            return 2;
+        }
+        if (lseek(pfd, 0, SEEK_SET) < 0) {
+            close(ofd);
+            close(pfd);
+            fputs("synapse-continuity: ntransport serve read failed\n", stderr);
+            return 2;
+        }
+        uint8_t chunk[4096];
+        ssize_t n;
+        while ((n = read(pfd, chunk, sizeof(chunk))) > 0) {
+            if (write(ofd, chunk, (size_t)n) != n) {
+                close(ofd);
+                close(pfd);
+                fputs("synapse-continuity: ntransport serve write failed\n", stderr);
+                return 2;
+            }
+        }
+        close(ofd);
+        close(pfd);
+        printf("{\"schema\":\"synapse.continuity.peer-serve/v1\",\"port\":%u,\"peer\":\"%s\",\"bytes\":%llu}\n",
+               (unsigned)port, peer_out, (unsigned long long)len);
+        return 0;
+    }
+    if (strcmp(argv[1], "ntransport") == 0 && argc >= 5 && strcmp(argv[2], "send") == 0) {
+        if (continuity_native_client_send(argv[3], (uint16_t)strtoul(argv[4], NULL, 10), "peer-pc", argv[5]) != 0) {
+            fprintf(stderr, "synapse-continuity: ntransport send failed errno=%d (%s)\n", errno, strerror(errno));
+            return 2;
+        }
+        printf("{\"schema\":\"synapse.continuity.peer-send/v1\",\"sent\":true}\n");
+        return 0;
     }
     if (strcmp(argv[1], "clipboard") == 0 && argc >= 3 && strcmp(argv[2], "write") == 0) {
         const char *in = route_arg(argc, argv, 3, "--in");

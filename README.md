@@ -38,6 +38,8 @@ build/synapse-continuity advertise
 build/synapse-continuity ntransport loopback
 build/synapse-continuity ntransport tcploopback
 build/synapse-continuity ntransport peerloop
+build/synapse-continuity ntransport serve --out <file> [--port <n>]
+build/synapse-continuity ntransport send <host> <port> <file>
 build/synapse-continuity clipboard --format json
 build/synapse-continuity clipboard write --in <file> --mime <mime>
 build/synapse-continuity clipboard read --out <file> [--mime <mime>]
