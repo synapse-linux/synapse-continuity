@@ -27,7 +27,7 @@ static void group_cb(AvahiEntryGroup *g, AvahiEntryGroupState state, void *userd
     else if (state == AVAHI_ENTRY_GROUP_FAILURE) ctx->failed = true;
 }
 
-int continuity_native_advertise(continuity_native_advertise_report *out) {
+int continuity_native_advertise_port(continuity_native_advertise_report *out, uint16_t port) {
     if (!out) return -1;
     memset(out, 0, sizeof(*out));
     snprintf(out->reason, sizeof(out->reason), "%s", "disabled");
@@ -47,7 +47,7 @@ int continuity_native_advertise(continuity_native_advertise_report *out) {
         return 0;
     }
     if (avahi_entry_group_add_service(group, AVAHI_IF_UNSPEC, AVAHI_PROTO_UNSPEC, 0,
-                                      "synapse-continuity", NADVERTISE_SERVICE_TYPE, NULL, NULL, 0,
+                                      "synapse-continuity", NADVERTISE_SERVICE_TYPE, NULL, NULL, port,
                                       "synapse=1", NULL) < 0 ||
         avahi_entry_group_commit(group) < 0) {
         avahi_entry_group_free(group);
@@ -68,6 +68,7 @@ int continuity_native_advertise(continuity_native_advertise_report *out) {
     }
 
     out->committed = ctx.committed;
+    out->port = port;
     snprintf(out->reason, sizeof(out->reason), "%s", ctx.committed ? "advertised" : "disabled");
 
     avahi_entry_group_free(group);
@@ -76,13 +77,18 @@ int continuity_native_advertise(continuity_native_advertise_report *out) {
     return 0;
 }
 
+int continuity_native_advertise(continuity_native_advertise_report *out) {
+    return continuity_native_advertise_port(out, 0);
+}
+
 int continuity_print_native_advertise(const continuity_native_advertise_report *out, output_format format) {
     if (!out) return -1;
     if (format == OUTPUT_JSON) {
-        printf("{\"schema\":\"synapse.continuity.advertise/v1\",\"committed\":%s,\"reason\":\"%s\"}\n",
-               out->committed ? "true" : "false", out->reason);
+        printf("{\"schema\":\"synapse.continuity.advertise/v1\",\"committed\":%s,\"port\":%u,\"reason\":\"%s\"}\n",
+               out->committed ? "true" : "false", (unsigned)out->port, out->reason);
         return 0;
     }
-    printf("advertise: %s (%s)\n", out->committed ? "committed" : "not committed", out->reason);
+    printf("advertise: %s port=%u (%s)\n", out->committed ? "committed" : "not committed", (unsigned)out->port,
+           out->reason);
     return 0;
 }

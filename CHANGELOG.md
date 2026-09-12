@@ -14,6 +14,9 @@
   (opaque peer ids), sealed-memfd payload receive, bounded timeouts (5s IO,
   10s accept) and fail-closed semantics. `ntransport serve`/`send` exercise the
   real cross-host path on the LAN.
+- Add daemon native TCP peer listener + mDNS port advertisement + pending
+  transfer storage (mode 0600) with consent-gated `transfer accept` (never
+  auto-applies).
 - Add Phase 1 broker skeleton: canonical state model (`synapse.continuity.state/v1`,
   revisioned, atomic, mode 0600), framed local IPC primitives (AF_UNIX
   `SC1\0` framing, sealed `memfd`), loopback adapter with loop suppression and

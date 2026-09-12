@@ -167,7 +167,8 @@ fi
 # daemon broker: SO_PEERCRED + framed IPC + client dispatch
 if [[ -n $daemon ]]; then
     sock="$root/runtime/synapse-continuity/continuity.sock"
-    env "${env_base[@]}" "$daemon" "$sock" &
+    tcp_port=44817
+    env "${env_base[@]}" "$daemon" "$sock" --tcp-port $tcp_port &
     daemon_pid=$!
     for _ in $(seq 1 100); do [[ -S $sock ]] && break; sleep 0.02; done
     [[ -S $sock ]] || { echo 'daemon socket missing' >&2; exit 1; }
@@ -195,6 +196,19 @@ import json,sys
 j=json.load(sys.stdin)
 assert j["schema"]=="synapse.continuity.error/v1"
 assert j["error"]=="unknown-command"
+'
+    # native TCP peer receive -> pending transfer (no auto-apply)
+    printf 'SYNAPSE-DAEMON-TCP' > "$root/tcp-in.txt"
+    env "${env_base[@]}" "$binary" ntransport send 127.0.0.1 $tcp_port "$root/tcp-in.txt" >/dev/null
+    sleep 0.3
+    pending=$(env "${env_base[@]}" "$binary" transfer pending)
+    printf '%s' "$pending" | python -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["schema"]=="synapse.continuity.transfers/v1"
+assert j["count"]==1
+assert j["transfers"][0]["peer"]=="peer-pc"
+assert j["transfers"][0]["bytes"]==18
 '
     kill "$daemon_pid" 2>/dev/null || true
     wait "$daemon_pid" 2>/dev/null || true

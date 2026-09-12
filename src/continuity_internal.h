@@ -7,6 +7,10 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#ifndef SYNAPSE_PATH_MAX
+#define SYNAPSE_PATH_MAX 4096
+#endif
+
 #ifndef SYNAPSE_CONTINUITY_VERSION
 #define SYNAPSE_CONTINUITY_VERSION "0.1.0-alpha.1"
 #endif
@@ -44,6 +48,8 @@ extern const continuity_capability continuity_capabilities[CONTINUITY_CAPABILITY
 #define CONTINUITY_STATE_MAX_LEASES 32U
 #define CONTINUITY_STATE_MAX_PLANS 16U
 #define CONTINUITY_STATE_MAX_ROUTES 32U
+#define CONTINUITY_STATE_MAX_TRANSFERS 16U
+#define CONTINUITY_TRANSFER_MIME_LEN 64U
 #define CONTINUITY_PEER_ID_LEN 48U
 #define CONTINUITY_FINGERPRINT_LEN 72U
 #define CONTINUITY_DISPLAY_LEN 128U
@@ -95,6 +101,14 @@ typedef struct {
 } continuity_route_report;
 
 typedef struct {
+    char id[32];
+    char peer[CONTINUITY_PEER_ID_LEN];
+    char mime[CONTINUITY_TRANSFER_MIME_LEN];
+    uint64_t bytes;
+    char path[SYNAPSE_PATH_MAX];
+} continuity_transfer;
+
+typedef struct {
     uint64_t revision;
     bool mutation_enabled;
     continuity_peer peers[CONTINUITY_STATE_MAX_PEERS];
@@ -105,6 +119,8 @@ typedef struct {
     size_t plan_count;
     continuity_route routes[CONTINUITY_STATE_MAX_ROUTES];
     size_t route_count;
+    continuity_transfer transfers[CONTINUITY_STATE_MAX_TRANSFERS];
+    size_t transfer_count;
 } continuity_state;
 
 /* IPC framing */
@@ -194,6 +210,7 @@ typedef struct {
 
 typedef struct {
     bool committed;
+    uint16_t port;
     char reason[32];
 } continuity_native_advertise_report;
 
@@ -217,6 +234,7 @@ int continuity_print_capabilities(output_format format);
 int continuity_peer_discover(continuity_peer_discovery *out);
 int continuity_native_peer_discover(continuity_peer_discovery *out);
 int continuity_native_advertise(continuity_native_advertise_report *out);
+int continuity_native_advertise_port(continuity_native_advertise_report *out, uint16_t port);
 int continuity_print_native_advertise(const continuity_native_advertise_report *out, output_format format);
 int continuity_native_transport_loopback(continuity_native_transport_loopback_report *report);
 int continuity_print_native_transport_loopback(const continuity_native_transport_loopback_report *report, output_format format);
@@ -226,6 +244,7 @@ int continuity_native_server_start(int *listen_fd, uint16_t *port);
 int continuity_native_server_start_lan(int *listen_fd, uint16_t *port);
 int continuity_native_server_start_lan_port(int *listen_fd, uint16_t port);
 int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t peer_cap, int *payload_fd, uint64_t *len_out);
+int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap, int *payload_fd, uint64_t *len_out);
 int continuity_native_client_connect(const char *host, uint16_t port, const char *peer_id, int *payload_fd, uint64_t *len_out);
 int continuity_native_client_send(const char *host, uint16_t port, const char *peer_id, const char *in_path);
 int continuity_native_peer_loopback(continuity_native_peer_loopback_report *report);
@@ -234,9 +253,14 @@ int continuity_print_peers_discovery(const continuity_peer_discovery *out, outpu
 int continuity_print_routes(output_format format);
 
 int continuity_state_path(char *buf, size_t cap);
+int continuity_pending_path(char *buf, size_t cap, const char *token);
 int continuity_socket_path(char *buf, size_t cap);
 int continuity_state_load_or_init(continuity_state *state, const char *path);
 int continuity_state_sync_peers(continuity_state *state, const continuity_peer_discovery *discovery);
+int continuity_state_add_transfer(continuity_state *state, const char *id, const char *peer, const char *mime,
+                                  uint64_t bytes, const char *path);
+int continuity_state_find_transfer(const continuity_state *state, const char *id, continuity_transfer *out);
+int continuity_state_remove_transfer(continuity_state *state, const char *id);
 int continuity_state_load(continuity_state *state, const char *path);
 int continuity_state_save(const continuity_state *state, const char *path);
 int continuity_print_state(const continuity_state *state, output_format format);

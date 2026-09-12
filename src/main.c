@@ -143,6 +143,80 @@ int main(int argc, char **argv) {
         (void)continuity_native_advertise(&report);
         return continuity_print_native_advertise(&report, OUTPUT_JSON);
     }
+    if (strcmp(argv[1], "transfer") == 0 && argc >= 3 && strcmp(argv[2], "pending") == 0) {
+        char state_path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+            fputs("synapse-continuity: transfer pending failed\n", stderr);
+            return 2;
+        }
+        continuity_state state;
+        if (continuity_state_load_or_init(&state, state_path) != 0) {
+            fputs("synapse-continuity: transfer pending failed\n", stderr);
+            return 2;
+        }
+        printf("{\"schema\":\"synapse.continuity.transfers/v1\",\"count\":%zu,\"transfers\":[", state.transfer_count);
+        for (size_t i = 0; i < state.transfer_count; i++) {
+            if (i) fputc(',', stdout);
+            printf("{\"id\":\"%s\",\"peer\":\"%s\",\"bytes\":%llu,\"path\":\"%s\"}",
+                   state.transfers[i].id, state.transfers[i].peer,
+                   (unsigned long long)state.transfers[i].bytes, state.transfers[i].path);
+        }
+        printf("]}\n");
+        return 0;
+    }
+    if (strcmp(argv[1], "transfer") == 0 && argc >= 4 && strcmp(argv[2], "accept") == 0) {
+        const char *token = argv[3];
+        char state_path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+            fputs("synapse-continuity: transfer accept failed\n", stderr);
+            return 2;
+        }
+        continuity_state state;
+        if (continuity_state_load_or_init(&state, state_path) != 0) {
+            fputs("synapse-continuity: transfer accept failed\n", stderr);
+            return 2;
+        }
+        continuity_transfer trx;
+        if (continuity_state_find_transfer(&state, token, &trx) != 0) {
+            fprintf(stderr, "synapse-continuity: unknown transfer %s\n", token);
+            return 2;
+        }
+        fprintf(stderr, "synapse-continuity: accept %llu-byte transfer %s from %s? [y/N]: ",
+                (unsigned long long)trx.bytes, token, trx.peer);
+        char answer[8];
+        if (fgets(answer, sizeof(answer), stdin) == NULL) {
+            fputs("synapse-continuity: consent unavailable\n", stderr);
+            return 2;
+        }
+        if (answer[0] != 'y' && answer[0] != 'Y') {
+            fputs("synapse-continuity: declined\n", stderr);
+            return 2;
+        }
+        int pfd = -1;
+        uint64_t len = 0;
+        if (continuity_clipboard_load_file(trx.path, &pfd, &len) != 0) {
+            fputs("synapse-continuity: transfer accept load failed\n", stderr);
+            return 2;
+        }
+        continuity_clipboard_status status;
+        if (continuity_clipboard_write(trx.mime, pfd, len, &status) != 0) {
+            close(pfd);
+            fputs("synapse-continuity: transfer accept apply failed\n", stderr);
+            return 2;
+        }
+        close(pfd);
+        if (continuity_state_remove_transfer(&state, token) != 0) {
+            fputs("synapse-continuity: transfer accept remove failed\n", stderr);
+            return 2;
+        }
+        if (continuity_state_save(&state, state_path) != 0) {
+            fputs("synapse-continuity: transfer accept save failed\n", stderr);
+            return 2;
+        }
+        unlink(trx.path);
+        printf("{\"schema\":\"synapse.continuity.transfer-accept/v1\",\"id\":\"%s\",\"applied\":true}\n", token);
+        return 0;
+    }
     if (strcmp(argv[1], "ntransport") == 0 && argc >= 3 && strcmp(argv[2], "loopback") == 0) {
         continuity_native_transport_loopback_report report;
         if (continuity_native_transport_loopback(&report) != 0) {

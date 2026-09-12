@@ -69,6 +69,17 @@ int continuity_state_path(char *buf, size_t cap) {
     return -1;
 }
 
+int continuity_pending_path(char *buf, size_t cap, const char *token) {
+    if (!buf || !token || cap == 0) return -1;
+    char state_path[SYNAPSE_PATH_MAX];
+    if (continuity_state_path(state_path, sizeof(state_path)) != 0) return -1;
+    const char *slash = strrchr(state_path, '/');
+    if (!slash) return -1;
+    size_t dir_len = (size_t)(slash - state_path);
+    if (snprintf(buf, cap, "%.*s/transfers/%s.payload", (int)dir_len, state_path, token) < 0) return -1;
+    return 0;
+}
+
 int continuity_socket_path(char *buf, size_t cap) {
     if (!buf || cap == 0) return -1;
     const char *runtime = getenv("XDG_RUNTIME_DIR");
@@ -122,6 +133,15 @@ int continuity_state_save(const continuity_state *state, const char *path) {
             return -1;
     }
 
+    if (json_builder_append(&b, "],\"transfers\":[") != 0) return -1;
+    for (size_t i = 0; i < state->transfer_count; i++) {
+        if (i && json_builder_append(&b, ",") != 0) return -1;
+        if (json_builder_append(&b, "{\"id\":\"%s\",\"peer\":\"%s\",\"mime\":\"%s\",\"bytes\":%llu,\"path\":\"%s\"}",
+                                state->transfers[i].id, state->transfers[i].peer, state->transfers[i].mime,
+                                (unsigned long long)state->transfers[i].bytes, state->transfers[i].path) != 0)
+            return -1;
+    }
+
     if (json_builder_append(&b, "],\"routes\":[]}\n") != 0) return -1;
     return synapse_atomic_write(path, buf, (size_t)(b.p - buf), 0600);
 }
@@ -129,6 +149,7 @@ int continuity_state_save(const continuity_state *state, const char *path) {
 int continuity_state_load(continuity_state *state, const char *path) {
     if (access(path, F_OK) != 0) return 0; /* absent -> default empty state */
 
+    memset(state, 0, sizeof(*state));
     size_t size = 0;
     char *text = synapse_read_file(path, 1U << 20, &size);
     if (!text) return -1; /* present but unreadable -> fail closed */
@@ -213,6 +234,28 @@ int continuity_state_load(continuity_state *state, const char *path) {
         }
     }
 
+    /* transfers */
+    const char *tr = strstr(text, "\"transfers\":[");
+    if (tr) {
+        const char *p = tr + 13;
+        const char *tr_end = strchr(p, ']');
+        while (state->transfer_count < CONTINUITY_STATE_MAX_TRANSFERS && p < tr_end) {
+            const char *lb = strchr(p, '{');
+            if (!lb || lb > tr_end) break;
+            const char *le = strchr(lb, '}');
+            if (!le || le > tr_end) break;
+            continuity_transfer *trx = &state->transfers[state->transfer_count];
+            if (!json_str(lb, "id", trx->id, sizeof(trx->id))) break;
+            if (!json_str(lb, "peer", trx->peer, sizeof(trx->peer))) break;
+            if (!json_str(lb, "mime", trx->mime, sizeof(trx->mime))) break;
+            const char *by = strstr(lb, "\"bytes\":");
+            if (by) trx->bytes = (uint64_t)strtoull(by + 8, NULL, 10);
+            if (!json_str(lb, "path", trx->path, sizeof(trx->path))) break;
+            state->transfer_count++;
+            p = le + 1;
+        }
+    }
+
     free(text);
     return 0;
 }
@@ -236,6 +279,44 @@ int continuity_state_sync_peers(continuity_state *state, const continuity_peer_d
         peer->fingerprint[0] = '\0'; /* opaque id only; no verified fingerprint */
     }
     return 0;
+}
+
+int continuity_state_add_transfer(continuity_state *state, const char *id, const char *peer, const char *mime,
+                                  uint64_t bytes, const char *path) {
+    if (!state || !id || !peer || !path) return -1;
+    if (state->transfer_count >= CONTINUITY_STATE_MAX_TRANSFERS) return -1;
+    continuity_transfer *trx = &state->transfers[state->transfer_count];
+    snprintf(trx->id, sizeof(trx->id), "%s", id);
+    snprintf(trx->peer, sizeof(trx->peer), "%s", peer);
+    snprintf(trx->mime, sizeof(trx->mime), "%s", mime ? mime : "");
+    trx->bytes = bytes;
+    snprintf(trx->path, sizeof(trx->path), "%s", path);
+    state->transfer_count++;
+    return 0;
+}
+
+int continuity_state_find_transfer(const continuity_state *state, const char *id, continuity_transfer *out) {
+    if (!state || !id || !out) return -1;
+    for (size_t i = 0; i < state->transfer_count; i++) {
+        if (strcmp(state->transfers[i].id, id) == 0) {
+            *out = state->transfers[i];
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int continuity_state_remove_transfer(continuity_state *state, const char *id) {
+    if (!state || !id) return -1;
+    for (size_t i = 0; i < state->transfer_count; i++) {
+        if (strcmp(state->transfers[i].id, id) == 0) {
+            memmove(&state->transfers[i], &state->transfers[i + 1],
+                    (state->transfer_count - i - 1) * sizeof(continuity_transfer));
+            state->transfer_count--;
+            return 0;
+        }
+    }
+    return -1;
 }
 
 int continuity_print_state(const continuity_state *state, output_format format) {
@@ -272,6 +353,7 @@ int continuity_print_state(const continuity_state *state, output_format format) 
     printf("leases: %zu\n", state->lease_count);
     printf("plans: %zu\n", state->plan_count);
     printf("routes: %zu\n", state->route_count);
+    printf("transfers: %zu\n", state->transfer_count);
     printf("mutation: %s\n", state->mutation_enabled ? "enabled" : "disabled");
     return 0;
 }
