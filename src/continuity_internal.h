@@ -215,6 +215,13 @@ typedef struct {
 } continuity_native_advertise_report;
 
 typedef struct {
+    void *sp;
+    void *client;
+    void *group;
+    bool committed;
+} continuity_native_advertise_handle;
+
+typedef struct {
     bool framed_ok;
     bool sealed_ok;
     bool content_ok;
@@ -235,6 +242,8 @@ int continuity_peer_discover(continuity_peer_discovery *out);
 int continuity_native_peer_discover(continuity_peer_discovery *out);
 int continuity_native_advertise(continuity_native_advertise_report *out);
 int continuity_native_advertise_port(continuity_native_advertise_report *out, uint16_t port);
+int continuity_native_advertise_start(continuity_native_advertise_handle *h, uint16_t port);
+void continuity_native_advertise_stop(continuity_native_advertise_handle *h);
 int continuity_print_native_advertise(const continuity_native_advertise_report *out, output_format format);
 int continuity_native_transport_loopback(continuity_native_transport_loopback_report *report);
 int continuity_print_native_transport_loopback(const continuity_native_transport_loopback_report *report, output_format format);

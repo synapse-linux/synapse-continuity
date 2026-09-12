@@ -46,8 +46,9 @@ LAN-reachable TCP listener (0.0.0.0, optional `--port`) and writes a received
 payload to a file; `send` connects to a peer and sends a payload from a file.
 All network operations are bounded (5s IO, 10s accept) and fail closed.
 The daemon runs a persistent native TCP peer listener (optional `--tcp-port`),
-advertises the port via mDNS at startup, and stores a received peer payload as a
-pending transfer in canonical state (mode 0600) — it never auto-applies.
+advertises the port via mDNS continuously (avahi handle kept alive), and stores a
+received peer payload as a pending transfer in canonical state (mode 0600) — it
+never auto-applies.
 `transfer pending` lists pending transfers; `transfer accept <token>` applies one
 to the clipboard after visible consent (y/N) and removes it from state.
 Cross-device clipboard transfer to a paired peer and external-provider

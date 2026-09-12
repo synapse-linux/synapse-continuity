@@ -350,11 +350,16 @@ int main(int argc, char **argv) {
         }
     }
     if (tcp_listener >= 0) {
-        continuity_native_advertise_report adv;
-        (void)continuity_native_advertise_port(&adv, tcp_port);
-        printf("{\"schema\":\"synapse.continuity.daemon/v1\",\"tcpPort\":%u,\"advertised\":%s}\n",
-               (unsigned)tcp_port, adv.committed ? "true" : "false");
-        fflush(stdout);
+        continuity_native_advertise_handle adv_handle;
+        if (continuity_native_advertise_start(&adv_handle, tcp_port) == 0) {
+            printf("{\"schema\":\"synapse.continuity.daemon/v1\",\"tcpPort\":%u,\"advertised\":%s}\n",
+                   (unsigned)tcp_port, adv_handle.committed ? "true" : "false");
+            fflush(stdout);
+        } else {
+            printf("{\"schema\":\"synapse.continuity.daemon/v1\",\"tcpPort\":%u,\"advertised\":false}\n",
+                   (unsigned)tcp_port);
+            fflush(stdout);
+        }
     }
 
     for (;;) {

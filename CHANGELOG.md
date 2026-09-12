@@ -17,6 +17,8 @@
 - Add daemon native TCP peer listener + mDNS port advertisement + pending
   transfer storage (mode 0600) with consent-gated `transfer accept` (never
   auto-applies).
+- Make the daemon mDNS advertisement persistent (avahi handle kept alive) so the
+  peer service stays discoverable beyond the startup window.
 - Add Phase 1 broker skeleton: canonical state model (`synapse.continuity.state/v1`,
   revisioned, atomic, mode 0600), framed local IPC primitives (AF_UNIX
   `SC1\0` framing, sealed `memfd`), loopback adapter with loop suppression and
