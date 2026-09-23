@@ -31,15 +31,10 @@ static uint64_t stable_hash(const char *text) {
     return h;
 }
 
+/* One validator for both ends of the contract: a TXT record that claims an
+ * identifier must claim a well-formed one, or it is display data only. */
 static bool identity_charset_ok(const char *value) {
-    if (strncmp(value, "peer-", 5) != 0) return false;
-    size_t len = strnlen(value, CONTINUITY_PEER_ID_LEN);
-    if (len == 0 || len >= CONTINUITY_PEER_ID_LEN) return false;
-    for (size_t i = 0; i < len; i++) {
-        char ch = value[i];
-        if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-')) return false;
-    }
-    return true;
+    return continuity_peer_id_valid(value);
 }
 
 /* Read the stable Synapse peer identity from the TXT record. The hostname is

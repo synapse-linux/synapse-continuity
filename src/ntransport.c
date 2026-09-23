@@ -56,6 +56,19 @@ static int wait_fd(int fd, short events, int timeout_ms) {
     return 0;
 }
 
+/* Which stage of a peer exchange failed last. A remote peer drives these
+ * stages, so a CLI or daemon caller must be able to say what happened instead
+ * of reporting a bare "accept failed". */
+static char g_peer_reason[24] = "none";
+
+static void peer_reason(const char *reason) {
+    snprintf(g_peer_reason, sizeof(g_peer_reason), "%s", reason);
+}
+
+const char *continuity_native_peer_last_reason(void) {
+    return g_peer_reason;
+}
+
 static int connect_bounded(int fd, const struct sockaddr *addr, socklen_t alen, int timeout_ms) {
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0) return -1;
@@ -80,7 +93,14 @@ static int connect_bounded(int fd, const struct sockaddr *addr, socklen_t alen, 
         return -1;
     }
     (void)fcntl(fd, F_SETFL, flags);
-    return err == 0 ? 0 : -1;
+    if (err != 0) {
+        /* The socket's own failure is the reportable one. Leaving errno at
+         * EINPROGRESS would blame a later stage for a refused connection. */
+        peer_reason("connection-refused");
+        errno = err;
+        return -1;
+    }
+    return 0;
 }
 
 static int write_all(int fd, const uint8_t *buf, size_t len) {
@@ -101,19 +121,6 @@ static int read_all(int fd, uint8_t *buf, size_t len) {
         off += (size_t)r;
     }
     return 0;
-}
-
-/* Which stage of a peer exchange failed last. A remote peer drives these
- * stages, so a CLI or daemon caller must be able to say what happened instead
- * of reporting a bare "accept failed". */
-static char g_peer_reason[24] = "none";
-
-static void peer_reason(const char *reason) {
-    snprintf(g_peer_reason, sizeof(g_peer_reason), "%s", reason);
-}
-
-const char *continuity_native_peer_last_reason(void) {
-    return g_peer_reason;
 }
 
 static int send_envelope(int fd, uint8_t type, uint32_t seq, bool final, const void *payload, size_t len) {
@@ -665,6 +672,9 @@ int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap,
     if (recv_envelope(peer, &frame, storage, CONTINUITY_FRAME_MAX_PAYLOAD) != 0) { peer_reason("handshake-frame"); goto fail; }
     if (frame.type != CONTINUITY_MSG_REQUEST || frame.length == 0) { peer_reason("handshake-type"); goto fail; }
     if (envelope_find_string(frame.payload, frame.length, "peerId", peer_id_out, peer_cap) != 0) { peer_reason("handshake-id"); goto fail; }
+    /* The declared identifier is never trusted, but it must still be a
+     * well-formed identifier before it is echoed, stored or shown. */
+    if (!continuity_peer_id_valid(peer_id_out)) { peer_reason("handshake-charset"); goto fail; }
 
     char self_id[CONTINUITY_PEER_ID_LEN];
     if (continuity_machine_identity(self_id, sizeof(self_id)) != 0) { peer_reason("self-identity"); goto fail; }
@@ -677,6 +687,7 @@ int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap,
     if (frame.type != CONTINUITY_MSG_REQUEST || frame.length == 0) { peer_reason("meta-type"); goto fail; }
     uint64_t declared = 0;
     if (envelope_find_string(frame.payload, frame.length, "mime", mime_out, mime_cap) != 0) { peer_reason("meta-mime"); goto fail; }
+    if (!continuity_mime_valid(mime_out)) { peer_reason("meta-charset"); goto fail; }
     if (envelope_find_uint(frame.payload, frame.length, "bytes", &declared) != 0) { peer_reason("meta-bytes"); goto fail; }
     if (declared == 0 || declared > CONTINUITY_NATIVE_MAX_TRANSFER) { peer_reason("meta-size"); goto fail; }
 

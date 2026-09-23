@@ -67,19 +67,9 @@ static bool token_ok(const char *token) {
 }
 
 static bool mime_ok(const char *mime) {
-    if (!mime || !*mime) return false;
-    size_t len = strnlen(mime, CONTINUITY_TRANSFER_MIME_LEN);
-    if (len == 0 || len >= CONTINUITY_TRANSFER_MIME_LEN) return false;
-    for (size_t i = 0; i < len; i++) {
-        unsigned char ch = (unsigned char)mime[i];
-        /* Parameters such as "text/plain;charset=utf-8" are valid MIME, so the
-         * filter is structural: no control bytes, no quoting characters and no
-         * shell- or path-significant punctuation that could escape a display. */
-        if (ch < 0x20 || ch == 0x7f) return false;
-        if (ch == '"' || ch == '\'' || ch == '\\') return false;
-        if (ch == '`' || ch == '$' || ch == '&' || ch == '|' || ch == '<' || ch == '>') return false;
-    }
-    return true;
+    /* One validator for both ends: what the CLI refuses, the peer transport
+     * refuses too. */
+    return continuity_mime_valid(mime);
 }
 
 static int load_payload(const char *path, int *fd_out, uint64_t *len_out) {
@@ -273,6 +263,10 @@ int main(int argc, char **argv) {
             synapse_json_string(stdout, "path");
             fputc(':', stdout);
             synapse_json_string(stdout, state.transfers[i].path);
+            printf(",\"originProven\":%s,", state.transfers[i].origin_proven ? "true" : "false");
+            synapse_json_string(stdout, "trust");
+            fputc(':', stdout);
+            synapse_json_string(stdout, state.transfers[i].trust[0] ? state.transfers[i].trust : "unattested");
             fputc('}', stdout);
         }
         printf("]}\n");
@@ -299,8 +293,9 @@ int main(int argc, char **argv) {
             fprintf(stderr, "synapse-continuity: unknown transfer %s\n", token);
             return 2;
         }
-        fprintf(stderr, "synapse-continuity: apply %llu-byte %s transfer %s from %s? [y/N]: ",
-                (unsigned long long)trx.bytes, trx.mime, token, trx.peer);
+        fprintf(stderr, "synapse-continuity: apply %llu-byte %s transfer %s from %s (trust %s, origin proven %s)? [y/N]: ",
+                (unsigned long long)trx.bytes, trx.mime, token, trx.peer,
+                trx.trust[0] ? trx.trust : "unattested", trx.origin_proven ? "yes" : "no");
         char answer[8];
         if (fgets(answer, sizeof(answer), stdin) == NULL) {
             fputs("synapse-continuity: consent unavailable\n", stderr);
@@ -452,7 +447,8 @@ int main(int argc, char **argv) {
             return 2;
         }
         if (continuity_native_client_send(argv[3], (uint16_t)strtoul(argv[4], NULL, 10), "peer-pc", argv[5], mime) != 0) {
-            fprintf(stderr, "synapse-continuity: ntransport send failed errno=%d (%s)\n", errno, strerror(errno));
+            fprintf(stderr, "synapse-continuity: ntransport send failed reason=%s errno=%d (%s)\n",
+                    continuity_native_peer_last_reason(), errno, strerror(errno));
             return 2;
         }
         printf("{\"schema\":\"synapse.continuity.peer-send/v1\",\"sent\":true,\"mime\":");

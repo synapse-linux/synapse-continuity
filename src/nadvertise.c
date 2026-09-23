@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -15,7 +16,29 @@
 #include <avahi-common/timeval.h>
 
 #define NADVERTISE_SERVICE_TYPE "_synapse-continuity._tcp"
+
+/* Which stage of an advertisement failed last, so a broker can report why a
+ * peer is not discoverable instead of printing a bare false. */
+static char g_adv_reason[64] = "none";
+
+static void adv_reason(const char *reason) {
+    snprintf(g_adv_reason, sizeof(g_adv_reason), "%s", reason);
+}
+
+static void adv_reason_avahi(AvahiClient *client) {
+    int err = client ? avahi_client_errno(client) : 0;
+    /* avahi_strerror() yields a human sentence; keep the stable code and a
+     * short prefix so the reason stays a machine identifier. */
+    const char *text = client ? avahi_strerror(err) : "no-client";
+    snprintf(g_adv_reason, sizeof(g_adv_reason), "avahi-err-%d-%.40s", err < 0 ? -err : err, text ? text : "unknown");
+}
+
+const char *continuity_native_advertise_last_reason(void) {
+    return g_adv_reason;
+}
 #define NADVERTISE_DEFAULT_WINDOW_SEC 4
+#define NADVERTISE_STARTUP_WAIT_MS 2000
+#define NADVERTISE_POLL_STEP_MS 100
 #define NADVERTISE_MIN_WINDOW_SEC 1
 #define NADVERTISE_MAX_WINDOW_SEC 60
 
@@ -68,6 +91,8 @@ int continuity_native_advertise_window(continuity_native_advertise_report *out, 
         avahi_simple_poll_free(sp);
         return 0;
     }
+    /* The window call is synchronous and frees the group before returning, so
+     * the callback context may live on the stack here. */
     AvahiEntryGroup *group = avahi_entry_group_new(client, group_cb, &ctx);
     if (!group) {
         avahi_client_free(client);
@@ -118,42 +143,62 @@ int continuity_native_advertise_start(continuity_native_advertise_handle *h, uin
     if (port == 0) return -1;
 
     char identity[CONTINUITY_PEER_ID_LEN];
-    if (continuity_machine_identity(identity, sizeof(identity)) != 0) return -1;
+    if (continuity_machine_identity(identity, sizeof(identity)) != 0) { adv_reason("no-identity"); return -1; }
 
-    adv_ctx ctx = {false, false};
+    adv_ctx *ctx = calloc(1, sizeof(*ctx));
+    if (!ctx) { adv_reason("no-memory"); return -1; }
     AvahiSimplePoll *sp = avahi_simple_poll_new();
-    if (!sp) return 0;
+    if (!sp) { adv_reason("no-poll"); free(ctx); return -1; }
     AvahiClient *client = avahi_client_new(avahi_simple_poll_get(sp), 0, NULL, NULL, NULL);
     if (!client) {
+        adv_reason("no-client");
         avahi_simple_poll_free(sp);
-        return 0;
+        free(ctx);
+        return -1;
     }
-    AvahiEntryGroup *group = avahi_entry_group_new(client, group_cb, &ctx);
+    AvahiEntryGroup *group = avahi_entry_group_new(client, group_cb, ctx);
     if (!group) {
+        adv_reason("no-group");
         avahi_client_free(client);
         avahi_simple_poll_free(sp);
-        return 0;
+        free(ctx);
+        return -1;
     }
-    if (publish_group(group, port, identity) < 0 || avahi_entry_group_commit(group) < 0) {
+    if (publish_group(group, port, identity) < 0) {
+        adv_reason_avahi(client);
         avahi_entry_group_free(group);
         avahi_client_free(client);
         avahi_simple_poll_free(sp);
-        return 0;
+        free(ctx);
+        return -1;
     }
-    struct timespec deadline;
-    clock_gettime(CLOCK_MONOTONIC, &deadline);
-    deadline.tv_sec += NADVERTISE_DEFAULT_WINDOW_SEC;
-    for (;;) {
-        (void)avahi_simple_poll_iterate(sp, 100);
-        struct timespec now;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        if (now.tv_sec > deadline.tv_sec) break;
-        if (ctx.committed || ctx.failed) break;
+    if (avahi_entry_group_commit(group) < 0) {
+        adv_reason_avahi(client);
+        avahi_entry_group_free(group);
+        avahi_client_free(client);
+        avahi_simple_poll_free(sp);
+        free(ctx);
+        return -1;
     }
+
+    /* The commit resolves asynchronously over the avahi client socket. Give the
+     * startup report a bounded, honest chance to observe it, then keep the
+     * handle alive so the daemon loop can follow later state changes such as a
+     * group failure or an avahi-daemon restart. */
+    for (int waited = 0; waited < NADVERTISE_STARTUP_WAIT_MS; waited += NADVERTISE_POLL_STEP_MS) {
+        (void)avahi_simple_poll_iterate(sp, NADVERTISE_POLL_STEP_MS);
+        if (ctx->committed || ctx->failed) break;
+    }
+
     h->sp = sp;
     h->client = client;
     h->group = group;
-    h->committed = ctx.committed;
+    h->ctx = ctx;
+    h->committed = ctx->committed;
+    if (!ctx->committed) {
+        if (ctx->failed) adv_reason("group-failed");
+        else adv_reason_avahi(client);
+    }
     return 0;
 }
 
@@ -162,14 +207,25 @@ int continuity_native_advertise_iterate(continuity_native_advertise_handle *h) {
     /* Serve the client connection without ever blocking the daemon loop. The
      * advertisement must observe group failures and an avahi-daemon restart,
      * which only happens while this socket is drained. */
-    return avahi_simple_poll_iterate((AvahiSimplePoll *)h->sp, 0);
+    int rc = avahi_simple_poll_iterate((AvahiSimplePoll *)h->sp, 0);
+    if (h->ctx) {
+        /* Keep the reported state live: a later group failure or an
+         * avahi-daemon restart must be visible to the daemon. */
+        adv_ctx *ctx = (adv_ctx *)h->ctx;
+        h->committed = ctx->committed && !ctx->failed;
+    }
+    return rc;
 }
+
 
 void continuity_native_advertise_stop(continuity_native_advertise_handle *h) {
     if (!h) return;
+    /* Free in callback-safe order: the group refers to the client, and the
+     * callback keeps a pointer to the context until both are gone. */
     if (h->group) avahi_entry_group_free((AvahiEntryGroup *)h->group);
     if (h->client) avahi_client_free((AvahiClient *)h->client);
     if (h->sp) avahi_simple_poll_free((AvahiSimplePoll *)h->sp);
+    if (h->ctx) free(h->ctx);
     memset(h, 0, sizeof(*h));
 }
 

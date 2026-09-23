@@ -213,7 +213,8 @@ static int handle_native_peer(int peer, uint8_t *buf, size_t cap) {
     int pfd = -1;
     uint64_t len = 0;
     if (continuity_native_peer_receive(peer, peer_id, sizeof(peer_id), mime, sizeof(mime), &pfd, &len) != 0) {
-        fprintf(stderr, "synapse-continuityd: peer receive failed errno=%d (%s)\n", errno, strerror(errno));
+        fprintf(stderr, "synapse-continuityd: peer receive failed reason=%s errno=%d (%s)\n",
+                continuity_native_peer_last_reason(), errno, strerror(errno));
         close(peer);
         return -1;
     }
@@ -482,14 +483,20 @@ int main(int argc, char **argv) {
 
     continuity_native_advertise_handle adv_handle;
     memset(&adv_handle, 0, sizeof(adv_handle));
+    /* The persistent advertisement is owned by the broker loop: it must keep
+     * servicing the avahi client, otherwise the service would disappear after a
+     * one-shot window. */
+    if (tcp_listener >= 0 && mdns_enabled) (void)continuity_native_advertise_start(&adv_handle, tcp_port);
+
     /* The broker always announces readiness on stdout, whether or not a peer
      * listener exists. A caller that blocks waiting for this line must never
      * wait for a process that is already running. */
     if (tcp_listener >= 0) {
-        printf("{\"schema\":\"synapse.continuity.daemon/v1\",\"tcpPort\":%u,\"advertised\":%s,\"mdns\":\"%s\"}\n",
+        printf("{\"schema\":\"synapse.continuity.daemon/v1\",\"tcpPort\":%u,\"advertised\":%s,\"mdns\":\"%s\",\"advertiseReason\":\"%s\"}\n",
                (unsigned)tcp_port,
                (mdns_enabled && adv_handle.committed) ? "true" : "false",
-               mdns_enabled ? "on" : "off");
+               mdns_enabled ? "on" : "off",
+               continuity_native_advertise_last_reason());
         fflush(stdout);
     } else {
         printf("{\"schema\":\"synapse.continuity.daemon/v1\",\"tcpPort\":null,\"advertised\":false,\"mdns\":\"%s\"}\n",

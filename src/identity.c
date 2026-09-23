@@ -24,6 +24,39 @@
  * trusted". Trust still requires explicit pairing and an attested fingerprint. */
 #define SYNAPSE_PEER_ID_ENV "SYNAPSE_CONTINUITY_PEER_ID"
 
+/* A peer identifier is untrusted wire and display data. It also becomes a
+ * state key and a path component, so it is restricted to a conservative
+ * identifier charset. The peer-prefixed form is what both ends emit. */
+bool continuity_peer_id_valid(const char *id) {
+    if (!id) return false;
+    size_t len = strnlen(id, CONTINUITY_PEER_ID_LEN);
+    if (len == 0 || len >= CONTINUITY_PEER_ID_LEN) return false;
+    if (strncmp(id, "peer-", 5) != 0) return false;
+    for (size_t i = 0; i < len; i++) {
+        char ch = id[i];
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-')) return false;
+    }
+    /* A trailing or doubled separator would make a path-like identifier. */
+    if (id[len - 1] == '-') return false;
+    return true;
+}
+
+/* A declared MIME type is display metadata, but it is written into the
+ * canonical state and offered to a compositor. Structural characters are
+ * rejected; parameters such as "text/plain;charset=utf-8" stay valid. */
+bool continuity_mime_valid(const char *mime) {
+    if (!mime) return false;
+    size_t len = strnlen(mime, CONTINUITY_MIME_LEN);
+    if (len == 0 || len >= CONTINUITY_MIME_LEN) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)mime[i];
+        if (ch < 0x20 || ch == 0x7f) return false;
+        if (ch == '"' || ch == '\'' || ch == '\\') return false;
+        if (ch == '`' || ch == '$' || ch == '&' || ch == '|' || ch == '<' || ch == '>') return false;
+    }
+    return true;
+}
+
 int continuity_machine_identity(char *out, size_t cap) {
     if (!out || cap < CONTINUITY_PEER_ID_LEN) return -1;
     out[0] = '\0';

@@ -288,9 +288,10 @@ static int connect_and_bind(global_scan *scan, struct wl_display **wl_out,
         close_display(registry, wl);
         return -1;
     }
-    /* The seat and the registry are only needed to obtain the data device. */
+    /* The seat and the registry are only needed to obtain the data device.
+     * The connection itself stays open: callers own it from here. */
     wl_seat_destroy(seat);
-    close_display(registry, wl);
+    close_display(registry, NULL);
     (void)wl_display_flush(wl);
     *wl_out = wl;
     *manager_out = manager;

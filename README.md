@@ -4,59 +4,103 @@ First-party C17 Continuity capability broker for Synapse. Synapse owns the
 feature contracts and safety policy; KDE Connect, Deskflow, built-in macOS
 SSH/HTTPS and future native protocols are interoperable transport providers.
 
-This repository currently contains **Phase 1 (broker skeleton) + Phase 2 clipboard
-backend + Phase 3 peer discovery**: bounded read-only inventory, versioned JSON
-contracts, the canonical state model, a `synapse-continuityd` broker daemon
-(AF_UNIX + SO_PEERCRED + framed IPC), the lease/route plan-apply-rollback model,
-canonical-state persistence of leases/routes/plans, a Wayland clipboard backend that
-binds `ext-data-control-v1` (primary) with `wlr-data-control-unstable-v1`
-(compatibility adapter), clipboard payload read/write over sealed memfds (physical
-acceptance passed on a real KWin compositor), native Synapse peer discovery and
-advertisement over mDNS/Avahi (first-party cross-device path), read-only KDE Connect
-peer discovery over session D-Bus, framed local IPC primitives and hostile/loopback
-fixtures. It does not pair or contact devices, or mutate KDE Connect, Deskflow, Bluetooth,
-networking or macOS. The only write is its own canonical state file (`mode 0600`)
-in the runtime dir; no external state is touched. Local clipboard payload read/write
-against the compositor is implemented and physically verified; cross-device
-clipboard transfer to a paired peer is not yet implemented.
+The current tree implements an operational peer loop with honest reporting:
+bounded read-only inventory, versioned JSON contracts, the canonical state
+model (`mode 0600`), a `synapse-continuityd` broker (AF_UNIX + `SO_PEERCRED` +
+framed IPC), the lease/route plan-apply-rollback model, a Wayland clipboard
+backend that binds `ext-data-control-v1` with `wlr-data-control-unstable-v1`
+as a compatibility adapter, payload read/write over sealed `memfd`s, native
+Synapse peer discovery and advertisement over mDNS/Avahi, and hostile/loopback
+fixtures.
 
-Build requires `libwayland-client` and `wayland-scanner` (protocol bindings are
-generated at build time from the vendored `protocols/*.xml`).
+What is deliberately not claimed: pairing, authenticated crypto, peer trust,
+revocation and loop prevention are not implemented, so no live interoperability
+claim is made. A remote peer surface exists only when it is explicitly
+requested (`synapse-continuityd --tcp-port <n>`), the default bind is loopback,
+and every remote-origin payload is reported as `trust: "unattested"` with
+`originProven: false`. The only write is its own canonical state file; no
+external state is touched.
+
+## Build and portability gate
+
+Build requires `libsynapse-core` (staged or installed), `libwayland-client`,
+`wayland-scanner`, `avahi-client`, `libsystemd` and `pkg-config`. Protocol
+bindings are generated at build time from the vendored `protocols/*.xml`.
+
+`make isa-check` asserts that the final binaries declare
+`x86-64-baseline` in their `.note.x86-64.iso.level` section. The requirement
+comes from the linked C runtime and distribution libraries, not from compiler
+flags alone, so it is verified per artifact: an artifact built on a rolling
+distribution host can demand `v2/v3/v4` and be refused at load time on a
+lower-ISA target with `CPU ISA level is lower than required`. Build the
+artifacts for lower-ISA targets on the target image (or in a neutral
+container); `isa-check` is the gate that says so.
 
 ```bash
 make CORE_ROOT=/path/to/staged-libsynapse-core clean all test
+make isa-check            # per-artifact ISA baseline gate
+build/synapse-continuity --version
+```
+
+## Commands
+
+`--format text|json` applies to every subcommand; an unknown format value is a
+usage error.
+
+```bash
 build/synapse-continuity status --format json
 build/synapse-continuity providers --format text
 build/synapse-continuity capabilities --format json
+build/synapse-continuity peers --format json
 build/synapse-continuity state --format json
 build/synapse-continuity loopback --format json
-build/synapse-continuity daemon status
-build/synapse-continuityd [socket-path]
-build/synapse-continuity route scenario
-build/synapse-continuity peers --format json
-build/synapse-continuity advertise
-build/synapse-continuity ntransport loopback
-build/synapse-continuity ntransport tcploopback
-build/synapse-continuity ntransport peerloop
-build/synapse-continuity ntransport serve --out <file> [--port <n>]
-build/synapse-continuity ntransport send <host> <port> <file>
-build/synapse-continuity transfer pending
-build/synapse-continuity transfer accept <token>
+build/synapse-continuity route <plan|apply|rollback|list|scenario>
 build/synapse-continuity clipboard --format json
 build/synapse-continuity clipboard write --in <file> --mime <mime>
 build/synapse-continuity clipboard read --out <file> [--mime <mime>]
 build/synapse-continuity clipboard loopback
-build/synapse-continuity --self-test
-build/synapse-continuity --version
+build/synapse-continuity advertise [--port <n>]      # refuses port 0
+build/synapse-continuity ntransport <loopback|tcploopback|peerloop>
+build/synapse-continuity ntransport serve --out <file> [--port <n>]
+build/synapse-continuity ntransport send <host> <port> <file> [--mime <mime>]
+build/synapse-continuity transfer pending [--format text|json]
+build/synapse-continuity transfer accept <token>
+build/synapse-continuity daemon <command>
+build/synapse-continuityd --socket <path> [--tcp-port <n>] [--bind 127.0.0.1] [--mdns on|off]
 ```
+
+Retention is the acceptance criterion for a payload write. `clipboard write`
+succeeds only when the compositor actually pulled the payload
+(`retained: true`, `reason: "written"`); an offer nobody pulled is a failed
+command (`reason: "not-retained"`), not a success. `transfer accept` keeps the
+pending payload, its record and its `0600` file when the compositor does not
+retain it, so a rejected transfer is never silently consumed.
+
+Peer identity is the machine identifier, carried in the mDNS TXT record as
+`id=peer-<machineid>` and answered in the handshake. A hostname is display
+data only. For reproducible rigs, `SYNAPSE_CONTINUITY_PEER_ID` overrides the
+derived identity; state and socket paths can be isolated with
+`SYNAPSE_CONTINUITY_STATE_DIR` and `SYNAPSE_CONTINUITY_SOCKET`.
+
+## Retained constraints
+
+- Payload bytes never appear in argv, environment variables, logs or JSON.
+- Local payload handoff uses a sealed `memfd` (`F_SEAL_WRITE`).
+- Peer payloads arrive over an explicit transport with a declared MIME and
+  exact byte count; a truncated or oversized stream fails closed.
+- Untrusted peer strings are JSON-escaped on output and bounded on input.
+- The broker owns exactly one socket at its path and refuses to displace a
+  live one.
+- No KDE Connect, Deskflow, Bluetooth, networking or macOS state is mutated.
 
 Declared first-party scope is clipboard; safe file/URL transfer; Activity
 Handoff; device status; notifications; media control; find/ring; and exclusive
-keyboard/pointer sharing. Clipboard is first in the implementation order, not the
-entire product.
+keyboard/pointer sharing. Clipboard is first in the implementation order, not
+the entire product.
 
-No live interoperability claim has been made. Physical KDE Connect, Deskflow,
-iPhone, Mac and cross-machine tests remain future acceptance gates.
+Physical acceptance evidence (multi-host rig, seat-level retention, hostile
+peers, ISA gate) is recorded under `.work/` per run and is not part of the
+source claim until a release gate reviews it.
 
 See [`docs/architecture.md`](docs/architecture.md),
 [`docs/design-phase1.md`](docs/design-phase1.md) and

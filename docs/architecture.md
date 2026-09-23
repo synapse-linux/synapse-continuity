@@ -39,10 +39,14 @@ claimed without verified interoperability.
 
 ## Process boundary
 
-The planned `synapse-continuityd` broker uses authenticated framed Unix IPC with
-`SO_PEERCRED`. Payloads will be passed as bounded sealed file descriptors and
-will never appear in argv, environment variables, logs, status JSON or persistent
-history. Presentation QML consumes JSON only.
+The `synapse-continuityd` broker uses authenticated framed Unix IPC with
+`SO_PEERCRED`. The daemon IPC carries identifiers, counts and short
+diagnostics only: payload bytes never appear in argv, environment variables,
+logs, status JSON or persistent history, and they never cross the daemon
+socket. A captured remote payload is stored as a `0600` file and handed to the
+compositor as a sealed `memfd` by the tool that applies it. Passing a payload
+descriptor over the daemon socket would require `SCM_RIGHTS`; that is not
+implemented and is not implied by the current framing.
 
 Every peer identity is opaque and transport fingerprints are linked only by
 explicit confirmation. One adapter may automatically own a capability for one
@@ -68,9 +72,10 @@ automatically own the clipboard capability for a peer and direction; ext and wlr
 must not both auto-write the same clipboard. wlr engages only as a compatibility
 fallback, never in parallel automatic routing.
 
-## Phase 0
+## Inventory baseline and the current operational loop
 
-The current executable performs local read-only inventory only:
+The read-only inventory baseline (still the shape of `status`, `providers` and
+`capabilities`) covers:
 
 - executable presence for KDE Connect and Deskflow;
 - ownership of the KDE Connect session D-Bus name;
@@ -78,5 +83,21 @@ The current executable performs local read-only inventory only:
 - presence of the current user's bounded Wayland socket;
 - declaration that the macOS built-in adapter is not configured or implemented.
 
-It never invokes provider executables, starts units, opens the Wayland socket,
-reads clipboard data, discovers peers or contacts the network.
+Inventory itself never invokes a provider executable or starts a unit. Beyond
+that baseline the current tree implements an operational loop with explicit
+surfaces:
+
+- the clipboard adapter connects to the session socket and reads or writes
+  payload bytes through a sealed `memfd`; a write is reported successful only
+  when the compositor actually pulled the payload;
+- native peer discovery and advertisement over mDNS/Avahi, keyed on the machine
+  identifier carried in the TXT record;
+- an opt-in broker peer listener (`--tcp-port`, loopback by default) that
+  captures a declared MIME and exact byte count into a `0600` payload file and
+  requires explicit consent before applying it;
+- canonical state persistence (`0600`, revisioned, escaping, bounded parse).
+
+Still absent by design: pairing, authenticated crypto, peer trust, revocation
+and loop prevention. Remote-origin payloads are reported `trust: "unattested"`
+and `originProven: false`, so no live interoperability claim is made. No KDE
+Connect, Deskflow, Bluetooth, networking or macOS state is mutated.

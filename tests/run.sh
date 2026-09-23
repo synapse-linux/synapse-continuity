@@ -238,6 +238,8 @@ assert j["count"]==1
 assert j["transfers"][0]["peer"]=="peer-pc"
 assert j["transfers"][0]["bytes"]==18
 assert j["transfers"][0]["mime"]=="text/plain;charset=utf-8", j
+assert j["transfers"][0]["originProven"] is False, j
+assert j["transfers"][0]["trust"] == "unattested", j
 '
     token=$(printf '%s' "$pending" | python -c 'import json,sys;print(json.load(sys.stdin)["transfers"][0]["id"])')
     payload_file=$(printf '%s' "$pending" | python -c 'import json,sys;print(json.load(sys.stdin)["transfers"][0]["path"])')
@@ -312,8 +314,15 @@ def serve(port, out):
     return subprocess.Popen([binary, 'ntransport', 'serve', '--out', out, '--port', str(port)],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=base)
 
+def free_port():
+    probe = socket.socket()
+    probe.bind(('127.0.0.1', 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    return port
+
 out = os.path.join(root, 'serve-out.bin')
-p = serve(44911, out)
+p = serve(free_port(), out)
 port = json.loads(p.stdout.readline())['port']
 payload = bytes((i % 251) for i in range(4096))
 s = socket.create_connection(('127.0.0.1', port), timeout=6)
@@ -330,7 +339,7 @@ assert result['peer'] == 'peer-python-client', result
 assert result['mime'] == 'text/plain', result
 
 out2 = os.path.join(root, 'serve-truncated.bin')
-p = serve(44912, out2)
+p = serve(free_port(), out2)
 port = json.loads(p.stdout.readline())['port']
 s = socket.create_connection(('127.0.0.1', port), timeout=6)
 s.sendall(frame(1, 1, False, json.dumps({'peerId': 'peer-truncator', 'version': 1}).encode()))
@@ -341,6 +350,54 @@ s.close()
 assert p.wait(timeout=10) != 0, 'truncated transfer was accepted'
 assert not os.path.exists(out2), 'truncated transfer left an output file'
 print('framing fixtures: OK')
+PYE
+
+# a hostile foreign peer must be refused before it can name a payload
+python - "$binary" "$root" <<'PYE'
+import json, os, socket, struct, subprocess, sys
+binary, root = sys.argv[1:3]
+base = {**os.environ, 'XDG_RUNTIME_DIR': os.path.join(root, 'runtime'),
+        'DBUS_SESSION_BUS_ADDRESS': 'unix:path=' + os.path.join(root, 'no-session-bus'),
+        'DBUS_SYSTEM_BUS_ADDRESS': 'unix:path=' + os.path.join(root, 'no-system-bus')}
+
+def frame(t, seq, final, payload):
+    flags = 2 if final else 0
+    return b'SC1\x00' + bytes([1, t, flags & 0xFF, (flags >> 8) & 0xFF]) + struct.pack('<I', seq) + struct.pack('<I', len(payload)) + payload
+
+def serve(port, out):
+    return subprocess.Popen([binary, 'ntransport', 'serve', '--out', out, '--port', str(port)],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=base)
+
+def free_port():
+    probe = socket.socket()
+    probe.bind(('127.0.0.1', 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    return port
+
+def attempt(peer_id, mime):
+    port = free_port()
+    out = os.path.join(root, 'hostile-out.bin')
+    p = serve(port, out)
+    ready = json.loads(p.stdout.readline())
+    s = socket.create_connection(('127.0.0.1', ready['port']), timeout=6)
+    s.sendall(frame(1, 1, False, json.dumps({'peerId': peer_id, 'version': 1}).encode()))
+    reply = s.recv(4096)
+    if reply:
+        s.sendall(frame(1, 2, False, json.dumps({'mime': mime, 'bytes': 8}).encode()))
+        s.sendall(frame(1, 3, True, b'x' * 8))
+        s.recv(4096)
+    s.close()
+    code = p.wait(timeout=10)
+    assert code != 0, 'hostile peer was accepted'
+    assert not os.path.exists(out), 'hostile peer wrote a payload'
+    return code
+
+attempt('ev","display":"x","evil":"bad', 'text/plain')
+attempt('p1\npeer-evil', 'text/plain')
+attempt('peer-rig-hostile', 'text/plain","x":"y')
+attempt('peerRIGnoPrefix', 'text/plain')
+print('hostile peer fixtures: OK')
 PYE
 
 # route/lease model: plan -> apply -> conflict -> rollback (single-process scenario)

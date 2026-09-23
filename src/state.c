@@ -271,6 +271,10 @@ int continuity_state_save(const continuity_state *state, const char *path) {
         else if (json_builder_field(&b, "mime", trx->mime) != 0) rc = -1;
         else if (json_builder_append(&b, ",\"bytes\":%llu,", (unsigned long long)trx->bytes) != 0) rc = -1;
         else if (json_builder_field(&b, "path", trx->path) != 0) rc = -1;
+        else if (json_builder_append(&b, ",") != 0) rc = -1;
+        else if (json_builder_append(&b, "\"originProven\":%s", trx->origin_proven ? "true" : "false") != 0) rc = -1;
+        else if (json_builder_append(&b, ",") != 0) rc = -1;
+        else if (json_builder_field(&b, "trust", trx->trust[0] ? trx->trust : "unattested") != 0) rc = -1;
         else if (json_builder_append(&b, "}") != 0) rc = -1;
     }
 
@@ -300,7 +304,8 @@ int continuity_state_load(continuity_state *state, const char *path) {
         return -1; /* unknown schema major -> fail closed */
     }
     const char *revision = strstr(text, "\"revision\":");
-    if (revision) state->revision = (uint64_t)strtoull(revision + 10, NULL, 10);
+    /* \"revision\": is eleven bytes; skipping ten lands on the closing quote. */
+    if (revision) state->revision = (uint64_t)strtoull(revision + 11, NULL, 10);
     if (strstr(text, "\"mutationEnabled\":true")) state->mutation_enabled = true;
 
     /* peers */
@@ -386,12 +391,24 @@ int continuity_state_load(continuity_state *state, const char *path) {
             const char *le = strchr(lb, '}');
             if (!le || le > tr_end) break;
             continuity_transfer *trx = &state->transfers[state->transfer_count];
+    trx->origin_proven = false;
+    snprintf(trx->trust, sizeof(trx->trust), "%s", "unattested");
             if (!json_str(lb, le, "id", trx->id, sizeof(trx->id))) break;
             if (!json_str(lb, le, "peer", trx->peer, sizeof(trx->peer))) break;
             if (!json_str(lb, le, "mime", trx->mime, sizeof(trx->mime))) break;
             const char *by = strstr(lb, "\"bytes\":");
             if (by) trx->bytes = (uint64_t)strtoull(by + 8, NULL, 10);
             if (!json_str(lb, le, "path", trx->path, sizeof(trx->path))) break;
+            trx->origin_proven = false;
+            {
+                const char *op = strstr(lb, "\"originProven\":true");
+                if (op && op < le) trx->origin_proven = true;
+            }
+            if (!json_str(lb, le, "trust", trx->trust, sizeof(trx->trust))) {
+                /* A document written before this field existed is still a
+                 * valid document; the honest default is unattested. */
+                snprintf(trx->trust, sizeof(trx->trust), "%s", "unattested");
+            }
             state->transfer_count++;
             p = le + 1;
         }

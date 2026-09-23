@@ -106,6 +106,11 @@ typedef struct {
     char mime[CONTINUITY_TRANSFER_MIME_LEN];
     uint64_t bytes;
     char path[SYNAPSE_PATH_MAX];
+    /* A remote origin is never presented as verified. The peer transport
+     * records origin_proven false with trust "unattested"; only an
+     * authenticated transport may change either value. */
+    bool origin_proven;
+    char trust[16];
 } continuity_transfer;
 
 typedef struct {
@@ -189,6 +194,10 @@ typedef struct {
 /* Peer identity */
 int continuity_machine_identity(char *out, size_t cap);
 
+/* Shared validators for untrusted peer identifiers and declared MIME types. */
+bool continuity_peer_id_valid(const char *id);
+bool continuity_mime_valid(const char *mime);
+
 typedef struct {
     bool sealed_ok;
     bool copy_ok;
@@ -230,6 +239,10 @@ typedef struct {
     void *sp;
     void *client;
     void *group;
+    /* Heap callback context. The entry-group callback keeps a pointer to it for
+     * the whole lifetime of the advertisement, so it must outlive the function
+     * that started it. */
+    void *ctx;
     bool committed;
 } continuity_native_advertise_handle;
 
@@ -261,6 +274,9 @@ int continuity_native_advertise(continuity_native_advertise_report *out);
 int continuity_native_advertise_port(continuity_native_advertise_report *out, uint16_t port);
 int continuity_native_advertise_window(continuity_native_advertise_report *out, uint16_t port, int seconds);
 int continuity_native_advertise_start(continuity_native_advertise_handle *h, uint16_t port);
+
+/* Which advertisement stage failed last, for explicit broker diagnostics. */
+const char *continuity_native_advertise_last_reason(void);
 int continuity_native_advertise_iterate(continuity_native_advertise_handle *h);
 void continuity_native_advertise_stop(continuity_native_advertise_handle *h);
 int continuity_print_native_advertise(const continuity_native_advertise_report *out, output_format format);
