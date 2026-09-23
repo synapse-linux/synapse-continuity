@@ -128,6 +128,11 @@ typedef struct {
 #define CONTINUITY_IPC_VERSION 1U
 #define CONTINUITY_IPC_MAX_LENGTH (16U * 1024U * 1024U)
 #define CONTINUITY_FRAME_HEADER 16U
+/* Payload chunk carried by a native transfer frame. Must stay below the
+ * CONTINUITY_IPC_MAX_LENGTH transport cap and above the metadata envelope. */
+#define CONTINUITY_FRAME_MAX_PAYLOAD (64U * 1024U)
+#define CONTINUITY_NATIVE_MAX_TRANSFER (8U * 1024U * 1024U)
+#define CONTINUITY_MIME_LEN 64U
 
 typedef enum {
     CONTINUITY_MSG_REQUEST = 1,
@@ -173,9 +178,16 @@ typedef struct {
 
 typedef struct {
     bool ready;
+    /* retained is true only when a peer actually requested the payload during
+     * the offering window. Without retention the compositor forgets the
+     * selection as soon as this client leaves, so it is not a success. */
+    bool retained;
     char protocol[32];
     char reason[32];
 } continuity_clipboard_status;
+
+/* Peer identity */
+int continuity_machine_identity(char *out, size_t cap);
 
 typedef struct {
     bool sealed_ok;
@@ -221,6 +233,11 @@ typedef struct {
     bool committed;
 } continuity_native_advertise_handle;
 
+/* Stable, transport-independent Synapse peer identity carried in the mDNS TXT
+ * record. The hostname is display-only and never establishes identity. */
+#define CONTINUITY_TXT_ID "id="
+#define CONTINUITY_TXT_VERSION "version="
+
 typedef struct {
     bool framed_ok;
     bool sealed_ok;
@@ -242,7 +259,9 @@ int continuity_peer_discover(continuity_peer_discovery *out);
 int continuity_native_peer_discover(continuity_peer_discovery *out);
 int continuity_native_advertise(continuity_native_advertise_report *out);
 int continuity_native_advertise_port(continuity_native_advertise_report *out, uint16_t port);
+int continuity_native_advertise_window(continuity_native_advertise_report *out, uint16_t port, int seconds);
 int continuity_native_advertise_start(continuity_native_advertise_handle *h, uint16_t port);
+int continuity_native_advertise_iterate(continuity_native_advertise_handle *h);
 void continuity_native_advertise_stop(continuity_native_advertise_handle *h);
 int continuity_print_native_advertise(const continuity_native_advertise_report *out, output_format format);
 int continuity_native_transport_loopback(continuity_native_transport_loopback_report *report);
@@ -252,18 +271,29 @@ int continuity_print_native_transport_tcp_loopback(const continuity_native_trans
 int continuity_native_server_start(int *listen_fd, uint16_t *port);
 int continuity_native_server_start_lan(int *listen_fd, uint16_t *port);
 int continuity_native_server_start_lan_port(int *listen_fd, uint16_t port);
-int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t peer_cap, int *payload_fd, uint64_t *len_out);
-int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap, int *payload_fd, uint64_t *len_out);
+int continuity_native_server_start_loopback_port(int *listen_fd, uint16_t port);
+int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t peer_cap, char *mime_out, size_t mime_cap, int *payload_fd, uint64_t *len_out);
+
+/* Which stage of the peer exchange failed, for explicit diagnostics. */
+const char *continuity_native_peer_last_reason(void);
+int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap, char *mime_out, size_t mime_cap, int *payload_fd, uint64_t *len_out);
 int continuity_native_client_connect(const char *host, uint16_t port, const char *peer_id, int *payload_fd, uint64_t *len_out);
-int continuity_native_client_send(const char *host, uint16_t port, const char *peer_id, const char *in_path);
+int continuity_native_client_send(const char *host, uint16_t port, const char *peer_id, const char *in_path, const char *mime);
 int continuity_native_peer_loopback(continuity_native_peer_loopback_report *report);
 int continuity_print_native_peer_loopback(const continuity_native_peer_loopback_report *report, output_format format);
 int continuity_print_peers_discovery(const continuity_peer_discovery *out, output_format format);
 int continuity_print_routes(output_format format);
 
+/* Runtime overrides for test rigs: SYNAPSE_CONTINUITY_STATE_DIR isolates the
+ * canonical state document, SYNAPSE_CONTINUITY_SOCKET isolates the daemon
+ * socket. Both must be absolute paths; they never fall back to a implicit
+ * default when the override is malformed. */
+#define SYNAPSE_STATE_DIR_ENV "SYNAPSE_CONTINUITY_STATE_DIR"
+#define SYNAPSE_SOCKET_ENV "SYNAPSE_CONTINUITY_SOCKET"
 int continuity_state_path(char *buf, size_t cap);
 int continuity_pending_path(char *buf, size_t cap, const char *token);
 int continuity_socket_path(char *buf, size_t cap);
+int continuity_state_bump_revision(continuity_state *state);
 int continuity_state_load_or_init(continuity_state *state, const char *path);
 int continuity_state_sync_peers(continuity_state *state, const continuity_peer_discovery *discovery);
 int continuity_state_add_transfer(continuity_state *state, const char *id, const char *peer, const char *mime,

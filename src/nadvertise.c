@@ -4,6 +4,7 @@
 #include "continuity_internal.h"
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 
@@ -11,9 +12,12 @@
 #include <avahi-client/publish.h>
 #include <avahi-common/error.h>
 #include <avahi-common/simple-watch.h>
+#include <avahi-common/timeval.h>
 
 #define NADVERTISE_SERVICE_TYPE "_synapse-continuity._tcp"
-#define NADVERTISE_WINDOW_SEC 4
+#define NADVERTISE_DEFAULT_WINDOW_SEC 4
+#define NADVERTISE_MIN_WINDOW_SEC 1
+#define NADVERTISE_MAX_WINDOW_SEC 60
 
 typedef struct {
     bool committed;
@@ -27,10 +31,34 @@ static void group_cb(AvahiEntryGroup *g, AvahiEntryGroupState state, void *userd
     else if (state == AVAHI_ENTRY_GROUP_FAILURE) ctx->failed = true;
 }
 
-int continuity_native_advertise_port(continuity_native_advertise_report *out, uint16_t port) {
+static int publish_group(AvahiEntryGroup *group, uint16_t port, const char *identity) {
+    /* The TXT record carries the stable Synapse peer identity. A hostname is
+     * display data and is never used as identity, so a peer stays the same peer
+     * across mDNS name conflicts, renames and reboots. */
+    char id_txt[CONTINUITY_PEER_ID_LEN + 8];
+    char version_txt[32];
+    snprintf(id_txt, sizeof(id_txt), "%s%s", CONTINUITY_TXT_ID, identity);
+    snprintf(version_txt, sizeof(version_txt), "%s%u", CONTINUITY_TXT_VERSION, CONTINUITY_IPC_VERSION);
+    return avahi_entry_group_add_service(group, AVAHI_IF_UNSPEC, AVAHI_PROTO_UNSPEC, 0,
+                                         "synapse-continuity", NADVERTISE_SERVICE_TYPE, NULL, NULL, port,
+                                         "synapse=1", id_txt, version_txt, NULL);
+}
+
+int continuity_native_advertise_window(continuity_native_advertise_report *out, uint16_t port, int seconds) {
     if (!out) return -1;
     memset(out, 0, sizeof(*out));
+    if (port == 0) {
+        snprintf(out->reason, sizeof(out->reason), "%s", "no-port");
+        return 0;
+    }
+    if (seconds < NADVERTISE_MIN_WINDOW_SEC || seconds > NADVERTISE_MAX_WINDOW_SEC) seconds = NADVERTISE_DEFAULT_WINDOW_SEC;
     snprintf(out->reason, sizeof(out->reason), "%s", "disabled");
+
+    char identity[CONTINUITY_PEER_ID_LEN];
+    if (continuity_machine_identity(identity, sizeof(identity)) != 0) {
+        snprintf(out->reason, sizeof(out->reason), "%s", "no-identity");
+        return 0;
+    }
 
     adv_ctx ctx = {false, false};
     AvahiSimplePoll *sp = avahi_simple_poll_new();
@@ -46,10 +74,8 @@ int continuity_native_advertise_port(continuity_native_advertise_report *out, ui
         avahi_simple_poll_free(sp);
         return 0;
     }
-    if (avahi_entry_group_add_service(group, AVAHI_IF_UNSPEC, AVAHI_PROTO_UNSPEC, 0,
-                                      "synapse-continuity", NADVERTISE_SERVICE_TYPE, NULL, NULL, port,
-                                      "synapse=1", NULL) < 0 ||
-        avahi_entry_group_commit(group) < 0) {
+    if (publish_group(group, port, identity) < 0 || avahi_entry_group_commit(group) < 0) {
+        snprintf(out->reason, sizeof(out->reason), "%s", "commit-failed");
         avahi_entry_group_free(group);
         avahi_client_free(client);
         avahi_simple_poll_free(sp);
@@ -58,7 +84,7 @@ int continuity_native_advertise_port(continuity_native_advertise_report *out, ui
 
     struct timespec deadline;
     clock_gettime(CLOCK_MONOTONIC, &deadline);
-    deadline.tv_sec += NADVERTISE_WINDOW_SEC;
+    deadline.tv_sec += seconds;
     for (;;) {
         (void)avahi_simple_poll_iterate(sp, 100);
         struct timespec now;
@@ -69,7 +95,7 @@ int continuity_native_advertise_port(continuity_native_advertise_report *out, ui
 
     out->committed = ctx.committed;
     out->port = port;
-    snprintf(out->reason, sizeof(out->reason), "%s", ctx.committed ? "advertised" : "disabled");
+    snprintf(out->reason, sizeof(out->reason), "%s", ctx.committed ? "advertised" : "timeout");
 
     avahi_entry_group_free(group);
     avahi_client_free(client);
@@ -77,9 +103,23 @@ int continuity_native_advertise_port(continuity_native_advertise_report *out, ui
     return 0;
 }
 
+int continuity_native_advertise_port(continuity_native_advertise_report *out, uint16_t port) {
+    return continuity_native_advertise_window(out, port, NADVERTISE_DEFAULT_WINDOW_SEC);
+}
+
+int continuity_native_advertise(continuity_native_advertise_report *out) {
+    if (!out) return -1;
+    return continuity_native_advertise_port(out, 0);
+}
+
 int continuity_native_advertise_start(continuity_native_advertise_handle *h, uint16_t port) {
     if (!h) return -1;
     memset(h, 0, sizeof(*h));
+    if (port == 0) return -1;
+
+    char identity[CONTINUITY_PEER_ID_LEN];
+    if (continuity_machine_identity(identity, sizeof(identity)) != 0) return -1;
+
     adv_ctx ctx = {false, false};
     AvahiSimplePoll *sp = avahi_simple_poll_new();
     if (!sp) return 0;
@@ -94,10 +134,7 @@ int continuity_native_advertise_start(continuity_native_advertise_handle *h, uin
         avahi_simple_poll_free(sp);
         return 0;
     }
-    if (avahi_entry_group_add_service(group, AVAHI_IF_UNSPEC, AVAHI_PROTO_UNSPEC, 0,
-                                      "synapse-continuity", NADVERTISE_SERVICE_TYPE, NULL, NULL, port,
-                                      "synapse=1", NULL) < 0 ||
-        avahi_entry_group_commit(group) < 0) {
+    if (publish_group(group, port, identity) < 0 || avahi_entry_group_commit(group) < 0) {
         avahi_entry_group_free(group);
         avahi_client_free(client);
         avahi_simple_poll_free(sp);
@@ -105,7 +142,7 @@ int continuity_native_advertise_start(continuity_native_advertise_handle *h, uin
     }
     struct timespec deadline;
     clock_gettime(CLOCK_MONOTONIC, &deadline);
-    deadline.tv_sec += NADVERTISE_WINDOW_SEC;
+    deadline.tv_sec += NADVERTISE_DEFAULT_WINDOW_SEC;
     for (;;) {
         (void)avahi_simple_poll_iterate(sp, 100);
         struct timespec now;
@@ -120,6 +157,14 @@ int continuity_native_advertise_start(continuity_native_advertise_handle *h, uin
     return 0;
 }
 
+int continuity_native_advertise_iterate(continuity_native_advertise_handle *h) {
+    if (!h || !h->sp) return -1;
+    /* Serve the client connection without ever blocking the daemon loop. The
+     * advertisement must observe group failures and an avahi-daemon restart,
+     * which only happens while this socket is drained. */
+    return avahi_simple_poll_iterate((AvahiSimplePoll *)h->sp, 0);
+}
+
 void continuity_native_advertise_stop(continuity_native_advertise_handle *h) {
     if (!h) return;
     if (h->group) avahi_entry_group_free((AvahiEntryGroup *)h->group);
@@ -128,18 +173,17 @@ void continuity_native_advertise_stop(continuity_native_advertise_handle *h) {
     memset(h, 0, sizeof(*h));
 }
 
-int continuity_native_advertise(continuity_native_advertise_report *out) {
-    return continuity_native_advertise_port(out, 0);
-}
-
 int continuity_print_native_advertise(const continuity_native_advertise_report *out, output_format format) {
     if (!out) return -1;
+    /* An advertisement that did not commit is a failed command, not a success
+     * with a note. */
+    int rc = out->committed ? 0 : 1;
     if (format == OUTPUT_JSON) {
         printf("{\"schema\":\"synapse.continuity.advertise/v1\",\"committed\":%s,\"port\":%u,\"reason\":\"%s\"}\n",
                out->committed ? "true" : "false", (unsigned)out->port, out->reason);
-        return 0;
+        return rc;
     }
     printf("advertise: %s port=%u (%s)\n", out->committed ? "committed" : "not committed", (unsigned)out->port,
            out->reason);
-    return 0;
+    return rc;
 }

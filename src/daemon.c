@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,9 +17,19 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 #define DAEMON_RESPONSE_LIMIT (1U * 1024U * 1024U)
 #define DAEMON_LISTEN_BACKLOG 8
+#define DAEMON_SOCKET_TIMEOUT_MS 5000
+
+static volatile sig_atomic_t daemon_stop = 0;
+
+static void handle_signal(int signum) {
+    (void)signum;
+    daemon_stop = 1;
+}
 
 static int dispatch(const char *command, output_format format) {
     if (strcmp(command, "status") == 0) {
@@ -62,33 +73,25 @@ static int dispatch(const char *command, output_format format) {
 }
 
 static int dispatch_capture(const char *command, char *out, size_t cap) {
-    int fds[2];
-    if (pipe(fds) != 0) return -1;
-    int saved = dup(STDOUT_FILENO);
-    if (saved < 0) {
-        close(fds[0]);
-        close(fds[1]);
-        return -1;
-    }
-    if (dup2(fds[1], STDOUT_FILENO) < 0) {
-        close(fds[0]);
-        close(fds[1]);
-        close(saved);
-        return -1;
-    }
-    close(fds[1]);
+    if (!out || cap == 0) return -1;
+    /* Capture through a memory stream: the previous pipe-based approach could
+     * deadlock once the response exceeded the pipe buffer, because nothing
+     * drained the pipe while the producer was still writing into it. */
+    FILE *saved_stdout = stdout;
+    char *mem = NULL;
+    size_t mem_len = 0;
+    FILE *stream = open_memstream(&mem, &mem_len);
+    if (!stream) return -1;
+    stdout = stream;
     int rc = dispatch(command, OUTPUT_JSON);
-    fflush(stdout);
-    if (dup2(saved, STDOUT_FILENO) < 0) {
-        rc = -1;
-    }
-    close(saved);
-    size_t filled = 0;
-    ssize_t r;
-    while ((r = read(fds[0], out + filled, cap - 1 - filled)) > 0 && filled < cap - 1)
-        filled += (size_t)r;
-    out[filled] = '\0';
-    close(fds[0]);
+    if (fflush(stream) != 0) rc = -1;
+    stdout = saved_stdout;
+    if (fclose(stream) != 0) rc = -1;
+    if (!mem) return -1;
+    size_t copy = mem_len < cap - 1 ? mem_len : cap - 1;
+    memcpy(out, mem, copy);
+    out[copy] = '\0';
+    free(mem);
     return rc;
 }
 
@@ -169,15 +172,21 @@ static void handle_connection(int conn, uint8_t *request_buf, size_t request_cap
         return;
     }
     char command[64];
-    char response[DAEMON_RESPONSE_LIMIT];
+    char *response = malloc(DAEMON_RESPONSE_LIMIT);
+    if (!response) {
+        close(conn);
+        return;
+    }
     if (request_command(request_buf, payload_len, command, sizeof(command)) != 0 ||
-        dispatch_capture(command, response, sizeof(response)) != 0) {
+        dispatch_capture(command, response, DAEMON_RESPONSE_LIMIT) != 0) {
         const char err[] = "{\"schema\":\"synapse.continuity.error/v1\",\"error\":\"unknown-command\"}\n";
         (void)write_frame(conn, err, sizeof(err) - 1, seq);
+        free(response);
         close(conn);
         return;
     }
     (void)write_frame(conn, response, strlen(response), seq);
+    free(response);
     close(conn);
 }
 
@@ -200,17 +209,22 @@ static int handle_native_peer(int peer, uint8_t *buf, size_t cap) {
     (void)buf;
     (void)cap;
     char peer_id[CONTINUITY_PEER_ID_LEN];
+    char mime[CONTINUITY_MIME_LEN];
     int pfd = -1;
     uint64_t len = 0;
-    if (continuity_native_peer_receive(peer, peer_id, sizeof(peer_id), &pfd, &len) != 0) {
+    if (continuity_native_peer_receive(peer, peer_id, sizeof(peer_id), mime, sizeof(mime), &pfd, &len) != 0) {
         fprintf(stderr, "synapse-continuityd: peer receive failed errno=%d (%s)\n", errno, strerror(errno));
         close(peer);
         return -1;
     }
     close(peer);
 
-    char id[32];
-    snprintf(id, sizeof(id), "transfer-%llu", (unsigned long long)time(NULL));
+    /* A token must be unique and unguessable enough to survive same-second
+     * arrivals; a timestamp alone silently overwrote earlier payloads. */
+    unsigned seed = ((unsigned)time(NULL) << 1) ^ (unsigned)getpid() ^ (unsigned)len;
+    char id[64];
+    snprintf(id, sizeof(id), "transfer-%llu-%04x", (unsigned long long)time(NULL), seed & 0xFFFFu);
+
     char pending[SYNAPSE_PATH_MAX];
     if (continuity_pending_path(pending, sizeof(pending), id) != 0) {
         fprintf(stderr, "synapse-continuityd: pending path failed errno=%d (%s)\n", errno, strerror(errno));
@@ -227,7 +241,7 @@ static int handle_native_peer(int peer, uint8_t *buf, size_t cap) {
             return -1;
         }
     }
-    int ofd = open(pending, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    int ofd = open(pending, O_WRONLY | O_CREAT | O_TRUNC | O_EXCL, 0600);
     if (ofd < 0) {
         fprintf(stderr, "synapse-continuityd: pending open failed errno=%d (%s)\n", errno, strerror(errno));
         close(pfd);
@@ -236,38 +250,56 @@ static int handle_native_peer(int peer, uint8_t *buf, size_t cap) {
     if (lseek(pfd, 0, SEEK_SET) < 0) {
         fprintf(stderr, "synapse-continuityd: pending lseek failed errno=%d (%s)\n", errno, strerror(errno));
         close(ofd);
+        unlink(pending);
         close(pfd);
         return -1;
     }
     uint8_t chunk[4096];
     ssize_t n;
+    uint64_t written = 0;
     while ((n = read(pfd, chunk, sizeof(chunk))) > 0) {
         if (write(ofd, chunk, (size_t)n) != n) {
             fprintf(stderr, "synapse-continuityd: pending write failed errno=%d (%s)\n", errno, strerror(errno));
             close(ofd);
+            unlink(pending);
             close(pfd);
             return -1;
         }
+        written += (uint64_t)n;
     }
     close(ofd);
     close(pfd);
+    /* A truncated spool is a failed transfer, never a partial pending record. */
+    if (written != len) {
+        fprintf(stderr, "synapse-continuityd: pending incomplete wrote=%llu declared=%llu\n",
+                (unsigned long long)written, (unsigned long long)len);
+        unlink(pending);
+        return -1;
+    }
 
     char state_path[SYNAPSE_PATH_MAX];
     if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
         fprintf(stderr, "synapse-continuityd: state path failed errno=%d (%s)\n", errno, strerror(errno));
+        unlink(pending);
         return -1;
     }
     continuity_state state;
     if (continuity_state_load_or_init(&state, state_path) != 0) {
         fprintf(stderr, "synapse-continuityd: state load failed errno=%d (%s)\n", errno, strerror(errno));
+        unlink(pending);
         return -1;
     }
-    if (continuity_state_add_transfer(&state, id, peer_id, "", len, pending) != 0) {
+    /* The declared MIME is stored so consent can show what will be applied and
+     * so the apply path can validate it. A remote peer's own identifier is
+     * display data; origin remains unproven until pairing lands. */
+    if (continuity_state_add_transfer(&state, id, peer_id, mime[0] ? mime : "text/plain", len, pending) != 0) {
         fprintf(stderr, "synapse-continuityd: transfer add failed errno=%d (%s)\n", errno, strerror(errno));
+        unlink(pending);
         return -1;
     }
     if (continuity_state_save(&state, state_path) != 0) {
         fprintf(stderr, "synapse-continuityd: state save failed errno=%d (%s)\n", errno, strerror(errno));
+        unlink(pending);
         return -1;
     }
 
@@ -277,17 +309,98 @@ static int handle_native_peer(int peer, uint8_t *buf, size_t cap) {
     return 0;
 }
 
+static int parse_flagged(int argc, char **argv, const char *key, const char **value) {
+    for (int i = 1; i + 1 < argc; i++) {
+        if (strcmp(argv[i], key) == 0) {
+            *value = argv[i + 1];
+            return i + 1;
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    const char *socket_arg = NULL;
+    const char *tcp_port_arg = NULL;
+    const char *bind_arg = NULL;
+    const char *mdns_arg = NULL;
+
+    if (!parse_flagged(argc, argv, "--socket", &socket_arg)) {
+        /* Backward compatible form: a bare first argument is the socket path.
+         * A flag in that position is never treated as a path, so a mistyped
+         * invocation cannot create a socket file named after the flag. */
+        if (argc >= 2 && argv[1][0] != '-') socket_arg = argv[1];
+    }
+    (void)parse_flagged(argc, argv, "--tcp-port", &tcp_port_arg);
+    (void)parse_flagged(argc, argv, "--bind", &bind_arg);
+    (void)parse_flagged(argc, argv, "--mdns", &mdns_arg);
+
+    /* Reject unknown flags before any mutation so a typo cannot silently
+     * change the listening surface. */
+    for (int i = 1; i < argc; i++) {
+        if (argv[i][0] != '-') continue;
+        if (strcmp(argv[i], "--socket") == 0 || strcmp(argv[i], "--tcp-port") == 0 ||
+            strcmp(argv[i], "--bind") == 0 || strcmp(argv[i], "--mdns") == 0) {
+            i++;
+            continue;
+        }
+        fprintf(stderr, "synapse-continuityd: unknown flag %s\n", argv[i]);
+        return 2;
+    }
+
     char path[SYNAPSE_PATH_MAX];
-    if (argc >= 2) {
-        if (strnlen(argv[1], SYNAPSE_PATH_MAX) >= SYNAPSE_PATH_MAX) {
-            fputs("synapse-continuityd: socket path too long\n", stderr);
+    if (socket_arg) {
+        if (socket_arg[0] != '/' || strnlen(socket_arg, SYNAPSE_PATH_MAX) >= SYNAPSE_PATH_MAX) {
+            fputs("synapse-continuityd: --socket requires an absolute path\n", stderr);
             return 2;
         }
-        snprintf(path, sizeof(path), "%s", argv[1]);
+        snprintf(path, sizeof(path), "%s", socket_arg);
     } else if (continuity_socket_path(path, sizeof(path)) != 0) {
         fputs("synapse-continuityd: cannot resolve socket path\n", stderr);
         return 2;
+    }
+
+    /* The runtime directory may not exist yet (fresh boot, first run, or a
+     * test rig with an isolated state dir). Creating it here is the difference
+     * between a daemon that starts and one that fails with ENOENT. */
+    char socket_dir[SYNAPSE_PATH_MAX];
+    const char *socket_slash = strrchr(path, '/');
+    if (!socket_slash) {
+        fputs("synapse-continuityd: socket path must be absolute\n", stderr);
+        return 2;
+    }
+    snprintf(socket_dir, sizeof(socket_dir), "%.*s", (int)(socket_slash - path), path);
+    if (mkdir_p(socket_dir) != 0) {
+        fprintf(stderr, "synapse-continuityd: cannot create socket directory %s errno=%d\n", socket_dir, errno);
+        return 2;
+    }
+
+    struct sockaddr_un address;
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    if (strnlen(path, sizeof(address.sun_path)) >= sizeof(address.sun_path)) {
+        fputs("synapse-continuityd: socket path too long\n", stderr);
+        return 2;
+    }
+    memcpy(address.sun_path, path, strnlen(path, sizeof(address.sun_path)));
+
+    /* The daemon owns exactly one listener at this path. Refusing to displace
+     * a live socket avoids a second daemon silently unlinking the first one. */
+    struct stat existing;
+    if (stat(path, &existing) == 0) {
+        int probe = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (probe >= 0) {
+            struct timeval tv = {.tv_sec = 0, .tv_usec = 200000};
+            (void)setsockopt(probe, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            (void)setsockopt(probe, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+            int connected = connect(probe, (struct sockaddr *)&address, sizeof(address));
+            close(probe);
+            if (connected == 0) {
+                fprintf(stderr, "synapse-continuityd: another broker is already listening on %s\n", path);
+                return 2;
+            }
+        }
+        unlink(path);
     }
 
     int listener = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -295,75 +408,107 @@ int main(int argc, char **argv) {
         perror("socket");
         return 2;
     }
-    struct sockaddr_un address;
-    memset(&address, 0, sizeof(address));
-    address.sun_family = AF_UNIX;
-    if (strnlen(path, sizeof(address.sun_path)) >= sizeof(address.sun_path)) {
-        close(listener);
-        return 2;
-    }
-    memcpy(address.sun_path, path, strnlen(path, sizeof(address.sun_path)));
-    unlink(path);
+    int one = 1;
+    (void)setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
     if (bind(listener, (struct sockaddr *)&address, sizeof(address)) != 0) {
-        perror("bind");
+        fprintf(stderr, "synapse-continuityd: bind failed path=%s errno=%d (%s)\n", path, errno, strerror(errno));
         close(listener);
         return 2;
     }
     if (chmod(path, 0700) != 0) {
         perror("chmod");
         close(listener);
+        unlink(path);
         return 2;
     }
     if (listen(listener, DAEMON_LISTEN_BACKLOG) != 0) {
         perror("listen");
         close(listener);
+        unlink(path);
         return 2;
     }
 
     uint8_t *request_buf = malloc(DAEMON_RESPONSE_LIMIT);
     if (!request_buf) {
         close(listener);
+        unlink(path);
         return 2;
     }
 
-    /* native TCP peer listener + mDNS port advertisement */
+    /* Native TCP peer listener. It exists only when explicitly requested: an
+     * unauthenticated remote surface must never be the default. */
     int tcp_listener = -1;
     uint16_t tcp_port = 0;
-    int tcp_port_arg = 0;
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--tcp-port") == 0 && i + 1 < argc) {
-            tcp_port_arg = (int)strtoul(argv[i + 1], NULL, 10);
-            break;
+    if (tcp_port_arg) {
+        long requested = strtol(tcp_port_arg, NULL, 10);
+        if (requested <= 0 || requested > 65535) {
+            fprintf(stderr, "synapse-continuityd: invalid --tcp-port\n");
+            close(listener);
+            unlink(path);
+            return 2;
         }
-    }
-    if (tcp_port_arg > 0) {
-        if (continuity_native_server_start_lan_port(&tcp_listener, (uint16_t)tcp_port_arg) != 0) {
-            tcp_listener = -1;
+        if (bind_arg && strcmp(bind_arg, "127.0.0.1") == 0) {
+            if (continuity_native_server_start_loopback_port(&tcp_listener, (uint16_t)requested) != 0) {
+                fprintf(stderr, "synapse-continuityd: loopback peer listener failed errno=%d (%s)\n", errno, strerror(errno));
+                close(listener);
+                unlink(path);
+                return 2;
+            }
+            tcp_port = (uint16_t)requested;
+        } else if (bind_arg) {
+            fprintf(stderr, "synapse-continuityd: --bind accepts only 127.0.0.1 for now\n");
+            close(listener);
+            unlink(path);
+            return 2;
         } else {
-            tcp_port = (uint16_t)tcp_port_arg;
-        }
-    } else {
-        if (continuity_native_server_start_lan(&tcp_listener, &tcp_port) == 0) {
-            /* ephemeral */
-        } else {
-            tcp_listener = -1;
-        }
-    }
-    if (tcp_listener >= 0) {
-        continuity_native_advertise_handle adv_handle;
-        if (continuity_native_advertise_start(&adv_handle, tcp_port) == 0) {
-            printf("{\"schema\":\"synapse.continuity.daemon/v1\",\"tcpPort\":%u,\"advertised\":%s}\n",
-                   (unsigned)tcp_port, adv_handle.committed ? "true" : "false");
-            fflush(stdout);
-        } else {
-            printf("{\"schema\":\"synapse.continuity.daemon/v1\",\"tcpPort\":%u,\"advertised\":false}\n",
-                   (unsigned)tcp_port);
-            fflush(stdout);
+            if (continuity_native_server_start_lan_port(&tcp_listener, (uint16_t)requested) != 0) {
+                fprintf(stderr, "synapse-continuityd: peer listener failed errno=%d (%s)\n", errno, strerror(errno));
+                close(listener);
+                unlink(path);
+                return 2;
+            }
+            tcp_port = (uint16_t)requested;
         }
     }
 
+    if (mdns_arg && strcmp(mdns_arg, "on") != 0 && strcmp(mdns_arg, "off") != 0) {
+        fprintf(stderr, "synapse-continuityd: --mdns accepts on or off\n");
+        close(listener);
+        if (tcp_listener >= 0) close(tcp_listener);
+        unlink(path);
+        return 2;
+    }
+    int mdns_enabled = !mdns_arg || strcmp(mdns_arg, "on") == 0;
+
+    continuity_native_advertise_handle adv_handle;
+    memset(&adv_handle, 0, sizeof(adv_handle));
+    /* The broker always announces readiness on stdout, whether or not a peer
+     * listener exists. A caller that blocks waiting for this line must never
+     * wait for a process that is already running. */
+    if (tcp_listener >= 0) {
+        printf("{\"schema\":\"synapse.continuity.daemon/v1\",\"tcpPort\":%u,\"advertised\":%s,\"mdns\":\"%s\"}\n",
+               (unsigned)tcp_port,
+               (mdns_enabled && adv_handle.committed) ? "true" : "false",
+               mdns_enabled ? "on" : "off");
+        fflush(stdout);
+    } else {
+        printf("{\"schema\":\"synapse.continuity.daemon/v1\",\"tcpPort\":null,\"advertised\":false,\"mdns\":\"%s\"}\n",
+               mdns_enabled ? "on" : "off");
+        fflush(stdout);
+    }
+
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = handle_signal;
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGINT, &action, NULL);
+    struct sigaction ignore_action;
+    memset(&ignore_action, 0, sizeof(ignore_action));
+    ignore_action.sa_handler = SIG_IGN;
+    sigaction(SIGPIPE, &ignore_action, NULL);
+
     for (;;) {
-        struct pollfd pfds[2];
+        struct pollfd pfds[3];
         nfds_t n = 0;
         pfds[n].fd = listener;
         pfds[n].events = POLLIN;
@@ -373,13 +518,24 @@ int main(int argc, char **argv) {
             pfds[n].events = POLLIN;
             n++;
         }
-        int r = poll(pfds, n, -1);
-        if (r < 0) continue;
+        int r = poll(pfds, n, 1000);
+        /* Non-blocking service of the mDNS client on every pass, so a
+         * long-lived advertisement keeps reacting to avahi-daemon events. */
+        (void)continuity_native_advertise_iterate(&adv_handle);
+        if (daemon_stop) break;
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
         for (nfds_t i = 0; i < n; i++) {
             if (!(pfds[i].revents & POLLIN)) continue;
             if (pfds[i].fd == listener) {
                 int conn = accept(listener, NULL, NULL);
                 if (conn < 0) continue;
+                struct timeval tv = {.tv_sec = DAEMON_SOCKET_TIMEOUT_MS / 1000,
+                                     .tv_usec = (DAEMON_SOCKET_TIMEOUT_MS % 1000) * 1000};
+                (void)setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                (void)setsockopt(conn, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
                 struct ucred credential;
                 socklen_t credential_len = sizeof(credential);
                 if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &credential, &credential_len) != 0 ||
@@ -388,11 +544,18 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 handle_connection(conn, request_buf, DAEMON_RESPONSE_LIMIT);
-            } else if (pfds[i].fd == tcp_listener) {
+            } else if (tcp_listener >= 0 && pfds[i].fd == tcp_listener) {
                 int peer = accept(tcp_listener, NULL, NULL);
                 if (peer < 0) continue;
                 (void)handle_native_peer(peer, request_buf, DAEMON_RESPONSE_LIMIT);
             }
         }
     }
+
+    continuity_native_advertise_stop(&adv_handle);
+    if (tcp_listener >= 0) close(tcp_listener);
+    close(listener);
+    unlink(path);
+    free(request_buf);
+    return 0;
 }

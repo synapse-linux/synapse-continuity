@@ -67,6 +67,9 @@ static int save_state(void) {
     for (size_t i = 0; i < g_lease_count; i++) state.leases[i] = g_leases[i];
     state.plan_count = g_plan_count;
     for (size_t i = 0; i < g_plan_count; i++) state.plans[i] = g_plans[i];
+    /* Every accepted change must advance the document revision; otherwise a
+     * concurrent writer could overwrite it without any stale-revision signal. */
+    if (continuity_state_bump_revision(&state) != 0) return -1;
     return continuity_state_save(&state, g_state_path);
 }
 
