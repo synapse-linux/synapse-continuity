@@ -100,6 +100,9 @@ static int connect_bounded(int fd, const struct sockaddr *addr, socklen_t alen, 
         errno = err;
         return -1;
     }
+    /* The same reason applies to success: a later stage that fails without
+     * touching errno must not inherit EINPROGRESS from this connect. */
+    errno = 0;
     return 0;
 }
 
@@ -678,6 +681,11 @@ int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap,
 
     char self_id[CONTINUITY_PEER_ID_LEN];
     if (continuity_machine_identity(self_id, sizeof(self_id)) != 0) { peer_reason("self-identity"); goto fail; }
+    /* A peer that declares our own machine identity is a loop: the same seat
+     * would offer a payload to itself and then read it back as if it arrived
+     * from another machine. Suppress it here, before any payload is accepted,
+     * spooled or recorded. */
+    if (strcmp(peer_id_out, self_id) == 0) { peer_reason("self-loop"); goto fail; }
     char reply[CONTINUITY_ENVELOPE_MAX];
     if (envelope_build(reply, sizeof(reply), "peerId", self_id, (uint64_t)CONTINUITY_IPC_VERSION, "version") != 0) goto fail;
     if (send_envelope(peer, CONTINUITY_MSG_RESPONSE, frame.seq, false, reply, strlen(reply)) != 0) { peer_reason("handshake-reply"); goto fail; }
@@ -757,7 +765,8 @@ int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t pee
 
 int continuity_native_client_send(const char *host, uint16_t port, const char *peer_id, const char *in_path,
                                   const char *mime) {
-    if (!host || !peer_id || !in_path || !mime || !*mime) return -1;
+    /* peer_id may be NULL: the caller then declares this machine's identity. */
+    if (!host || !in_path || !mime || !*mime) return -1;
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -795,23 +804,51 @@ int continuity_native_client_send(const char *host, uint16_t port, const char *p
         close(c);
         return -1;
     }
+    /* The handshake declares this client's identity. A caller may name a
+     * stand-in identifier instead, which is how an in-process fixture or a
+     * single-host rig represents a second machine without pretending the two
+     * ends are different installs; NULL means "declare this machine". The
+     * receiver still treats any declared identifier as unverified display
+     * data, so this is not an authentication claim. */
+    const char *declared = self_id;
+    if (peer_id && continuity_peer_id_valid(peer_id)) declared = peer_id;
+
     char envelope[CONTINUITY_ENVELOPE_MAX];
-    if (envelope_build(envelope, sizeof(envelope), "peerId", self_id, (uint64_t)CONTINUITY_IPC_VERSION, "version") != 0) {
+    if (envelope_build(envelope, sizeof(envelope), "peerId", declared,
+                       (uint64_t)CONTINUITY_IPC_VERSION, "version") != 0) {
+        peer_reason("handshake-build");
         close(input_fd);
         close(c);
         return -1;
     }
     if (send_envelope(c, CONTINUITY_MSG_REQUEST, 1, false, envelope, strlen(envelope)) != 0) {
+        peer_reason("handshake-send");
         close(input_fd);
         close(c);
         return -1;
     }
 
     /* The peer answers with its own identifier; the exchange is bounded and
-     * never blocks past the socket timeout. */
+     * never blocks past the socket timeout. A peer that suppresses the exchange
+     * closes instead of replying, which the caller must see as a refusal
+     * rather than as an unexplained transport error. */
     uint8_t *storage = malloc(CONTINUITY_FRAME_MAX_PAYLOAD);
     continuity_frame frame;
-    if (!storage || recv_envelope(c, &frame, storage, CONTINUITY_FRAME_MAX_PAYLOAD) != 0) {
+    if (!storage) {
+        peer_reason("no-memory");
+        close(input_fd);
+        close(c);
+        return -1;
+    }
+    if (recv_envelope(c, &frame, storage, CONTINUITY_FRAME_MAX_PAYLOAD) != 0) {
+        peer_reason(errno == EAGAIN || errno == ETIMEDOUT ? "handshake-timeout" : "peer-refused");
+        free(storage);
+        close(input_fd);
+        close(c);
+        return -1;
+    }
+    if (frame.type != CONTINUITY_MSG_RESPONSE) {
+        peer_reason("handshake-type");
         free(storage);
         close(input_fd);
         close(c);
@@ -898,7 +935,8 @@ int continuity_native_client_send(const char *host, uint16_t port, const char *p
 
 int continuity_native_client_connect(const char *host, uint16_t port, const char *peer_id,
                                      int *payload_fd, uint64_t *len_out) {
-    if (!host || !peer_id || !payload_fd || !len_out) return -1;
+    /* peer_id may be NULL: the caller then declares this machine's identity. */
+    if (!host || !payload_fd || !len_out) return -1;
     *payload_fd = -1;
     *len_out = 0;
 
@@ -923,12 +961,17 @@ int continuity_native_client_connect(const char *host, uint16_t port, const char
         close(c);
         return -1;
     }
+    /* Same declared-identity rule as the send path above. */
+    const char *declared = self_id;
+    if (peer_id && continuity_peer_id_valid(peer_id)) declared = peer_id;
     char envelope[CONTINUITY_ENVELOPE_MAX];
-    if (envelope_build(envelope, sizeof(envelope), "peerId", self_id, (uint64_t)CONTINUITY_IPC_VERSION, "version") != 0) {
+    if (envelope_build(envelope, sizeof(envelope), "peerId", declared, (uint64_t)CONTINUITY_IPC_VERSION, "version") != 0) {
+        peer_reason("handshake-build");
         close(c);
         return -1;
     }
     if (send_envelope(c, CONTINUITY_MSG_REQUEST, 1, false, envelope, strlen(envelope)) != 0) {
+        peer_reason("handshake-send");
         close(c);
         return -1;
     }

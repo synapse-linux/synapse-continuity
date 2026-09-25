@@ -77,6 +77,12 @@ static void record_peer(continuity_peer_discovery *out, const char *identity, co
     char transport[64];
 
     if (identity && identity[0] && identity_charset_ok(identity)) {
+        /* A service advertised by this very machine resolves locally too. It is
+         * not a peer: listing it would make the operator share a seat with
+         * itself, and the transport would then suppress it anyway. */
+        char self_id[CONTINUITY_PEER_ID_LEN];
+        if (continuity_machine_identity(self_id, sizeof(self_id)) == 0 &&
+            strcmp(identity, self_id) == 0) return;
         snprintf(peer_id, sizeof(peer_id), "%s", identity);
         snprintf(transport, sizeof(transport), "%.63s", host && *host ? host : service);
         snprintf(display, sizeof(display), "%.127s", host && *host ? host : service);

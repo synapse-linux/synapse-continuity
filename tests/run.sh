@@ -255,6 +255,204 @@ j=json.load(sys.stdin)
 assert j["count"]==1
 '
 
+    # ---- broker message envelope, descriptor intake and save ----
+    env "${env_base[@]}" "$binary" transfer pending --format json > "$root/step2-pending.json"
+    python - "$binary" "$sock" "$root" "$token" <<'PYE'
+import fcntl
+import json
+import os
+import socket
+import struct
+import sys
+
+binary, sock_path, root, token = sys.argv[1:5]
+MAGIC = b'SC1\x00'
+HEADER = 16
+F_ADD_SEALS = 1033
+SEALS_SHRINK_WRITE = 0x0A
+MAX_TRANSFER = 8 * 1024 * 1024
+MIME = 'text/plain;charset=utf-8'
+
+
+def frame(t, flags, payload, seq=1):
+    body = payload.encode() if isinstance(payload, str) else payload
+    return MAGIC + bytes([1, t, flags & 0xFF, (flags >> 8) & 0xFF]) + struct.pack('<II', seq, len(body)) + body
+
+
+def msg(command, params=None, versioned=True):
+    doc = {"command": command}
+    if versioned:
+        doc = {"schema": "synapse.continuity.message/v1", "seq": 1, "command": command}
+    if params is not None:
+        doc["params"] = params
+    return json.dumps(doc)
+
+
+def call(command, params=None, fd=-1, flags=0, versioned=True):
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(10)
+    sock.connect(sock_path)
+    packet = frame(1, flags, msg(command, params, versioned))
+    if fd >= 0:
+        sock.sendmsg([packet], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack('i', fd))])
+    else:
+        sock.sendall(packet)
+    hdr = sock.recv(HEADER)
+    if len(hdr) < HEADER:
+        sock.close()
+        return 'closed'
+    length = struct.unpack('<I', hdr[12:16])[0]
+    body = b''
+    while len(body) < length:
+        chunk = sock.recv(length - len(body))
+        if not chunk:
+            break
+        body += chunk
+    sock.close()
+    return json.loads(body.decode())
+
+
+def error_of(reply):
+    return reply.get('error') if isinstance(reply, dict) else 'closed'
+
+
+def memfd(size, seal=True):
+    fd = os.memfd_create('continuity-test', os.MFD_ALLOW_SEALING)
+    if size:
+        os.ftruncate(fd, size)
+    if seal:
+        fcntl.fcntl(fd, F_ADD_SEALS, SEALS_SHRINK_WRITE)
+    os.lseek(fd, 0, os.SEEK_SET)
+    return fd
+
+
+def close_fd(fd):
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+# A legacy read-only command still works without declaring the schema, but an
+# unversioned request can never reach a broker command.
+assert call('status', versioned=False)['schema'] == 'synapse.continuity.status/v1'
+assert error_of(call('transfer.list', versioned=False)) == 'unknown-command'
+assert error_of(call('transfer.accept', {"id": token, "consent": "confirmed"}, versioned=False)) == 'unknown-command'
+
+listed = call('transfer.list')
+assert listed['schema'] == 'synapse.continuity.transfers/v1', listed
+assert listed['count'] == 1 and listed['transfers'][0]['id'] == token, listed
+assert listed['transfers'][0]['trust'] == 'unattested', listed
+
+# Consent is a machine field: without it the broker refuses before any apply.
+assert error_of(call('transfer.accept', {"id": token})) == 'consent-required'
+assert error_of(call('transfer.accept', {"id": token, "consent": "no"})) == 'consent-required'
+assert error_of(call('transfer.accept', {"id": "transfer-nope", "consent": "confirmed"})) == 'unknown-transfer'
+assert error_of(call('transfer.accept',
+                     {"id": "transfer-../../etc/passwd", "consent": "confirmed"})) == 'invalid-token'
+
+# A sealed memfd is the only accepted payload carrier. The suite has no
+# compositor, so the broker must report the honest failure it observed.
+good = memfd(64)
+reply = call('clipboard.write', {"mime": MIME}, fd=good, flags=1)
+assert reply['schema'] == 'synapse.continuity.clipboard/v1', reply
+assert reply['retained'] is False and reply['reason'] == 'no-compositor', reply
+close_fd(good)
+
+regular = os.open(os.path.join(root, 'tcp-in.txt'), os.O_RDONLY)
+assert error_of(call('clipboard.write', {"mime": MIME}, fd=regular, flags=1)) == 'payload-invalid'
+close_fd(regular)
+unsealed = memfd(64, seal=False)
+assert error_of(call('clipboard.write', {"mime": MIME}, fd=unsealed, flags=1)) == 'payload-invalid'
+close_fd(unsealed)
+oversized = memfd(MAX_TRANSFER + 64)
+assert error_of(call('clipboard.write', {"mime": MIME}, fd=oversized, flags=1)) == 'payload-invalid'
+close_fd(oversized)
+empty = memfd(0)
+assert error_of(call('clipboard.write', {"mime": MIME}, fd=empty, flags=1)) == 'payload-invalid'
+close_fd(empty)
+
+# A declared flag with no descriptor, or a descriptor with no flag, fails
+# closed with no response at all.
+assert call('clipboard.write', {"mime": MIME}, flags=1) == 'closed'
+leak = memfd(32)
+assert call('clipboard.write', {"mime": MIME}, fd=leak, flags=0) == 'closed'
+close_fd(leak)
+assert error_of(call('clipboard.write', None, fd=memfd(32), flags=1)) == 'mime-required'
+assert error_of(call('clipboard.write', {"mime": 'text/plain;charset="x"'},
+                     fd=memfd(32), flags=1)) == 'invalid-mime'
+
+# transfer.save copies the captured payload to an operator-chosen path and does
+# not consume the pending record.
+dest = os.path.join(root, 'saved.bin')
+saved = call('transfer.save', {"id": token, "consent": "confirmed", "path": dest})
+assert saved.get('saved') is True and saved['bytes'] == 18, saved
+assert open(dest, 'rb').read() == b'SYNAPSE-DAEMON-TCP'
+assert error_of(call('transfer.save',
+                     {"id": token, "consent": "confirmed", "path": dest})) == 'destination-exists'
+assert error_of(call('transfer.save',
+                     {"id": token, "consent": "confirmed", "path": root})) == 'destination-exists'
+assert error_of(call('transfer.save', {"id": token, "path": dest + '.no'})) == 'consent-required'
+assert error_of(call('transfer.save', {"id": "transfer-nope", "consent": "confirmed",
+                                       "path": dest + '.nope'})) == 'unknown-transfer'
+assert call('transfer.list')['count'] == 1, 'transfer.save consumed a pending record'
+print('broker envelope, descriptor intake and save: OK')
+PYE
+
+    # ---- loop suppression: a peer that declares our own identity ----
+    # The broker's own identity is this machine's identifier, so a client that
+    # declares the same value is the same seat talking to itself. It has to be
+    # suppressed before any payload is spooled, otherwise a machine would store
+    # and report its own clipboard as if it arrived from another install.
+    loop_port=$(python -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));port=s.getsockname()[1];s.close();print(port)')
+    python - "$binary" "$daemon" "$root" "$loop_port" <<'PYE'
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+
+binary, daemon, root, loop_port = sys.argv[1:5]
+loop_port = int(loop_port)
+own = 'peer-' + open('/etc/machine-id').read().strip()[:16]
+state = os.path.join(root, 'loop-self-state')
+sock_path = os.path.join(root, 'loop-self.sock')
+env = dict(os.environ)
+env.update({'XDG_RUNTIME_DIR': os.path.join(root, 'runtime'),
+            'SYNAPSE_CONTINUITY_STATE_DIR': state,
+            'SYNAPSE_CONTINUITY_SOCKET': sock_path,
+            'DBUS_SESSION_BUS_ADDRESS': 'unix:path=' + os.path.join(root, 'no-session-bus'),
+            'DBUS_SYSTEM_BUS_ADDRESS': 'unix:path=' + os.path.join(root, 'no-system-bus'),
+            'SYNAPSE_CONTINUITY_PEER_ID': own})
+proc = subprocess.Popen([daemon, '--socket', sock_path, '--tcp-port', str(loop_port), '--mdns', 'off'],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+try:
+    banner = json.loads(proc.stdout.readline())
+    assert banner['tcpPort'] == loop_port, banner
+    sock = socket.create_connection(('127.0.0.1', loop_port), timeout=5)
+    sock.settimeout(5)
+    body = json.dumps({'peerId': own, 'version': 1}).encode()
+    sock.sendall(b'SC1\x00' + bytes([1, 1, 0, 0]) + struct.pack('<II', 1, len(body)) + body)
+    hdr = sock.recv(16)
+    assert hdr == b'', ('a self-declared peer got a handshake reply', hdr)
+    sock.close()
+    listed = json.loads(subprocess.run([binary, 'transfer', 'pending', '--format', 'json'],
+                                       env=env, stdout=subprocess.PIPE,
+                                       check=True).stdout)
+    assert listed['transfers'] == [], ('a suppressed loop created a pending record', listed)
+finally:
+    proc.terminate()
+    proc.wait(timeout=10)
+    try:
+        os.unlink(sock_path)
+    except FileNotFoundError:
+        pass
+log = proc.stderr.read(800).decode()
+assert 'reason=self-loop' in log, log
+print('self-addressed peer suppressed: OK')
+PYE
+
     # the native listener exists only when it was explicitly requested
     no_tcp_sock="$root/runtime/synapse-continuity/second.sock"
     listener_output=$(timeout 2 env "${env_base[@]}" "$daemon" --socket "$no_tcp_sock" 2>&1 | head -1 || true)

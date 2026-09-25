@@ -72,22 +72,254 @@ static int dispatch(const char *command, output_format format) {
     return -1;
 }
 
-static int dispatch_capture(const char *command, char *out, size_t cap) {
-    if (!out || cap == 0) return -1;
-    /* Capture through a memory stream: the previous pipe-based approach could
-     * deadlock once the response exceeded the pipe buffer, because nothing
-     * drained the pipe while the producer was still writing into it. */
+static void print_error(FILE *out, const char *code) {
+    fprintf(out, "{\"schema\":\"synapse.continuity.error/v1\",\"error\":\"%s\"}\n", code);
+}
+
+/* Tokens name a pending capture and are also the consent handle, so they must
+ * be bounded and pattern-checked before they reach state or the filesystem. */
+static bool token_ok(const char *token) {
+    if (!token || !*token) return false;
+    size_t len = strnlen(token, 64);
+    if (len == 0 || len >= 64) return false;
+    if (strncmp(token, "transfer-", 9) != 0) return false;
+    for (size_t i = 0; i < len; i++) {
+        char ch = token[i];
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.')) return false;
+        if (ch == '.' && (i == 0 || token[i - 1] == '.' || (i + 1 < len && token[i + 1] == '.'))) return false;
+    }
+    return true;
+}
+
+/* Apply a captured payload into the seat. The broker owns the state document
+ * and the payload spool, so the apply path lives here rather than in a client
+ * that would otherwise re-open a file it does not own. */
+/* Each broker command returns 0 when it produced a document, whether that
+ * document reports success or an explicit failure, and -1 only when it
+ * produced nothing at all. */
+static int broker_apply_transfer(const char *id) {
+    if (!token_ok(id)) {
+        print_error(stdout, "invalid-token");
+        return 0;
+    }
+    char state_path[SYNAPSE_PATH_MAX];
+    if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+        print_error(stdout, "state-path");
+        return 0;
+    }
+    continuity_state state;
+    if (continuity_state_load_or_init(&state, state_path) != 0) {
+        print_error(stdout, "state-load");
+        return 0;
+    }
+    continuity_transfer trx;
+    if (continuity_state_find_transfer(&state, id, &trx) != 0) {
+        print_error(stdout, "unknown-transfer");
+        return 0;
+    }
+    int pfd = open(trx.path, O_RDONLY);
+    if (pfd < 0) {
+        print_error(stdout, "payload-unavailable");
+        return 0;
+    }
+    struct stat info;
+    if (fstat(pfd, &info) != 0 || !S_ISREG(info.st_mode) || (uint64_t)info.st_size != trx.bytes) {
+        close(pfd);
+        print_error(stdout, "payload-size-mismatch");
+        return 0;
+    }
+    continuity_clipboard_status status;
+    int rc = continuity_clipboard_write(trx.mime, pfd, (uint64_t)info.st_size, &status);
+    close(pfd);
+    /* The operator's consent was confirmed by the client that asked for this
+     * apply; the broker still refuses to consume bytes the compositor did not
+     * retain, because a pending record must survive a failed apply. */
+    if (rc != 0 || !status.retained) {
+        print_error(stdout, status.reason[0] ? status.reason : "apply-failed");
+        return 0;
+    }
+    if (continuity_state_remove_transfer(&state, id) != 0) {
+        print_error(stdout, "state-remove");
+        return 0;
+    }
+    if (continuity_state_save(&state, state_path) != 0) {
+        print_error(stdout, "state-save");
+        return 0;
+    }
+    unlink(trx.path);
+    printf("{\"schema\":\"synapse.continuity.transfer-accept/v1\",\"id\":\"%s\",\"applied\":true,"
+           "\"retained\":true,\"appliedBy\":\"broker\"}\n", id);
+    fflush(stdout);
+    return 0;
+}
+
+static int broker_write_clipboard_fd(int payload_fd, const char *mime) {
+    uint64_t len = 0;
+    if (continuity_validate_payload_fd(payload_fd, &len) != 0) {
+        print_error(stdout, "payload-invalid");
+        return 0;
+    }
+    if (!continuity_mime_valid(mime)) {
+        print_error(stdout, "invalid-mime");
+        return 0;
+    }
+    continuity_clipboard_status status;
+    int rc = continuity_clipboard_write(mime, payload_fd, len, &status);
+    /* The document reports what the compositor actually did; the caller's exit
+     * code is derived from it rather than from a transport-level status. */
+    (void)rc;
+    return continuity_print_clipboard(&status, OUTPUT_JSON);
+}
+
+static int broker_list_transfers(void) {
+    char state_path[SYNAPSE_PATH_MAX];
+    if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+        print_error(stdout, "state-path");
+        return 0;
+    }
+    continuity_state state;
+    if (continuity_state_load_or_init(&state, state_path) != 0) {
+        print_error(stdout, "state-load");
+        return 0;
+    }
+    printf("{\"schema\":\"synapse.continuity.transfers/v1\",\"count\":%zu,\"transfers\":[",
+           state.transfer_count);
+    for (size_t i = 0; i < state.transfer_count; i++) {
+        if (i) fputc(',', stdout);
+        fputc('{', stdout);
+        /* synapse_json_string emits the quotes itself, so a field is written as
+         * key, colon, value with no extra quoting of its own. */
+        synapse_json_string(stdout, "id");
+        fputc(':', stdout);
+        synapse_json_string(stdout, state.transfers[i].id);
+        fputc(',', stdout);
+        synapse_json_string(stdout, "peer");
+        fputc(':', stdout);
+        synapse_json_string(stdout, state.transfers[i].peer);
+        fputc(',', stdout);
+        synapse_json_string(stdout, "mime");
+        fputc(':', stdout);
+        synapse_json_string(stdout, state.transfers[i].mime);
+        printf(",\"bytes\":%llu,", (unsigned long long)state.transfers[i].bytes);
+        synapse_json_string(stdout, "path");
+        fputc(':', stdout);
+        synapse_json_string(stdout, state.transfers[i].path);
+        printf(",\"originProven\":%s,", state.transfers[i].origin_proven ? "true" : "false");
+        synapse_json_string(stdout, "trust");
+        fputc(':', stdout);
+        synapse_json_string(stdout, state.transfers[i].trust[0] ? state.transfers[i].trust : "unattested");
+        fputc('}', stdout);
+    }
+    printf("]}\n");
+    fflush(stdout);
+    return 0;
+}
+static int dispatch_message(const uint8_t *payload, size_t len, int fd) {
+    char command[64];
+    if (continuity_msg_string(payload, len, "command", command, sizeof(command)) != 0) return -1;
+
+    /* Message-shaped requests are versioned. A client that does not declare
+     * the schema is only allowed the legacy read-only commands. */
+    static const char *legacy[] = {"status", "providers", "capabilities", "peers", "routes",
+                                   "state", "loopback", NULL};
+    bool allowed = false;
+    char schema[48];
+    if (continuity_msg_string(payload, len, "schema", schema, sizeof(schema)) != 0 ||
+        strcmp(schema, CONTINUITY_MSG_SCHEMA) != 0) {
+        for (int i = 0; legacy[i]; i++)
+            if (strcmp(command, legacy[i]) == 0) allowed = true;
+        if (!allowed) return -1;
+        return dispatch(command, OUTPUT_JSON);
+    }
+
+    if (strcmp(command, "clipboard.write") == 0) {
+        char mime[CONTINUITY_MIME_LEN];
+        char mime_default[CONTINUITY_MIME_LEN];
+        if (continuity_msg_string(payload, len, "mime", mime, sizeof(mime)) != 0) {
+            print_error(stdout, "mime-required");
+            return 0;
+        }
+        (void)mime_default;
+        if (fd < 0) {
+            print_error(stdout, "payload-required");
+            return 0;
+        }
+        return broker_write_clipboard_fd(fd, mime);
+    }
+    if (strcmp(command, "transfer.accept") == 0) {
+        char id[64];
+        char consent[16];
+        if (continuity_msg_string(payload, len, "id", id, sizeof(id)) != 0) {
+            print_error(stdout, "id-required");
+            return 0;
+        }
+        if (continuity_msg_string(payload, len, "consent", consent, sizeof(consent)) != 0 ||
+            strcmp(consent, "confirmed") != 0) {
+            print_error(stdout, "consent-required");
+            return 0;
+        }
+        return broker_apply_transfer(id);
+    }
+    if (strcmp(command, "transfer.save") == 0) {
+        char id[64];
+        char dest[SYNAPSE_PATH_MAX];
+        char consent[16];
+        char reason[64];
+        uint64_t written = 0;
+        if (continuity_msg_string(payload, len, "id", id, sizeof(id)) != 0) {
+            print_error(stdout, "id-required");
+            return 0;
+        }
+        if (continuity_msg_string(payload, len, "path", dest, sizeof(dest)) != 0) {
+            print_error(stdout, "path-required");
+            return 0;
+        }
+        if (continuity_msg_string(payload, len, "consent", consent, sizeof(consent)) != 0 ||
+            strcmp(consent, "confirmed") != 0) {
+            print_error(stdout, "consent-required");
+            return 0;
+        }
+        if (!token_ok(id)) {
+            print_error(stdout, "invalid-token");
+            return 0;
+        }
+        if (continuity_transfer_save(id, dest, &written, reason, sizeof(reason)) != 0) {
+            print_error(stdout, reason[0] ? reason : "save-failed");
+            return 0;
+        }
+        printf("{\"schema\":\"synapse.continuity.transfer-save/v1\",\"id\":\"%s\",\"saved\":true,"
+               "\"bytes\":%llu,\"path\":", id, (unsigned long long)written);
+        synapse_json_string(stdout, dest);
+        printf(",\"savedBy\":\"broker\"}\n");
+        fflush(stdout);
+        return 0;
+    }
+    if (strcmp(command, "transfer.list") == 0) return broker_list_transfers();
+
+    for (int i = 0; legacy[i]; i++)
+        if (strcmp(command, legacy[i]) == 0) allowed = true;
+    if (!allowed) return -1;
+    return dispatch(command, OUTPUT_JSON);
+}
+
+static int dispatch_capture_message(const uint8_t *payload, size_t len, int fd, char *out, size_t cap) {
     FILE *saved_stdout = stdout;
     char *mem = NULL;
     size_t mem_len = 0;
     FILE *stream = open_memstream(&mem, &mem_len);
     if (!stream) return -1;
     stdout = stream;
-    int rc = dispatch(command, OUTPUT_JSON);
+    int rc = dispatch_message(payload, len, fd);
     if (fflush(stream) != 0) rc = -1;
     stdout = saved_stdout;
     if (fclose(stream) != 0) rc = -1;
-    if (!mem) return -1;
+    /* fclose leaves the buffer owned by the caller even when nothing was
+     * written, so every return below has to release it: a refused request
+     * would otherwise leak one buffer per connection. */
+    if (!mem || !mem[0]) {
+        free(mem);
+        return -1;
+    }
     size_t copy = mem_len < cap - 1 ? mem_len : cap - 1;
     memcpy(out, mem, copy);
     out[copy] = '\0';
@@ -95,102 +327,39 @@ static int dispatch_capture(const char *command, char *out, size_t cap) {
     return rc;
 }
 
-static int read_frame(int conn, uint8_t *buf, size_t cap, uint32_t *seq, size_t *payload_len) {
-    uint8_t header[CONTINUITY_FRAME_HEADER];
-    size_t off = 0;
-    while (off < sizeof(header)) {
-        ssize_t r = read(conn, header + off, sizeof(header) - off);
-        if (r <= 0) return -1;
-        off += (size_t)r;
-    }
-    if (memcmp(header, CONTINUITY_IPC_MAGIC, 4) != 0) return -1;
-    if (header[4] != CONTINUITY_IPC_VERSION) return -1;
-    uint32_t length = (uint32_t)header[12] | ((uint32_t)header[13] << 8) | ((uint32_t)header[14] << 16) | ((uint32_t)header[15] << 24);
-    if (length > cap) return -1;
-    off = 0;
-    while (off < length) {
-        ssize_t r = read(conn, buf + off, length - off);
-        if (r <= 0) return -1;
-        off += (size_t)r;
-    }
-    *seq = (uint32_t)header[8] | ((uint32_t)header[9] << 8) | ((uint32_t)header[10] << 16) | ((uint32_t)header[11] << 24);
-    *payload_len = length;
-    return 0;
-}
-
-static int write_frame(int conn, const char *payload, size_t len, uint32_t seq) {
-    const continuity_frame frame = {
-        .type = CONTINUITY_MSG_RESPONSE,
-        .flags = 0,
-        .seq = seq,
-        .length = (uint32_t)len,
-        .payload = (const uint8_t *)payload,
-    };
-    uint8_t *buf = malloc(CONTINUITY_FRAME_HEADER + len);
-    if (!buf) return -1;
-    size_t out_len = 0;
-    if (continuity_frame_encode(&frame, buf, CONTINUITY_FRAME_HEADER + len, &out_len) != 0) {
-        free(buf);
-        return -1;
-    }
-    size_t off = 0;
-    while (off < out_len) {
-        ssize_t w = write(conn, buf + off, out_len - off);
-        if (w <= 0) {
-            free(buf);
-            return -1;
-        }
-        off += (size_t)w;
-    }
-    free(buf);
-    return 0;
-}
-
-static int request_command(const uint8_t *payload, size_t len, char *command, size_t cap) {
-    const char needle[] = "\"command\":\"";
-    size_t total = 0;
-    for (size_t i = 0; i + sizeof(needle) - 1 <= len; i++) {
-        if (memcmp(payload + i, needle, sizeof(needle) - 1) == 0) {
-            for (size_t j = i + sizeof(needle) - 1; j < len; j++) {
-                if (payload[j] == '"') {
-                    command[total] = '\0';
-                    return 0;
-                }
-                if (total >= cap - 1) return -1;
-                command[total++] = (char)payload[j];
-            }
-        }
-    }
-    return -1;
-}
-
 static void handle_connection(int conn, uint8_t *request_buf, size_t request_cap) {
-    uint32_t seq = 0;
-    size_t payload_len = 0;
-    if (read_frame(conn, request_buf, request_cap, &seq, &payload_len) != 0) {
+    continuity_frame frame;
+    int payload_fd = -1;
+    if (continuity_ipc_recv(conn, request_buf, request_cap, &frame, &payload_fd) != 0) {
+        if (payload_fd >= 0) close(payload_fd);
         close(conn);
         return;
     }
-    char command[64];
     char *response = malloc(DAEMON_RESPONSE_LIMIT);
     if (!response) {
+        if (payload_fd >= 0) close(payload_fd);
         close(conn);
         return;
     }
-    if (request_command(request_buf, payload_len, command, sizeof(command)) != 0 ||
-        dispatch_capture(command, response, DAEMON_RESPONSE_LIMIT) != 0) {
-        const char err[] = "{\"schema\":\"synapse.continuity.error/v1\",\"error\":\"unknown-command\"}\n";
-        (void)write_frame(conn, err, sizeof(err) - 1, seq);
-        free(response);
-        close(conn);
-        return;
+    const char err[] = "{\"schema\":\"synapse.continuity.error/v1\",\"error\":\"unknown-command\"}\n";
+    char *body = (char *)err;
+    size_t body_len = sizeof(err) - 1;
+    if (dispatch_capture_message(frame.payload, frame.length, payload_fd, response,
+                                DAEMON_RESPONSE_LIMIT) == 0) {
+        body = response;
+        body_len = strlen(response);
     }
-    (void)write_frame(conn, response, strlen(response), seq);
+    const continuity_frame reply = {
+        .type = CONTINUITY_MSG_RESPONSE, .flags = 0, .seq = frame.seq,
+        .length = (uint32_t)body_len, .payload = (const uint8_t *)body,
+    };
+    (void)continuity_ipc_send(conn, &reply, -1);
     free(response);
+    if (payload_fd >= 0) close(payload_fd);
     close(conn);
 }
 
-/* Receive a native peer payload, store it pending (no auto-apply), record in state. */
+
 static int mkdir_p(const char *path) {
     char tmp[SYNAPSE_PATH_MAX];
     snprintf(tmp, sizeof(tmp), "%s", path);
@@ -444,6 +613,7 @@ int main(int argc, char **argv) {
         long requested = strtol(tcp_port_arg, NULL, 10);
         if (requested <= 0 || requested > 65535) {
             fprintf(stderr, "synapse-continuityd: invalid --tcp-port\n");
+            free(request_buf);
             close(listener);
             unlink(path);
             return 2;
@@ -451,6 +621,7 @@ int main(int argc, char **argv) {
         if (bind_arg && strcmp(bind_arg, "127.0.0.1") == 0) {
             if (continuity_native_server_start_loopback_port(&tcp_listener, (uint16_t)requested) != 0) {
                 fprintf(stderr, "synapse-continuityd: loopback peer listener failed errno=%d (%s)\n", errno, strerror(errno));
+                free(request_buf);
                 close(listener);
                 unlink(path);
                 return 2;
@@ -458,12 +629,14 @@ int main(int argc, char **argv) {
             tcp_port = (uint16_t)requested;
         } else if (bind_arg) {
             fprintf(stderr, "synapse-continuityd: --bind accepts only 127.0.0.1 for now\n");
+            free(request_buf);
             close(listener);
             unlink(path);
             return 2;
         } else {
             if (continuity_native_server_start_lan_port(&tcp_listener, (uint16_t)requested) != 0) {
                 fprintf(stderr, "synapse-continuityd: peer listener failed errno=%d (%s)\n", errno, strerror(errno));
+                free(request_buf);
                 close(listener);
                 unlink(path);
                 return 2;
@@ -474,6 +647,7 @@ int main(int argc, char **argv) {
 
     if (mdns_arg && strcmp(mdns_arg, "on") != 0 && strcmp(mdns_arg, "off") != 0) {
         fprintf(stderr, "synapse-continuityd: --mdns accepts on or off\n");
+        free(request_buf);
         close(listener);
         if (tcp_listener >= 0) close(tcp_listener);
         unlink(path);

@@ -316,6 +316,10 @@ int continuity_state_add_transfer(continuity_state *state, const char *id, const
                                   uint64_t bytes, const char *path);
 int continuity_state_find_transfer(const continuity_state *state, const char *id, continuity_transfer *out);
 int continuity_state_remove_transfer(continuity_state *state, const char *id);
+/* Copy a captured payload to an operator-chosen destination without consuming
+ * the pending record. */
+int continuity_transfer_save(const char *id, const char *dest, uint64_t *written_out, char *reason,
+                             size_t reason_cap);
 int continuity_state_load(continuity_state *state, const char *path);
 int continuity_state_save(const continuity_state *state, const char *path);
 int continuity_print_state(const continuity_state *state, output_format format);
@@ -324,6 +328,31 @@ int continuity_frame_encode(const continuity_frame *frame, uint8_t *buf, size_t 
 int continuity_frame_decode(const uint8_t *buf, size_t len, continuity_frame *frame);
 int continuity_sealed_memfd(size_t size);
 int continuity_selftest(void);
+
+/* ---- broker message envelope ----
+ * A daemon request is a versioned message document plus, optionally, one
+ * payload descriptor. Payload bytes never appear in the document: they ride on
+ * the descriptor, which must be a sealed memfd. */
+#define CONTINUITY_MSG_SCHEMA "synapse.continuity.message/v1"
+#define CONTINUITY_MSG_FLAG_HAS_FD 0x0001u
+
+/* Send one frame, optionally attaching a single descriptor via SCM_RIGHTS. */
+int continuity_ipc_send(int conn, const continuity_frame *frame, int fd);
+/* Receive one frame into buf (frame->payload points into buf). *fd_out is -1
+ * when no descriptor arrived. A descriptor without the flag, or a flag without
+ * a descriptor, fails closed. */
+int continuity_ipc_recv(int conn, uint8_t *buf, size_t cap, continuity_frame *frame, int *fd_out);
+
+/* Read a string field from a message document, honouring insignificant
+ * whitespace. Returns 0 on success. */
+int continuity_msg_string(const uint8_t *payload, size_t len, const char *key, char *out, size_t cap);
+int continuity_msg_bool(const uint8_t *payload, size_t len, const char *key, bool *value);
+
+/* A descriptor handed to the broker must be a bounded, write-sealed memfd.
+ * Regular files, directories, sockets and pipes are refused. */
+int continuity_validate_payload_fd(int fd, uint64_t *len_out);
+/* Copy a payload file into a fresh sealed memfd (client-side handoff). */
+int continuity_payload_fd_from_path(const char *path, uint64_t *len_out);
 
 int continuity_loopback_run(continuity_loopback_report *report);
 int continuity_print_loopback(const continuity_loopback_report *report, output_format format);
@@ -339,6 +368,10 @@ int continuity_route_scenario(continuity_route_report *report);
 int continuity_print_route_scenario(const continuity_route_report *report, output_format format);
 
 int continuity_client_request(const char *path, const char *command, char *out, size_t cap);
+/* A message request with parameters and an optional payload descriptor. */
+int continuity_client_message(const char *path, const char *command, const char *params_json,
+                              int payload_fd, char *out, size_t cap);
+bool continuity_socket_live(const char *path);
 
 int continuity_clipboard_probe(continuity_clipboard_status *out);
 int continuity_print_clipboard(const continuity_clipboard_status *out, output_format format);

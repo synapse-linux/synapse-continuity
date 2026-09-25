@@ -13,9 +13,11 @@ as a compatibility adapter, payload read/write over sealed `memfd`s, native
 Synapse peer discovery and advertisement over mDNS/Avahi, and hostile/loopback
 fixtures.
 
-What is deliberately not claimed: pairing, authenticated crypto, peer trust,
-revocation and loop prevention are not implemented, so no live interoperability
-claim is made. A remote peer surface exists only when it is explicitly
+What is deliberately not claimed: pairing, authenticated crypto, peer trust and
+revocation are not implemented, so no live interoperability claim is made. A
+peer that declares this machine's own identity is suppressed (`reason=self-loop`),
+and discovery drops a service advertised by this machine; that is loop
+suppression by identifier, not authenticated origin. A remote peer surface exists only when it is explicitly
 requested (`synapse-continuityd --tcp-port <n>`), the default bind is loopback,
 and every remote-origin payload is reported as `trust: "unattested"` with
 `originProven: false`. The only write is its own canonical state file; no
@@ -56,7 +58,7 @@ build/synapse-continuity state --format json
 build/synapse-continuity loopback --format json
 build/synapse-continuity route <plan|apply|rollback|list|scenario>
 build/synapse-continuity clipboard --format json
-build/synapse-continuity clipboard write --in <file> --mime <mime>
+build/synapse-continuity clipboard write --in <file> --mime <mime> [--via-broker]
 build/synapse-continuity clipboard read --out <file> [--mime <mime>]
 build/synapse-continuity clipboard loopback
 build/synapse-continuity advertise [--port <n>]      # refuses port 0
@@ -65,6 +67,7 @@ build/synapse-continuity ntransport serve --out <file> [--port <n>]
 build/synapse-continuity ntransport send <host> <port> <file> [--mime <mime>]
 build/synapse-continuity transfer pending [--format text|json]
 build/synapse-continuity transfer accept <token>
+build/synapse-continuity transfer save <token> --out <file>
 build/synapse-continuity daemon <command>
 build/synapse-continuityd --socket <path> [--tcp-port <n>] [--bind 127.0.0.1] [--mdns on|off]
 ```
@@ -75,6 +78,16 @@ succeeds only when the compositor actually pulled the payload
 command (`reason: "not-retained"`), not a success. `transfer accept` keeps the
 pending payload, its record and its `0600` file when the compositor does not
 retain it, so a rejected transfer is never silently consumed.
+
+When the broker is running, `transfer accept` and `transfer save` are applied
+by the broker (`appliedBy: "broker"`, `savedBy: "broker"`), because the broker
+owns the state document and the payload spool; a refusal by a live broker is
+final and the client does not apply the payload itself. `--via-broker` hands a
+clipboard payload to the broker as a sealed descriptor instead of opening the
+compositor from the client. A text seat does not retain `application/octet-stream`,
+so `transfer save` is the honest destination for a binary payload: it copies
+with `O_EXCL` and mode `0600`, refuses an existing destination, and does not
+consume the pending record.
 
 Peer identity is the machine identifier, carried in the mDNS TXT record as
 `id=peer-<machineid>` and answered in the handshake. A hostname is display

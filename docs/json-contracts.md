@@ -92,11 +92,30 @@ offer actually carried, which may differ from the requested one.
 byte count, plus the absolute payload path. `transfer accept <token>` validates
 the token against `transfer-[a-z0-9.-]+` before it is used as a path component,
 requires the compositor to retain the payload, and only then removes the record
-and unlinks the payload file.
+and unlinks the payload file. `appliedBy` names the process that performed the
+apply: `broker` when the running broker owned the state and payload, `direct`
+when no broker was reachable. A live broker that refuses is final — the client
+does not fall back to its own apply path, because that would bypass the
+broker's retention gate.
 
 ```json
 {"schema":"synapse.continuity.transfer-accept/v1","id":"transfer-…-…",
- "applied":true,"retained":true}
+ "applied":true,"retained":true,"appliedBy":"broker"}
+```
+
+## `synapse.continuity.transfer-save/v1`
+
+A text seat has no clipboard surface for a binary payload, so a captured
+payload can be saved to an operator-chosen destination instead of being applied.
+`transfer save <token> --out <file>` asks for consent, then has the broker copy
+the payload with `O_CREAT | O_EXCL` and mode `0600`. Saving does not consume the
+pending record: the transfer stays listed so it can still be applied or
+discarded, and a partially written destination is removed rather than left
+behind. A destination that already exists — file or directory — is refused.
+
+```json
+{"schema":"synapse.continuity.transfer-save/v1","id":"transfer-…-…","saved":true,
+ "bytes":65536,"path":"/home/user/incoming.bin","savedBy":"broker"}
 ```
 
 ## `synapse.continuity.daemon/v1`
@@ -151,6 +170,58 @@ change.
 
 ## `synapse.continuity.error/v1`
 
-Emitted by the daemon IPC for a failed command, with a fixed `code` and a short
-reason. Human-facing CLI errors go to stderr in `en_US` and never contain peer
-payload bytes.
+Emitted by the daemon IPC for a failed command. `error` is a fixed identifier
+from the stage that refused: `unknown-command`, `consent-required`, `id-required`,
+`path-required`, `mime-required`, `payload-required`, `invalid-token`,
+`invalid-mime`, `unknown-transfer`, `state-path`, `state-load`, `state-remove`,
+`state-save`, `payload-unavailable`, `payload-size-mismatch`, `payload-invalid`,
+`apply-failed`, `destination-exists`, `destination-open`, `destination-write`,
+`destination-truncated`, `destination-fsync`, `destination-close`. A request that
+violates the framing contract (a declared descriptor flag with no descriptor, or
+a descriptor without the flag) is closed without any response. Human-facing CLI
+errors go to stderr in `en_US` and never contain peer payload bytes.
+
+## `synapse.continuity.message/v1`
+
+The broker IPC request envelope. `command` selects the operation, `params` is an
+optional object whose fields depend on the command, and `seq` is echoed in the
+response frame. Payload bytes are never part of this document: they ride on one
+descriptor attached to the request frame with `SCM_RIGHTS`, and the frame flag
+`0x0001` declares that attachment.
+
+```json
+{"schema":"synapse.continuity.message/v1","seq":1,"command":"clipboard.write",
+ "params":{"mime":"text/plain;charset=utf-8"}}
+```
+
+| command | params | payload descriptor |
+| --- | --- | --- |
+| `status`, `providers`, `capabilities`, `peers`, `routes`, `state`, `loopback` | — | none |
+| `transfer.list` | — | none |
+| `transfer.accept` | `id`, `consent: "confirmed"` | none (payload is broker-owned) |
+| `transfer.save` | `id`, `path`, `consent: "confirmed"` | none (payload is broker-owned) |
+| `clipboard.write` | `mime` | required |
+
+A request without the `schema` field keeps working for the read-only commands
+listed above and is refused for every other command, so an unversioned client
+cannot reach an apply path. Field scanning tolerates insignificant whitespace,
+including a pretty-printed document from a foreign peer.
+
+The accepted payload descriptor must be a sealed `memfd`: `F_GET_SEALS` has to
+report `F_SEAL_WRITE` and `F_SEAL_SHRINK`, the object must be a regular file,
+and its size must be between 1 byte and `8 MiB` (`CONTINUITY_NATIVE_MAX_TRANSFER`).
+A regular file path, an unsealed `memfd`, an empty payload and an oversized
+payload are refused with `payload-invalid`. This is what keeps a client from
+making the broker read a file chosen by someone else with the broker's own
+authority.
+
+## Loop suppression
+
+A peer transport handshake that declares this machine's own identity is refused
+with `reason=self-loop` before any payload is accepted, spooled or recorded, and
+the client reports `reason=peer-refused`. Discovery drops a service whose
+advertised `id=` equals this machine's identity, so a broker never lists itself
+as a peer. A caller may declare a stand-in identifier (`peer-…`) so an
+in-process fixture or a single-host rig can represent a second machine; that is
+a test stand-in, not an interop or trust claim, and a declared identifier stays
+unverified display data with `trust: "unattested"`.

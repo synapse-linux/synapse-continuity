@@ -77,6 +77,54 @@
   a compositor without a clipboard manager refuses retention and the payload
   survives.
 
+### Broker-owned dispatch and payload descriptors (2026-09-24, `feature/ops-loop-2`)
+
+- Add the versioned broker request envelope `synapse.continuity.message/v1`:
+  a command plus a `params` object instead of a positional command string, with
+  `seq` echoed on the response. A request without the schema keeps working for
+  the read-only commands and is refused for every other command, so an
+  unversioned client cannot reach an apply path. Field scanning tolerates
+  insignificant whitespace, including a pretty-printed document.
+- Add payload descriptor intake over the broker socket: `SCM_RIGHTS` carries one
+  descriptor declared by frame flag `0x0001`, and the broker accepts only a
+  write-sealed and shrink-sealed `memfd` between 1 byte and 8 MiB. A regular
+  file, an unsealed `memfd`, an empty or an oversized payload is refused with
+  `payload-invalid`; a flag without a descriptor, or a descriptor without the
+  flag, is closed without a response. This replaces the documented "not
+  implemented" limitation in `docs/architecture.md`.
+- Make capability dispatch broker-owned: `transfer.accept` and `transfer.save`
+  execute inside the broker, which owns the state document and the payload
+  spool. Results report `appliedBy`/`savedBy` (`broker` or `direct`), and when a
+  broker is live a refusal is final — the client no longer re-reads a file it
+  does not own or bypasses the retention gate. `clipboard write --via-broker`
+  hands the payload in as a sealed descriptor.
+- Add the files destination `transfer save <token> --out <file>`: consent-gated
+  copy of a captured payload with `O_CREAT | O_EXCL` and mode `0600`, refusing
+  an existing destination (`destination-exists`), removing a partially written
+  destination, and not consuming the pending record. A text seat does not retain
+  `application/octet-stream`, so this is the honest destination for a binary
+  payload; the seat-level rig confirmed 65536 bytes byte-exact.
+- Add loop suppression: a peer handshake that declares this machine's own
+  identity is refused with `reason=self-loop` before any payload is accepted,
+  spooled or recorded, and discovery drops a service whose advertised `id=`
+  equals this machine's identity. The client reports `reason=peer-refused`. The
+  declared identifier is an explicit argument (`NULL` meaning this machine), so
+  an in-process fixture or a single-host rig names a stand-in instead of
+  pretending the two ends are different installs.
+- Fix client-side transport honesty: a successful bounded connect no longer
+  leaves `errno` at `EINPROGRESS` for a later stage to blame, and the handshake
+  failure paths set the stage reason (`handshake-build`, `handshake-send`,
+  `peer-refused`, `handshake-timeout`, `handshake-type`).
+- Fix broker response documents: a command that produced an explicit error
+  document is no longer discarded and replaced by `unknown-command`, and the
+  broker `transfers/v1` document quoted every value twice, which made the
+  document unparseable.
+- Add tests: broker envelope routing and version rejection, descriptor intake
+  (sealed/regular/unsealed/oversized/empty/flag-mismatch), consent gate as a
+  machine field, token pattern rejection, `transfer.save` byte-exact copy with
+  destination and consent refusals, self-addressed handshake suppression with
+  no pending record.
+
 - Add Phase 1 broker skeleton: canonical state model (`synapse.continuity.state/v1`,
   revisioned, atomic, mode 0600), framed local IPC primitives (AF_UNIX
   `SC1\0` framing, sealed `memfd`), loopback adapter with loop suppression and

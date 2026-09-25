@@ -6,10 +6,12 @@
 #include <synapse/core.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define STATE_SCHEMA "synapse.continuity.state/v1"
@@ -483,6 +485,84 @@ int continuity_state_find_transfer(const continuity_state *state, const char *id
     }
     return -1;
 }
+
+/* Save a captured payload to an operator-chosen path. Saving is not consuming:
+ * the pending record survives so the operator can still apply or discard the
+ * transfer, and a partially written destination is removed rather than left as
+ * a truncated file. The destination must not already exist. */
+int continuity_transfer_save(const char *id, const char *dest, uint64_t *written_out, char *reason,
+                             size_t reason_cap) {
+#define SAVE_REASON(text) do { if (reason && reason_cap) snprintf(reason, reason_cap, "%s", (text)); return -1; } while (0)
+    if (!id || !dest || !written_out) SAVE_REASON("invalid-arguments");
+    *written_out = 0;
+    size_t id_len = strnlen(id, 64);
+    size_t dest_len = strnlen(dest, SYNAPSE_PATH_MAX);
+    if (id_len == 0 || id_len >= 64 || strncmp(id, "transfer-", 9) != 0) SAVE_REASON("invalid-token");
+    if (dest_len == 0 || dest_len >= SYNAPSE_PATH_MAX) SAVE_REASON("destination-invalid");
+
+    char state_path[SYNAPSE_PATH_MAX];
+    if (continuity_state_path(state_path, sizeof(state_path)) != 0) SAVE_REASON("state-path");
+    continuity_state state;
+    if (continuity_state_load_or_init(&state, state_path) != 0) SAVE_REASON("state-load");
+    continuity_transfer trx;
+    if (continuity_state_find_transfer(&state, id, &trx) != 0) SAVE_REASON("unknown-transfer");
+
+    int src = open(trx.path, O_RDONLY | O_CLOEXEC);
+    if (src < 0) SAVE_REASON("payload-unavailable");
+    struct stat info;
+    if (fstat(src, &info) != 0 || !S_ISREG(info.st_mode) || (uint64_t)info.st_size != trx.bytes) {
+        close(src);
+        SAVE_REASON("payload-size-mismatch");
+    }
+    struct stat hint;
+    if (stat(dest, &hint) == 0) {
+        close(src);
+        /* An existing directory or file is never overwritten by a capture. */
+        SAVE_REASON("destination-exists");
+    }
+
+    int dst = open(dest, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (dst < 0) {
+        close(src);
+        SAVE_REASON("destination-open");
+    }
+    uint8_t chunk[65536];
+    ssize_t n;
+    uint64_t written = 0;
+    while ((n = read(src, chunk, sizeof(chunk))) > 0) {
+        ssize_t off = 0;
+        while (off < n) {
+            ssize_t w = write(dst, chunk + off, (size_t)(n - off));
+            if (w <= 0) {
+                close(src);
+                close(dst);
+                unlink(dest);
+                SAVE_REASON("destination-write");
+            }
+            off += w;
+        }
+        written += (uint64_t)n;
+    }
+    close(src);
+    if (n < 0 || written != trx.bytes) {
+        close(dst);
+        unlink(dest);
+        SAVE_REASON("destination-truncated");
+    }
+    if (fsync(dst) != 0) {
+        close(dst);
+        unlink(dest);
+        SAVE_REASON("destination-fsync");
+    }
+    if (close(dst) != 0) {
+        unlink(dest);
+        SAVE_REASON("destination-close");
+    }
+    *written_out = written;
+    return 0;
+#undef SAVE_REASON
+}
+
 
 int continuity_state_remove_transfer(continuity_state *state, const char *id) {
     if (!state || !id) return -1;

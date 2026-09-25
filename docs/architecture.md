@@ -40,13 +40,25 @@ claimed without verified interoperability.
 ## Process boundary
 
 The `synapse-continuityd` broker uses authenticated framed Unix IPC with
-`SO_PEERCRED`. The daemon IPC carries identifiers, counts and short
-diagnostics only: payload bytes never appear in argv, environment variables,
-logs, status JSON or persistent history, and they never cross the daemon
-socket. A captured remote payload is stored as a `0600` file and handed to the
-compositor as a sealed `memfd` by the tool that applies it. Passing a payload
-descriptor over the daemon socket would require `SCM_RIGHTS`; that is not
-implemented and is not implied by the current framing.
+`SO_PEERCRED`. Requests are versioned `synapse.continuity.message/v1` documents
+(see `docs/json-contracts.md`), so a command and its parameters are machine
+data rather than a positional string. Payload bytes never appear in argv,
+environment variables, logs, status JSON or persistent history.
+
+Capability dispatch is broker-owned. The broker owns the canonical state
+document and the payload spool, so `transfer.accept` and `transfer.save` are
+executed by the broker: the client confirms consent and the broker opens the
+payload, applies it into the seat, and only removes the record once the
+compositor retained the bytes. A client that talked around a live broker would
+be re-reading a file it does not own and would bypass the retention gate, so a
+refusal by a live broker is final.
+
+A payload may be handed *into* the broker over the same socket as a descriptor
+attached with `SCM_RIGHTS`, declared by frame flag `0x0001`. The broker accepts
+only a write-sealed and shrink-sealed `memfd` of bounded size, so a client can
+never make the broker read a path of its own choosing with the broker's
+authority. A descriptor without the flag, or a flag without a descriptor, is
+closed without a response.
 
 Every peer identity is opaque and transport fingerprints are linked only by
 explicit confirmation. One adapter may automatically own a capability for one
@@ -95,9 +107,16 @@ surfaces:
 - an opt-in broker peer listener (`--tcp-port`, loopback by default) that
   captures a declared MIME and exact byte count into a `0600` payload file and
   requires explicit consent before applying it;
+- broker-owned apply (`transfer.accept`) and save (`transfer.save`) paths, so a
+  binary payload that has no clipboard surface on a text seat still has an
+  honest destination;
+- loop suppression: a handshake that declares this machine's own identity is
+  refused before anything is spooled, and discovery drops a service advertised
+  by this machine;
 - canonical state persistence (`0600`, revisioned, escaping, bounded parse).
 
-Still absent by design: pairing, authenticated crypto, peer trust, revocation
-and loop prevention. Remote-origin payloads are reported `trust: "unattested"`
+Still absent by design: pairing, authenticated crypto, peer trust and
+revocation. A declared identifier is still unverified display data, so the
+stand-in identifier a test rig uses is not an interop claim. Remote-origin payloads are reported `trust: "unattested"`
 and `originProven: false`, so no live interoperability claim is made. No KDE
 Connect, Deskflow, Bluetooth, networking or macOS state is mutated.

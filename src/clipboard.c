@@ -124,11 +124,54 @@ int continuity_clipboard_copy(int src, uint64_t len, int dst) {
 
 /* ---- write path ---- */
 
+/* libwayland creates a proxy for every new_id event, and ext-data-control makes
+ * the client responsible for the offer objects it introduces: an offer is valid
+ * until a new offer or NULL is received, and the client must destroy the
+ * previous one. A seat with a clipboard manager keeps announcing offers, so an
+ * unreclaimed offer proxy is a leak on every clipboard operation, not just on
+ * the paths that consume data. */
+typedef struct {
+    struct ext_data_control_offer_v1 *pending;
+    struct ext_data_control_offer_v1 *selection;
+    struct ext_data_control_offer_v1 *primary;
+} offer_lifecycle;
+
+static void reclaim_offer(struct ext_data_control_offer_v1 **slot) {
+    if (*slot) {
+        ext_data_control_offer_v1_destroy(*slot);
+        *slot = NULL;
+    }
+}
+
+static void offers_release(offer_lifecycle *offers) {
+    if (!offers) return;
+    reclaim_offer(&offers->pending);
+    reclaim_offer(&offers->selection);
+    reclaim_offer(&offers->primary);
+}
+
+static void offer_introduced(offer_lifecycle *offers, struct ext_data_control_offer_v1 *offer) {
+    /* A second introduction without a selection means the earlier offer was
+     * never adopted, so it is reclaimed here. */
+    reclaim_offer(&offers->pending);
+    offers->pending = offer;
+}
+
+static void offer_selected(offer_lifecycle *offers, struct ext_data_control_offer_v1 *offer,
+                           bool primary) {
+    struct ext_data_control_offer_v1 **slot = primary ? &offers->primary : &offers->selection;
+    if (*slot && *slot != offer) reclaim_offer(slot);
+    *slot = offer;
+    /* The introduced object is now the current selection; the slot owns it. */
+    if (offers->pending == offer) offers->pending = NULL;
+}
+
 typedef struct {
     int source_fd;
     uint64_t payload_len;
     bool send_seen;
     bool cancelled;
+    offer_lifecycle offers;
 } write_ctx;
 
 static void source_send_handler(void *data, struct ext_data_control_source_v1 *source,
@@ -159,6 +202,7 @@ typedef struct {
     char mime[CLIPBOARD_MIME_LIMIT];
     bool offer_seen;
     bool selection_seen;
+    offer_lifecycle offers;
 } read_ctx;
 
 static void offer_offer_handler(void *data, struct ext_data_control_offer_v1 *offer, const char *mime_type) {
@@ -176,6 +220,7 @@ static void device_data_offer_handler(void *data, struct ext_data_control_device
                                       struct ext_data_control_offer_v1 *offer) {
     (void)device;
     read_ctx *ctx = (read_ctx *)data;
+    offer_introduced(&ctx->offers, offer);
     (void)ext_data_control_offer_v1_add_listener(offer, &offer_listener, ctx);
 }
 
@@ -184,6 +229,7 @@ static void device_selection_handler(void *data, struct ext_data_control_device_
     (void)device;
     read_ctx *ctx = (read_ctx *)data;
     ctx->selection_seen = true;
+    offer_selected(&ctx->offers, offer, false);
     if (offer && ctx->receive_fd < 0) {
         ctx->receive_fd = memfd_create_unsealed();
         if (ctx->receive_fd >= 0)
@@ -192,15 +238,18 @@ static void device_selection_handler(void *data, struct ext_data_control_device_
 }
 
 static void device_finished_handler(void *data, struct ext_data_control_device_v1 *device) {
-    (void)data;
+    read_ctx *ctx = (read_ctx *)data;
     (void)device;
+    if (ctx) offers_release(&ctx->offers);
 }
 
 static void device_primary_selection_handler(void *data, struct ext_data_control_device_v1 *device,
                                              struct ext_data_control_offer_v1 *offer) {
-    (void)data;
+    read_ctx *ctx = (read_ctx *)data;
     (void)device;
-    (void)offer;
+    /* The read path consumes the regular selection; a primary offer is still
+     * introduced by the compositor and still has to be reclaimed. */
+    if (ctx) offer_selected(&ctx->offers, offer, true);
 }
 
 static const struct ext_data_control_device_v1_listener device_listener = {
@@ -208,6 +257,43 @@ static const struct ext_data_control_device_v1_listener device_listener = {
     .selection = device_selection_handler,
     .finished = device_finished_handler,
     .primary_selection = device_primary_selection_handler,
+};
+
+
+static void write_device_offer(void *data, struct ext_data_control_device_v1 *device,
+                               struct ext_data_control_offer_v1 *offer) {
+    (void)device;
+    write_ctx *ctx = (write_ctx *)data;
+    offer_introduced(&ctx->offers, offer);
+}
+
+static void write_device_selection(void *data, struct ext_data_control_device_v1 *device,
+                                   struct ext_data_control_offer_v1 *offer) {
+    (void)device;
+    write_ctx *ctx = (write_ctx *)data;
+    offer_selected(&ctx->offers, offer, false);
+}
+
+static void write_device_primary(void *data, struct ext_data_control_device_v1 *device,
+                                 struct ext_data_control_offer_v1 *offer) {
+    (void)device;
+    write_ctx *ctx = (write_ctx *)data;
+    offer_selected(&ctx->offers, offer, true);
+}
+
+static void write_device_finished(void *data, struct ext_data_control_device_v1 *device) {
+    (void)device;
+    write_ctx *ctx = (write_ctx *)data;
+    offers_release(&ctx->offers);
+}
+
+/* A source-only client still receives the seat's own offers while it holds the
+ * selection. Without this listener those proxies would never be reclaimed. */
+static const struct ext_data_control_device_v1_listener write_device_listener = {
+    .data_offer = write_device_offer,
+    .selection = write_device_selection,
+    .primary_selection = write_device_primary,
+    .finished = write_device_finished,
 };
 
 /* ---- bounded dispatch ---- */
@@ -426,7 +512,9 @@ int continuity_clipboard_write(const char *mime, int payload_fd, uint64_t payloa
     }
     ext_data_control_source_v1_offer(source, mime);
 
-    write_ctx ctx = {.source_fd = payload_fd, .payload_len = payload_len, .send_seen = false, .cancelled = false};
+    write_ctx ctx = {.source_fd = payload_fd, .payload_len = payload_len, .send_seen = false,
+                     .cancelled = false, .offers = {NULL, NULL, NULL}};
+    (void)ext_data_control_device_v1_add_listener(device, &write_device_listener, &ctx);
     (void)ext_data_control_source_v1_add_listener(source, &source_listener, &ctx);
     ext_data_control_device_v1_set_selection(device, source);
     (void)wl_display_flush(wl);
@@ -435,6 +523,7 @@ int continuity_clipboard_write(const char *mime, int payload_fd, uint64_t payloa
     bounded_dispatch(wl, fd, write_done, &ctx, 5);
 
     if (ctx.send_seen) {
+        offers_release(&ctx.offers);
         ext_data_control_source_v1_destroy(source);
         disconnect_all(wl, manager, device);
         out->ready = true;
@@ -443,6 +532,7 @@ int continuity_clipboard_write(const char *mime, int payload_fd, uint64_t payloa
         return 0;
     }
     if (ctx.cancelled) {
+        offers_release(&ctx.offers);
         ext_data_control_source_v1_destroy(source);
         disconnect_all(wl, manager, device);
         out->ready = false;
@@ -454,11 +544,12 @@ int continuity_clipboard_write(const char *mime, int payload_fd, uint64_t payloa
      * puller the selection is dropped when this client leaves, so reporting
      * success here would be a false acceptance: a compositor without a
      * clipboard manager forgets the payload immediately. */
+    offers_release(&ctx.offers);
     ext_data_control_source_v1_destroy(source);
     disconnect_all(wl, manager, device);
     out->ready = false;
     out->retained = false;
-    snprintf(out->reason, sizeof(out->reason), "%s", "not-retained");
+    snprintf(out->reason, sizeof(out->reason), "not-retained");
     return -1;
 }
 
@@ -562,6 +653,7 @@ int continuity_clipboard_read(const char *mime, int *payload_fd, uint64_t *len_o
 
     if (!saw_selection || total == 0) {
         if (ctx.receive_fd >= 0) close(ctx.receive_fd);
+        offers_release(&ctx.offers);
         disconnect_all(wl, manager, device);
         out->ready = false;
         snprintf(out->reason, sizeof(out->reason), "%s", total == 0 ? "empty" : "no-selection");
@@ -570,6 +662,7 @@ int continuity_clipboard_read(const char *mime, int *payload_fd, uint64_t *len_o
 
     if (memfd_seal(ctx.receive_fd) != 0) {
         close(ctx.receive_fd);
+        offers_release(&ctx.offers);
         disconnect_all(wl, manager, device);
         out->ready = false;
         snprintf(out->reason, sizeof(out->reason), "%s", "seal-failed");
@@ -579,6 +672,10 @@ int continuity_clipboard_read(const char *mime, int *payload_fd, uint64_t *len_o
     snprintf(mime_out, mime_cap, "%s", ctx.mime[0] ? ctx.mime : (mime ? mime : "text/plain"));
     *payload_fd = ctx.receive_fd;
     *len_out = total;
+    /* The seat may replace the selection while the payload is already sealed
+     * into our fd; the offer objects are ours to reclaim before the device is
+     * destroyed. */
+    offers_release(&ctx.offers);
     disconnect_all(wl, manager, device);
     out->ready = true;
     snprintf(out->reason, sizeof(out->reason), "%s", "read");
