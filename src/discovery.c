@@ -5,6 +5,8 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <synapse/core.h>
+
 #include <systemd/sd-bus.h>
 
 #define DISCOVERY_MAX_PEERS 16U
@@ -124,13 +126,34 @@ int continuity_peer_discover(continuity_peer_discovery *out) {
 int continuity_print_peers_discovery(const continuity_peer_discovery *out, output_format format) {
     if (!out) return -1;
     if (format == OUTPUT_JSON) {
-        printf("{\"schema\":\"synapse.continuity.peers/v1\",\"discoveryEnabled\":%s,\"reason\":\"%s\",\"peers\":[",
-               out->enabled ? "true" : "false", out->reason);
+        printf("{\"schema\":\"synapse.continuity.peers/v1\",\"discoveryEnabled\":%s,",
+               out->enabled ? "true" : "false");
+        synapse_json_string(stdout, "reason");
+        fputc(':', stdout);
+        synapse_json_string(stdout, out->reason);
+        fputs(",\"peers\":[", stdout);
         for (size_t i = 0; i < out->count; i++) {
             if (i) fputc(',', stdout);
-            printf("{\"id\":\"%s\",\"transport\":\"%s\",\"display\":\"%s\",\"adapter\":\"%s\",\"reachable\":%s}",
-                   out->peers[i].peer_id, out->peers[i].transport, out->peers[i].display, out->peers[i].adapter,
-                   out->peers[i].reachable ? "true" : "false");
+            fputc('{', stdout);
+            synapse_json_string(stdout, "id");
+            fputc(':', stdout);
+            synapse_json_string(stdout, out->peers[i].peer_id);
+            fputc(',', stdout);
+            /* Transport identifiers, hostnames and device labels are untrusted
+             * display data; they must never break the emitted contract. */
+            synapse_json_string(stdout, "transport");
+            fputc(':', stdout);
+            synapse_json_string(stdout, out->peers[i].transport);
+            fputc(',', stdout);
+            synapse_json_string(stdout, "display");
+            fputc(':', stdout);
+            synapse_json_string(stdout, out->peers[i].display);
+            fputc(',', stdout);
+            synapse_json_string(stdout, "adapter");
+            fputc(':', stdout);
+            synapse_json_string(stdout, out->peers[i].adapter);
+            printf(",\"reachable\":%s", out->peers[i].reachable ? "true" : "false");
+            fputc('}', stdout);
         }
         fputs("]}\n", stdout);
         return 0;

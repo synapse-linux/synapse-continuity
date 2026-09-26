@@ -15,12 +15,29 @@ void continuity_usage(FILE *out) {
           "  synapse-continuity state [--format text|json]\n"
           "  synapse-continuity loopback [--format text|json]\n"
           "  synapse-continuity clipboard [--format text|json]\n"
+          "  synapse-continuity clipboard write --in <file> --mime <mime> [--via-broker]\n"
+          "  synapse-continuity clipboard read --out <file> [--mime <mime>]\n"
+          "  synapse-continuity clipboard loopback [--format text|json]\n"
           "  synapse-continuity route <plan|apply|rollback|list|scenario>\n"
+          "  synapse-continuity peers|advertise --port <n>  (advertise needs a real port)\n"
+          "  synapse-continuity ntransport <loopback|tcploopback|peerloop>\n"
+          "  synapse-continuity ntransport serve --out <file> [--port <n>]\n"
+          "  synapse-continuity ntransport send <host> <port> <file> [--mime <mime>]\n"
+          "  synapse-continuity transfer pending|accept <token> [--format text|json]\n"
+          "  synapse-continuity transfer save <token> --out <file> [--format text|json]\n"
           "  synapse-continuity daemon <command>\n"
-          "  synapse-continuity --version\n"
-          "\nPhase 1 is a broker skeleton: read-only inventory plus the canonical\n"
-          "state model and hostile/loopback fixtures. No transfer or mutation\n"
-          "command is implemented against external providers.\n",
+          "  synapse-continuityd [--socket <path>] [--tcp-port <n>] [--bind 127.0.0.1] [--mdns on|off]\n"
+          "\n"
+          "Peer payloads are never placed in argv, environment variables, logs or\n"
+          "status JSON. clipboard write reports success only when the compositor\n"
+          "actually pulled the payload (retained). The daemon native peer listener\n"
+          "exists only when --tcp-port is given. No third-party provider is mutated.\n"
+          "When the broker is running, transfer accept and transfer save are applied\n"
+          "by the broker, which owns the state document and the payload spool; a\n"
+          "refusal by a live broker is final. --via-broker hands the clipboard\n"
+          "payload to the broker as a sealed descriptor instead of opening the\n"
+          "compositor itself. Binary payloads have no clipboard surface on a text\n"
+          "seat: use transfer save.\n",
           out);
 }
 

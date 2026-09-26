@@ -124,11 +124,54 @@ int continuity_clipboard_copy(int src, uint64_t len, int dst) {
 
 /* ---- write path ---- */
 
+/* libwayland creates a proxy for every new_id event, and ext-data-control makes
+ * the client responsible for the offer objects it introduces: an offer is valid
+ * until a new offer or NULL is received, and the client must destroy the
+ * previous one. A seat with a clipboard manager keeps announcing offers, so an
+ * unreclaimed offer proxy is a leak on every clipboard operation, not just on
+ * the paths that consume data. */
+typedef struct {
+    struct ext_data_control_offer_v1 *pending;
+    struct ext_data_control_offer_v1 *selection;
+    struct ext_data_control_offer_v1 *primary;
+} offer_lifecycle;
+
+static void reclaim_offer(struct ext_data_control_offer_v1 **slot) {
+    if (*slot) {
+        ext_data_control_offer_v1_destroy(*slot);
+        *slot = NULL;
+    }
+}
+
+static void offers_release(offer_lifecycle *offers) {
+    if (!offers) return;
+    reclaim_offer(&offers->pending);
+    reclaim_offer(&offers->selection);
+    reclaim_offer(&offers->primary);
+}
+
+static void offer_introduced(offer_lifecycle *offers, struct ext_data_control_offer_v1 *offer) {
+    /* A second introduction without a selection means the earlier offer was
+     * never adopted, so it is reclaimed here. */
+    reclaim_offer(&offers->pending);
+    offers->pending = offer;
+}
+
+static void offer_selected(offer_lifecycle *offers, struct ext_data_control_offer_v1 *offer,
+                           bool primary) {
+    struct ext_data_control_offer_v1 **slot = primary ? &offers->primary : &offers->selection;
+    if (*slot && *slot != offer) reclaim_offer(slot);
+    *slot = offer;
+    /* The introduced object is now the current selection; the slot owns it. */
+    if (offers->pending == offer) offers->pending = NULL;
+}
+
 typedef struct {
     int source_fd;
     uint64_t payload_len;
     bool send_seen;
     bool cancelled;
+    offer_lifecycle offers;
 } write_ctx;
 
 static void source_send_handler(void *data, struct ext_data_control_source_v1 *source,
@@ -159,6 +202,7 @@ typedef struct {
     char mime[CLIPBOARD_MIME_LIMIT];
     bool offer_seen;
     bool selection_seen;
+    offer_lifecycle offers;
 } read_ctx;
 
 static void offer_offer_handler(void *data, struct ext_data_control_offer_v1 *offer, const char *mime_type) {
@@ -176,6 +220,7 @@ static void device_data_offer_handler(void *data, struct ext_data_control_device
                                       struct ext_data_control_offer_v1 *offer) {
     (void)device;
     read_ctx *ctx = (read_ctx *)data;
+    offer_introduced(&ctx->offers, offer);
     (void)ext_data_control_offer_v1_add_listener(offer, &offer_listener, ctx);
 }
 
@@ -184,6 +229,7 @@ static void device_selection_handler(void *data, struct ext_data_control_device_
     (void)device;
     read_ctx *ctx = (read_ctx *)data;
     ctx->selection_seen = true;
+    offer_selected(&ctx->offers, offer, false);
     if (offer && ctx->receive_fd < 0) {
         ctx->receive_fd = memfd_create_unsealed();
         if (ctx->receive_fd >= 0)
@@ -192,15 +238,18 @@ static void device_selection_handler(void *data, struct ext_data_control_device_
 }
 
 static void device_finished_handler(void *data, struct ext_data_control_device_v1 *device) {
-    (void)data;
+    read_ctx *ctx = (read_ctx *)data;
     (void)device;
+    if (ctx) offers_release(&ctx->offers);
 }
 
 static void device_primary_selection_handler(void *data, struct ext_data_control_device_v1 *device,
                                              struct ext_data_control_offer_v1 *offer) {
-    (void)data;
+    read_ctx *ctx = (read_ctx *)data;
     (void)device;
-    (void)offer;
+    /* The read path consumes the regular selection; a primary offer is still
+     * introduced by the compositor and still has to be reclaimed. */
+    if (ctx) offer_selected(&ctx->offers, offer, true);
 }
 
 static const struct ext_data_control_device_v1_listener device_listener = {
@@ -208,6 +257,43 @@ static const struct ext_data_control_device_v1_listener device_listener = {
     .selection = device_selection_handler,
     .finished = device_finished_handler,
     .primary_selection = device_primary_selection_handler,
+};
+
+
+static void write_device_offer(void *data, struct ext_data_control_device_v1 *device,
+                               struct ext_data_control_offer_v1 *offer) {
+    (void)device;
+    write_ctx *ctx = (write_ctx *)data;
+    offer_introduced(&ctx->offers, offer);
+}
+
+static void write_device_selection(void *data, struct ext_data_control_device_v1 *device,
+                                   struct ext_data_control_offer_v1 *offer) {
+    (void)device;
+    write_ctx *ctx = (write_ctx *)data;
+    offer_selected(&ctx->offers, offer, false);
+}
+
+static void write_device_primary(void *data, struct ext_data_control_device_v1 *device,
+                                 struct ext_data_control_offer_v1 *offer) {
+    (void)device;
+    write_ctx *ctx = (write_ctx *)data;
+    offer_selected(&ctx->offers, offer, true);
+}
+
+static void write_device_finished(void *data, struct ext_data_control_device_v1 *device) {
+    (void)device;
+    write_ctx *ctx = (write_ctx *)data;
+    offers_release(&ctx->offers);
+}
+
+/* A source-only client still receives the seat's own offers while it holds the
+ * selection. Without this listener those proxies would never be reclaimed. */
+static const struct ext_data_control_device_v1_listener write_device_listener = {
+    .data_offer = write_device_offer,
+    .selection = write_device_selection,
+    .primary_selection = write_device_primary,
+    .finished = write_device_finished,
 };
 
 /* ---- bounded dispatch ---- */
@@ -236,6 +322,15 @@ static bool write_done(void *data) {
 
 /* ---- connect/bind helpers ---- */
 
+/* libwayland does not destroy proxies the client created, so the registry and
+ * any bound seat object must be released explicitly before the connection is
+ * dropped; otherwise every probe leaks a small amount of connection state. */
+static void close_display(struct wl_registry *registry, struct wl_display *wl) {
+    if (registry) wl_registry_destroy(registry);
+    if (wl) wl_display_disconnect(wl);
+}
+
+
 static int connect_and_bind(global_scan *scan, struct wl_display **wl_out,
                             struct ext_data_control_manager_v1 **manager_out,
                             struct ext_data_control_device_v1 **device_out) {
@@ -247,7 +342,7 @@ static int connect_and_bind(global_scan *scan, struct wl_display **wl_out,
     if (!wl) return -1;
     struct wl_registry *registry = wl_display_get_registry(wl);
     if (!registry) {
-        wl_display_disconnect(wl);
+        close_display(NULL, wl);
         return -1;
     }
     memset(scan, 0, sizeof(*scan));
@@ -260,7 +355,7 @@ static int connect_and_bind(global_scan *scan, struct wl_display **wl_out,
     bounded_dispatch(wl, fd, (bool (*)(void *))scan_ext_ready, scan, 1);
 
     if (scan->ext_manager == 0) {
-        wl_display_disconnect(wl);
+        close_display(registry, wl);
         return -1;
     }
     struct ext_data_control_manager_v1 *manager =
@@ -269,16 +364,20 @@ static int connect_and_bind(global_scan *scan, struct wl_display **wl_out,
     if (!manager || !seat) {
         if (manager) ext_data_control_manager_v1_destroy(manager);
         if (seat) wl_seat_destroy(seat);
-        wl_display_disconnect(wl);
+        close_display(registry, wl);
         return -1;
     }
     struct ext_data_control_device_v1 *device = ext_data_control_manager_v1_get_data_device(manager, seat);
     if (!device) {
         ext_data_control_manager_v1_destroy(manager);
         wl_seat_destroy(seat);
-        wl_display_disconnect(wl);
+        close_display(registry, wl);
         return -1;
     }
+    /* The seat and the registry are only needed to obtain the data device.
+     * The connection itself stays open: callers own it from here. */
+    wl_seat_destroy(seat);
+    close_display(registry, NULL);
     (void)wl_display_flush(wl);
     *wl_out = wl;
     *manager_out = manager;
@@ -335,7 +434,7 @@ int continuity_clipboard_probe(continuity_clipboard_status *out) {
     bounded_dispatch(wl, fd, (bool (*)(void *))scan_ext_ready, &scan, 1);
 
     if (scan.ext_manager == 0 && scan.wlr_manager == 0) {
-        wl_display_disconnect(wl);
+        close_display(registry, wl);
         out->ready = false;
         snprintf(out->reason, sizeof(out->reason), "%s", "no-data-control-manager");
         return 0;
@@ -357,7 +456,8 @@ int continuity_clipboard_probe(continuity_clipboard_status *out) {
     if (!manager) {
         out->ready = true;
         snprintf(out->reason, sizeof(out->reason), "%s", "wlr-adapter-available");
-        wl_display_disconnect(wl);
+        if (seat) wl_seat_destroy(seat);
+        close_display(registry, wl);
         return 0;
     }
 
@@ -365,12 +465,16 @@ int continuity_clipboard_probe(continuity_clipboard_status *out) {
     if (seat) {
         device = ext_data_control_manager_v1_get_data_device(manager, seat);
         if (!device) {
-            wl_display_disconnect(wl);
+            ext_data_control_manager_v1_destroy(manager);
+            if (seat) wl_seat_destroy(seat);
+            close_display(registry, wl);
             out->ready = false;
             snprintf(out->reason, sizeof(out->reason), "%s", "device-failed");
             return 0;
         }
     }
+    if (seat) wl_seat_destroy(seat);
+    close_display(registry, NULL);
 
     out->ready = true;
     snprintf(out->reason, sizeof(out->reason), "%s", "manager-bound");
@@ -386,7 +490,7 @@ int continuity_clipboard_write(const char *mime, int payload_fd, uint64_t payloa
     if (!mime || !*mime || payload_fd < 0 || payload_len > CLIPBOARD_MAX_PAYLOAD) {
         out->ready = false;
         snprintf(out->reason, sizeof(out->reason), "%s", "invalid-input");
-        return 0;
+        return -1;
     }
 
     struct wl_display *wl = NULL;
@@ -408,7 +512,9 @@ int continuity_clipboard_write(const char *mime, int payload_fd, uint64_t payloa
     }
     ext_data_control_source_v1_offer(source, mime);
 
-    write_ctx ctx = {.source_fd = payload_fd, .payload_len = payload_len, .send_seen = false, .cancelled = false};
+    write_ctx ctx = {.source_fd = payload_fd, .payload_len = payload_len, .send_seen = false,
+                     .cancelled = false, .offers = {NULL, NULL, NULL}};
+    (void)ext_data_control_device_v1_add_listener(device, &write_device_listener, &ctx);
     (void)ext_data_control_source_v1_add_listener(source, &source_listener, &ctx);
     ext_data_control_device_v1_set_selection(device, source);
     (void)wl_display_flush(wl);
@@ -417,25 +523,34 @@ int continuity_clipboard_write(const char *mime, int payload_fd, uint64_t payloa
     bounded_dispatch(wl, fd, write_done, &ctx, 5);
 
     if (ctx.send_seen) {
+        offers_release(&ctx.offers);
         ext_data_control_source_v1_destroy(source);
         disconnect_all(wl, manager, device);
         out->ready = true;
+        out->retained = true;
         snprintf(out->reason, sizeof(out->reason), "%s", "written");
         return 0;
     }
     if (ctx.cancelled) {
+        offers_release(&ctx.offers);
         ext_data_control_source_v1_destroy(source);
         disconnect_all(wl, manager, device);
         out->ready = false;
         snprintf(out->reason, sizeof(out->reason), "%s", "cancelled");
-        return 0;
+        return -1;
     }
 
+    /* No peer requested the payload during the offering window. Without a
+     * puller the selection is dropped when this client leaves, so reporting
+     * success here would be a false acceptance: a compositor without a
+     * clipboard manager forgets the payload immediately. */
+    offers_release(&ctx.offers);
     ext_data_control_source_v1_destroy(source);
     disconnect_all(wl, manager, device);
-    out->ready = true;
-    snprintf(out->reason, sizeof(out->reason), "%s", "set");
-    return 0;
+    out->ready = false;
+    out->retained = false;
+    snprintf(out->reason, sizeof(out->reason), "not-retained");
+    return -1;
 }
 
 int continuity_clipboard_read(const char *mime, int *payload_fd, uint64_t *len_out, char *mime_out,
@@ -538,6 +653,7 @@ int continuity_clipboard_read(const char *mime, int *payload_fd, uint64_t *len_o
 
     if (!saw_selection || total == 0) {
         if (ctx.receive_fd >= 0) close(ctx.receive_fd);
+        offers_release(&ctx.offers);
         disconnect_all(wl, manager, device);
         out->ready = false;
         snprintf(out->reason, sizeof(out->reason), "%s", total == 0 ? "empty" : "no-selection");
@@ -546,6 +662,7 @@ int continuity_clipboard_read(const char *mime, int *payload_fd, uint64_t *len_o
 
     if (memfd_seal(ctx.receive_fd) != 0) {
         close(ctx.receive_fd);
+        offers_release(&ctx.offers);
         disconnect_all(wl, manager, device);
         out->ready = false;
         snprintf(out->reason, sizeof(out->reason), "%s", "seal-failed");
@@ -555,6 +672,10 @@ int continuity_clipboard_read(const char *mime, int *payload_fd, uint64_t *len_o
     snprintf(mime_out, mime_cap, "%s", ctx.mime[0] ? ctx.mime : (mime ? mime : "text/plain"));
     *payload_fd = ctx.receive_fd;
     *len_out = total;
+    /* The seat may replace the selection while the payload is already sealed
+     * into our fd; the offer objects are ours to reclaim before the device is
+     * destroyed. */
+    offers_release(&ctx.offers);
     disconnect_all(wl, manager, device);
     out->ready = true;
     snprintf(out->reason, sizeof(out->reason), "%s", "read");
@@ -564,12 +685,14 @@ int continuity_clipboard_read(const char *mime, int *payload_fd, uint64_t *len_o
 int continuity_print_clipboard(const continuity_clipboard_status *out, output_format format) {
     if (!out) return -1;
     if (format == OUTPUT_JSON) {
-        printf("{\"schema\":\"synapse.continuity.clipboard/v1\",\"ready\":%s,\"protocol\":\"%s\",\"reason\":\"%s\"}\n",
-               out->ready ? "true" : "false", out->protocol, out->reason);
+        printf("{\"schema\":\"synapse.continuity.clipboard/v1\",\"ready\":%s,\"retained\":%s,"
+               "\"protocol\":\"%s\",\"reason\":\"%s\"}\n",
+               out->ready ? "true" : "false", out->retained ? "true" : "false", out->protocol, out->reason);
         return 0;
     }
     printf("clipboard backend: %s\n", out->ready ? "ready" : "not ready");
     printf("protocol: %s\n", out->protocol);
+    printf("retained: %s\n", out->retained ? "yes" : "no");
     printf("reason: %s\n", out->reason);
     return 0;
 }

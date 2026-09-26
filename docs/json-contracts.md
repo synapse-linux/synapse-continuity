@@ -1,41 +1,227 @@
 # JSON contracts
 
-All current commands are read-only. Unknown schema majors must be rejected by
-consumers. Field names and enum values are ASCII protocol identifiers; payloads,
-device labels, addresses and filesystem paths are absent.
+Every command supports `--format text|json`. An unrecognised `--format` value is
+a usage error (exit code 2), never a silent fallback to JSON. Payload bytes never
+appear in argv, environment variables, logs or any of these documents: the
+documents carry identifiers, counts, booleans and short diagnostic strings.
 
-## `synapse.continuity.status/v1`
+Untrusted values (a remote peer's declared identifier, a declared MIME type, a
+display hostname) are emitted through the pinned core's escaping helper, so a
+hostile peer cannot terminate a string early or inject a new field. The same
+rule applies to the canonical state file.
 
-Contains `version`, fixed `mode: "inventory-only"`,
-`mutationEnabled: false`, a numeric summary and the provider records below.
+## `synapse.continuity.status/v1`, `providers/v1`, `capabilities/v1`
 
-## `synapse.continuity.providers/v1`
-
-Each provider contains:
-
-- `id`: fixed adapter identifier;
-- `inventorySupported`: whether Phase 0 can safely inspect it;
-- `installed`: local executable/service/socket evidence exists;
-- `ready`: the local service or session endpoint is presently available;
-- `state`: `available`, `installed`, `unavailable`, or `not-configured`;
-- `reason`: a fixed metadata-only reason code.
-
-`ready` is not evidence that a remote peer exists or that interoperability has
-passed.
-
-## `synapse.continuity.capabilities/v1`
-
-Declares the bounded first-party capability IDs and their maturity. Phase 0 marks
-only `device-status/v1` as `inventory-only`; all transfer/control capabilities
-remain `planned`.
+Inventory and readiness. `providers[].ready` is capability readiness, not
+executable presence. `clipboard-wayland` reports `ready: true` only when the
+session socket is present and the data-control manager can be reached.
 
 ## `synapse.continuity.peers/v1`
 
-Phase 0 always returns `discoveryEnabled: false`, reason
-`phase-0-read-only`, and an empty `peers` array.
+```json
+{"schema":"synapse.continuity.peers/v1","discoveryEnabled":true,
+ "reason":"native-synapse",
+ "peers":[{"id":"peer-0808af4aefae4fa8","transport":"cachyos-x8664-2.local",
+           "display":"cachyos-x8664-2.local","adapter":"native-synapse",
+           "reachable":true}]}
+```
 
-## `synapse.continuity.routes/v1`
+- `id` is the stable Synapse peer identity: `peer-` plus the machine identifier
+  of the peer, advertised in the mDNS TXT record as `id=`. It is not derived
+  from a hostname, so mDNS name-conflict renaming (`foo-2.local`, `foo-4.local`)
+  does not create a new peer and two machines with the same base hostname do not
+  collide. A peer that advertises no `id=` is keyed by a hash and is reported
+  with `adapter` `unknown-*` / `legacy-hostname-hash`; it is never presented as
+  a verified Synapse peer.
+- `display` and `transport` are display-only. They are never identity.
+- `reason` is `native-synapse` when the discovery pass used the Synapse mDNS
+  service type, `kdeconnect` when only the KDE Connect service was visible, and
+  `disabled` when discovery is off.
 
-Phase 0 always returns `automaticRouting: false`, revision zero and an empty
-`routes` array. No plan/apply schema exists until a mutation implementation and
-rollback contract are reviewed.
+## `synapse.continuity.state/v1`
+
+The canonical per-user state document, mode `0600`, written with the escaping
+helper and read back with bounded parsing. `revision` advances on every accepted
+change (transfer add/remove, peer sync, lease/plan write). A document that does
+not parse is refused fail-closed; the CLI reports `invalid canonical state`
+rather than silently replacing it.
+
+## `synapse.continuity.clipboard/v1`
+
+```json
+{"schema":"synapse.continuity.clipboard/v1","ready":true,"retained":true,
+ "protocol":"ext-data-control-v1","reason":"written"}
+```
+
+- `ready` — the capability could be reached at all.
+- `retained` — the compositor actually pulled the offered payload. This is the
+  acceptance criterion for a write. `ready: true` with `retained: false` is a
+  failed write.
+- `reason` — `written` (pulled), `not-retained` (offered, nobody pulled within
+  the bounded window), `set` (the compositor accepted the offer but did not
+  pull — treated as a failure), `cancelled` (the puller aborted), plus the
+  probe reasons `no-compositor`, `no-data-control-manager`, `connect-failed`,
+  `manager-bound`, `wlr-adapter-available`.
+- `clipboard write` exits non-zero unless `retained` is true. `transfer accept`
+  refuses to consume a payload the compositor did not retain: the pending
+  payload file, its mode `0600` record and its state entry all survive so the
+  operator can retry or inspect.
+
+Physical acceptance results (see `.work/` evidence): a KWin seat with a
+clipboard manager retains `text/plain;charset=utf-8` payloads byte-exactly
+(75000 bytes written, 75000 read back, identical SHA-256). The same seat does
+not retain an `application/octet-stream` offer (`retained: false`), and a
+seat-side text manager that re-encodes invalid UTF-8 will normalise a binary
+payload declared as text (replacement characters, larger read-back). Declare
+binary payloads with a binary MIME type; if the seat does not retain them, the
+clipboard is not the right capability surface for that payload.
+
+## `synapse.continuity.clipboard.read/v1`
+
+```json
+{"schema":"synapse.continuity.clipboard.read/v1","ready":true,
+ "mime":"text/plain;charset=utf-8","bytes":75000}
+```
+
+Written only after the payload was copied to `--out`; the MIME is the one the
+offer actually carried, which may differ from the requested one.
+
+## `synapse.continuity.transfers/v1`, `transfer-accept/v1`
+
+`transfer pending` lists captured payloads with the declared MIME and exact
+byte count, plus the absolute payload path. `transfer accept <token>` validates
+the token against `transfer-[a-z0-9.-]+` before it is used as a path component,
+requires the compositor to retain the payload, and only then removes the record
+and unlinks the payload file. `appliedBy` names the process that performed the
+apply: `broker` when the running broker owned the state and payload, `direct`
+when no broker was reachable. A live broker that refuses is final — the client
+does not fall back to its own apply path, because that would bypass the
+broker's retention gate.
+
+```json
+{"schema":"synapse.continuity.transfer-accept/v1","id":"transfer-…-…",
+ "applied":true,"retained":true,"appliedBy":"broker"}
+```
+
+## `synapse.continuity.transfer-save/v1`
+
+A text seat has no clipboard surface for a binary payload, so a captured
+payload can be saved to an operator-chosen destination instead of being applied.
+`transfer save <token> --out <file>` asks for consent, then has the broker copy
+the payload with `O_CREAT | O_EXCL` and mode `0600`. Saving does not consume the
+pending record: the transfer stays listed so it can still be applied or
+discarded, and a partially written destination is removed rather than left
+behind. A destination that already exists — file or directory — is refused.
+
+```json
+{"schema":"synapse.continuity.transfer-save/v1","id":"transfer-…-…","saved":true,
+ "bytes":65536,"path":"/home/user/incoming.bin","savedBy":"broker"}
+```
+
+## `synapse.continuity.daemon/v1`
+
+```json
+{"schema":"synapse.continuity.daemon/v1","tcpPort":45951,"advertised":true,
+ "mdns":"on","advertiseReason":"none"}
+```
+
+`tcpPort` is `null` when the broker was started without `--tcp-port`: the broker
+does not open a remote peer surface unless it is requested, and it never reports
+a port it does not listen on. `advertiseReason` carries the last advertisement
+stage failure (`no-client`, `no-group`, `avahi-<errno>`, `group-failed`, …) with
+`none` when nothing failed.
+
+## `synapse.continuity.advertise/v1`
+
+```json
+{"schema":"synapse.continuity.advertise/v1","committed":true,"port":45919,
+ "reason":"advertised"}
+```
+
+`committed: false` is a failed command (exit code 1). `reason` is `no-port`
+when no port was given, `no-identity` when the machine identity cannot be
+resolved, `disabled` when mDNS is off, `commit-failed` when the entry group
+could not be committed, and `timeout` when the commit did not establish within
+the bounded window.
+
+## `synapse.continuity.peer-serve/v1`, `peer-send/v1`, `peer-receive/v1`
+
+Native peer transport documents. `peer-serve/v1` reports the listening port and,
+after the exchange, the peer's declared identifier, the declared MIME and the
+exact byte count. A stream that stops early or overshoots the declared count
+fails closed with no output file, so a partial payload is never reported as a
+completed transfer. Failure messages carry `reason=` from the transport stage
+that failed (`handshake-charset`, `meta-charset`, `short-stream`, `sealing`,
+`chunk-timeout`, …).
+
+## `synapse.continuity.loopback/v1`, `native-tcp-loopback/v1`, `peer-loopback/v1`,
+`selftest/v1`
+
+Self-contained fixtures. They prove framing, sealed-`memfd` handoff and content
+equality inside one machine. They are not interop evidence; no peer trust is
+claimed by any loopback result.
+
+## `synapse.continuity.plan/v1`, `leases/v1`, `routes/v1`, `rollback/v1`
+
+Route planning and lease state. `routes/v1` reports `automaticRouting: false`
+and `revision: 0` while no plan has been applied. `route apply` detects a stale
+`--revision` because the document revision now advances on every accepted
+change.
+
+## `synapse.continuity.error/v1`
+
+Emitted by the daemon IPC for a failed command. `error` is a fixed identifier
+from the stage that refused: `unknown-command`, `consent-required`, `id-required`,
+`path-required`, `mime-required`, `payload-required`, `invalid-token`,
+`invalid-mime`, `unknown-transfer`, `state-path`, `state-load`, `state-remove`,
+`state-save`, `payload-unavailable`, `payload-size-mismatch`, `payload-invalid`,
+`apply-failed`, `destination-exists`, `destination-open`, `destination-write`,
+`destination-truncated`, `destination-fsync`, `destination-close`. A request that
+violates the framing contract (a declared descriptor flag with no descriptor, or
+a descriptor without the flag) is closed without any response. Human-facing CLI
+errors go to stderr in `en_US` and never contain peer payload bytes.
+
+## `synapse.continuity.message/v1`
+
+The broker IPC request envelope. `command` selects the operation, `params` is an
+optional object whose fields depend on the command, and `seq` is echoed in the
+response frame. Payload bytes are never part of this document: they ride on one
+descriptor attached to the request frame with `SCM_RIGHTS`, and the frame flag
+`0x0001` declares that attachment.
+
+```json
+{"schema":"synapse.continuity.message/v1","seq":1,"command":"clipboard.write",
+ "params":{"mime":"text/plain;charset=utf-8"}}
+```
+
+| command | params | payload descriptor |
+| --- | --- | --- |
+| `status`, `providers`, `capabilities`, `peers`, `routes`, `state`, `loopback` | — | none |
+| `transfer.list` | — | none |
+| `transfer.accept` | `id`, `consent: "confirmed"` | none (payload is broker-owned) |
+| `transfer.save` | `id`, `path`, `consent: "confirmed"` | none (payload is broker-owned) |
+| `clipboard.write` | `mime` | required |
+
+A request without the `schema` field keeps working for the read-only commands
+listed above and is refused for every other command, so an unversioned client
+cannot reach an apply path. Field scanning tolerates insignificant whitespace,
+including a pretty-printed document from a foreign peer.
+
+The accepted payload descriptor must be a sealed `memfd`: `F_GET_SEALS` has to
+report `F_SEAL_WRITE` and `F_SEAL_SHRINK`, the object must be a regular file,
+and its size must be between 1 byte and `8 MiB` (`CONTINUITY_NATIVE_MAX_TRANSFER`).
+A regular file path, an unsealed `memfd`, an empty payload and an oversized
+payload are refused with `payload-invalid`. This is what keeps a client from
+making the broker read a file chosen by someone else with the broker's own
+authority.
+
+## Loop suppression
+
+A peer transport handshake that declares this machine's own identity is refused
+with `reason=self-loop` before any payload is accepted, spooled or recorded, and
+the client reports `reason=peer-refused`. Discovery drops a service whose
+advertised `id=` equals this machine's identity, so a broker never lists itself
+as a peer. A caller may declare a stand-in identifier (`peer-…`) so an
+in-process fixture or a single-host rig can represent a second machine; that is
+a test stand-in, not an interop or trust claim, and a declared identifier stays
+unverified display data with `trust: "unattested"`.

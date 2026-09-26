@@ -101,11 +101,14 @@ payload : length bytes (one or more JSON objects)
 Rules:
 
 - Unknown magic or version fails closed (connection rejected).
-- One FD may be attached per frame via `SCM_RIGHTS`. It is a sealed `memfd`
-  (`MFD_ALLOW_SEALING`, `F_SEAL_WRITE`) and carries only the bounded payload
-  bytes. Payload bytes never appear in argv, env, logs, JSON status or history.
-- FDs are bounded (single, sealed, size-capped) and revoked on any protocol
-  violation.
+- A frame carries JSON only. The daemon IPC does not pass descriptors:
+  `SCM_RIGHTS` is not implemented, and adding it is a separate authorized
+  change with its own tests. Payload bytes never appear in argv, env, logs,
+  JSON status or history.
+- A captured remote payload is a bounded sealed `memfd`
+  (`MFD_ALLOW_SEALING`, `F_SEAL_WRITE`) while it is being offered to the
+  compositor, and a `0600` file while it waits for consent. Any protocol
+  violation revokes the exchange and fails closed.
 - Requests are idempotent where possible; a duplicate `seq` with identical
   revision is a no-op.
 

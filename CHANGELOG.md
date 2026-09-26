@@ -19,6 +19,112 @@
   auto-applies).
 - Make the daemon mDNS advertisement persistent (avahi handle kept alive) so the
   peer service stays discoverable beyond the startup window.
+
+### Operational peer loop (2026-09-23, `feature/ops-loop-1`)
+
+- Fix retention honesty: `clipboard write` reports `retained: false` with
+  `reason: "not-retained"` and exits non-zero when no puller consumed the
+  payload; `transfer accept` requires retention and preserves the payload file,
+  its `0600` record and the state entry on any failure, so an accepted transfer
+  can no longer destroy bytes the compositor never pulled.
+- Fix framing: a transfer is now a handshake exchange, one metadata envelope
+  declaring MIME and the exact byte count, then chunked payload frames with a
+  final flag up to 64 KiB per frame and 8 MiB per transfer. Payloads larger than
+  the old 256-byte inline cap cross a real socket; a truncated or oversized
+  stream fails closed with no output file.
+- Fix peer identity: `src/identity.c` derives the identifier from the machine
+  ID (`SYNAPSE_CONTINUITY_PEER_ID` for rigs), the mDNS TXT record carries `id=`,
+  discovery keys on it and the handshake answers with it. A hostname is display
+  only, so mDNS renaming no longer creates phantom peers and same-hostname
+  machines no longer collide.
+- Fix escaping: peer identifiers, declared MIME, display names and payload
+  paths go through the pinned core's JSON escaping helper with bounded
+  unescaping on input, so a hostile peer cannot corrupt the canonical state
+  file or a CLI contract. Peer identifiers and declared MIME types are
+  validated fail-closed before being echoed, stored or offered.
+- Fix the broker: `--socket` is required and its directory is created; unknown
+  flags are rejected; the native peer listener exists only with `--tcp-port`
+  (`--bind 127.0.0.1` for loopback); readiness is always announced on stdout
+  with `tcpPort: null` when nothing listens; a second broker refuses to displace
+  a live socket; peer failures print the failing stage (`reason=...`).
+- Fix CLI contracts: `--format` applies to every subcommand and unknown values
+  fail closed; `advertise` exits non-zero unless the advertisement committed and
+  refuses port 0; `transfer accept` validates its token before using it as a
+  path component.
+- Fix canonical state: peers merge instead of being wiped by an empty discovery
+  pass; `revision` advances on every accepted change (and the top-level revision
+  parse, previously off by one, is corrected); writes are bounded and escaping.
+- Fix Wayland resource lifecycle: the client registry and seat objects are
+  destroyed explicitly (libwayland does not free client-created proxies), which
+  also removes a LeakSanitizer finding and a segfault on the compositor-success
+  path where the connection had been dropped too early.
+- Fix daemon advertisement: the persistent advertisement owns a heap callback
+  context (previously a dangling stack pointer) and is actually started, so the
+  broker keeps publishing beyond the startup window; the banner reports
+  `advertiseReason` on failure.
+- Add `make isa-check`: asserts the final binaries declare `x86-64-baseline`.
+  The requirement comes from the linked C runtime, so it is verified per
+  artifact rather than assumed from `-march`.
+- Add tests: hostile escaping, `--format` fail-closed, token validation,
+  retention failure, state-dir isolation, pinned peer identity, no-listener
+  by default, second-broker refusal, a foreign-language peer carrying 4 KiB, a
+  truncating peer, and four hostile-peer rejection fixtures.
+- Record multi-host physical acceptance on the lab rig: on-target builds on
+  Synapse Linux declare `x86-64-baseline` and pass the full suite; the CachyOS
+  dev host fails the same gate and says why; 64 KiB transfers cross hosts with
+  machine-derived peer identity; seat-level retention is byte-exact on a KWin
+  seat for `text/plain;charset=utf-8` and honestly refused for binary MIME;
+  a compositor without a clipboard manager refuses retention and the payload
+  survives.
+
+### Broker-owned dispatch and payload descriptors (2026-09-24, `feature/ops-loop-2`)
+
+- Add the versioned broker request envelope `synapse.continuity.message/v1`:
+  a command plus a `params` object instead of a positional command string, with
+  `seq` echoed on the response. A request without the schema keeps working for
+  the read-only commands and is refused for every other command, so an
+  unversioned client cannot reach an apply path. Field scanning tolerates
+  insignificant whitespace, including a pretty-printed document.
+- Add payload descriptor intake over the broker socket: `SCM_RIGHTS` carries one
+  descriptor declared by frame flag `0x0001`, and the broker accepts only a
+  write-sealed and shrink-sealed `memfd` between 1 byte and 8 MiB. A regular
+  file, an unsealed `memfd`, an empty or an oversized payload is refused with
+  `payload-invalid`; a flag without a descriptor, or a descriptor without the
+  flag, is closed without a response. This replaces the documented "not
+  implemented" limitation in `docs/architecture.md`.
+- Make capability dispatch broker-owned: `transfer.accept` and `transfer.save`
+  execute inside the broker, which owns the state document and the payload
+  spool. Results report `appliedBy`/`savedBy` (`broker` or `direct`), and when a
+  broker is live a refusal is final — the client no longer re-reads a file it
+  does not own or bypasses the retention gate. `clipboard write --via-broker`
+  hands the payload in as a sealed descriptor.
+- Add the files destination `transfer save <token> --out <file>`: consent-gated
+  copy of a captured payload with `O_CREAT | O_EXCL` and mode `0600`, refusing
+  an existing destination (`destination-exists`), removing a partially written
+  destination, and not consuming the pending record. A text seat does not retain
+  `application/octet-stream`, so this is the honest destination for a binary
+  payload; the seat-level rig confirmed 65536 bytes byte-exact.
+- Add loop suppression: a peer handshake that declares this machine's own
+  identity is refused with `reason=self-loop` before any payload is accepted,
+  spooled or recorded, and discovery drops a service whose advertised `id=`
+  equals this machine's identity. The client reports `reason=peer-refused`. The
+  declared identifier is an explicit argument (`NULL` meaning this machine), so
+  an in-process fixture or a single-host rig names a stand-in instead of
+  pretending the two ends are different installs.
+- Fix client-side transport honesty: a successful bounded connect no longer
+  leaves `errno` at `EINPROGRESS` for a later stage to blame, and the handshake
+  failure paths set the stage reason (`handshake-build`, `handshake-send`,
+  `peer-refused`, `handshake-timeout`, `handshake-type`).
+- Fix broker response documents: a command that produced an explicit error
+  document is no longer discarded and replaced by `unknown-command`, and the
+  broker `transfers/v1` document quoted every value twice, which made the
+  document unparseable.
+- Add tests: broker envelope routing and version rejection, descriptor intake
+  (sealed/regular/unsealed/oversized/empty/flag-mismatch), consent gate as a
+  machine field, token pattern rejection, `transfer.save` byte-exact copy with
+  destination and consent refusals, self-addressed handshake suppression with
+  no pending record.
+
 - Add Phase 1 broker skeleton: canonical state model (`synapse.continuity.state/v1`,
   revisioned, atomic, mode 0600), framed local IPC primitives (AF_UNIX
   `SC1\0` framing, sealed `memfd`), loopback adapter with loop suppression and

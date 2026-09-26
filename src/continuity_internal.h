@@ -106,6 +106,11 @@ typedef struct {
     char mime[CONTINUITY_TRANSFER_MIME_LEN];
     uint64_t bytes;
     char path[SYNAPSE_PATH_MAX];
+    /* A remote origin is never presented as verified. The peer transport
+     * records origin_proven false with trust "unattested"; only an
+     * authenticated transport may change either value. */
+    bool origin_proven;
+    char trust[16];
 } continuity_transfer;
 
 typedef struct {
@@ -128,6 +133,11 @@ typedef struct {
 #define CONTINUITY_IPC_VERSION 1U
 #define CONTINUITY_IPC_MAX_LENGTH (16U * 1024U * 1024U)
 #define CONTINUITY_FRAME_HEADER 16U
+/* Payload chunk carried by a native transfer frame. Must stay below the
+ * CONTINUITY_IPC_MAX_LENGTH transport cap and above the metadata envelope. */
+#define CONTINUITY_FRAME_MAX_PAYLOAD (64U * 1024U)
+#define CONTINUITY_NATIVE_MAX_TRANSFER (8U * 1024U * 1024U)
+#define CONTINUITY_MIME_LEN 64U
 
 typedef enum {
     CONTINUITY_MSG_REQUEST = 1,
@@ -173,9 +183,20 @@ typedef struct {
 
 typedef struct {
     bool ready;
+    /* retained is true only when a peer actually requested the payload during
+     * the offering window. Without retention the compositor forgets the
+     * selection as soon as this client leaves, so it is not a success. */
+    bool retained;
     char protocol[32];
     char reason[32];
 } continuity_clipboard_status;
+
+/* Peer identity */
+int continuity_machine_identity(char *out, size_t cap);
+
+/* Shared validators for untrusted peer identifiers and declared MIME types. */
+bool continuity_peer_id_valid(const char *id);
+bool continuity_mime_valid(const char *mime);
 
 typedef struct {
     bool sealed_ok;
@@ -218,8 +239,17 @@ typedef struct {
     void *sp;
     void *client;
     void *group;
+    /* Heap callback context. The entry-group callback keeps a pointer to it for
+     * the whole lifetime of the advertisement, so it must outlive the function
+     * that started it. */
+    void *ctx;
     bool committed;
 } continuity_native_advertise_handle;
+
+/* Stable, transport-independent Synapse peer identity carried in the mDNS TXT
+ * record. The hostname is display-only and never establishes identity. */
+#define CONTINUITY_TXT_ID "id="
+#define CONTINUITY_TXT_VERSION "version="
 
 typedef struct {
     bool framed_ok;
@@ -242,7 +272,12 @@ int continuity_peer_discover(continuity_peer_discovery *out);
 int continuity_native_peer_discover(continuity_peer_discovery *out);
 int continuity_native_advertise(continuity_native_advertise_report *out);
 int continuity_native_advertise_port(continuity_native_advertise_report *out, uint16_t port);
+int continuity_native_advertise_window(continuity_native_advertise_report *out, uint16_t port, int seconds);
 int continuity_native_advertise_start(continuity_native_advertise_handle *h, uint16_t port);
+
+/* Which advertisement stage failed last, for explicit broker diagnostics. */
+const char *continuity_native_advertise_last_reason(void);
+int continuity_native_advertise_iterate(continuity_native_advertise_handle *h);
 void continuity_native_advertise_stop(continuity_native_advertise_handle *h);
 int continuity_print_native_advertise(const continuity_native_advertise_report *out, output_format format);
 int continuity_native_transport_loopback(continuity_native_transport_loopback_report *report);
@@ -252,24 +287,39 @@ int continuity_print_native_transport_tcp_loopback(const continuity_native_trans
 int continuity_native_server_start(int *listen_fd, uint16_t *port);
 int continuity_native_server_start_lan(int *listen_fd, uint16_t *port);
 int continuity_native_server_start_lan_port(int *listen_fd, uint16_t port);
-int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t peer_cap, int *payload_fd, uint64_t *len_out);
-int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap, int *payload_fd, uint64_t *len_out);
+int continuity_native_server_start_loopback_port(int *listen_fd, uint16_t port);
+int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t peer_cap, char *mime_out, size_t mime_cap, int *payload_fd, uint64_t *len_out);
+
+/* Which stage of the peer exchange failed, for explicit diagnostics. */
+const char *continuity_native_peer_last_reason(void);
+int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap, char *mime_out, size_t mime_cap, int *payload_fd, uint64_t *len_out);
 int continuity_native_client_connect(const char *host, uint16_t port, const char *peer_id, int *payload_fd, uint64_t *len_out);
-int continuity_native_client_send(const char *host, uint16_t port, const char *peer_id, const char *in_path);
+int continuity_native_client_send(const char *host, uint16_t port, const char *peer_id, const char *in_path, const char *mime);
 int continuity_native_peer_loopback(continuity_native_peer_loopback_report *report);
 int continuity_print_native_peer_loopback(const continuity_native_peer_loopback_report *report, output_format format);
 int continuity_print_peers_discovery(const continuity_peer_discovery *out, output_format format);
 int continuity_print_routes(output_format format);
 
+/* Runtime overrides for test rigs: SYNAPSE_CONTINUITY_STATE_DIR isolates the
+ * canonical state document, SYNAPSE_CONTINUITY_SOCKET isolates the daemon
+ * socket. Both must be absolute paths; they never fall back to a implicit
+ * default when the override is malformed. */
+#define SYNAPSE_STATE_DIR_ENV "SYNAPSE_CONTINUITY_STATE_DIR"
+#define SYNAPSE_SOCKET_ENV "SYNAPSE_CONTINUITY_SOCKET"
 int continuity_state_path(char *buf, size_t cap);
 int continuity_pending_path(char *buf, size_t cap, const char *token);
 int continuity_socket_path(char *buf, size_t cap);
+int continuity_state_bump_revision(continuity_state *state);
 int continuity_state_load_or_init(continuity_state *state, const char *path);
 int continuity_state_sync_peers(continuity_state *state, const continuity_peer_discovery *discovery);
 int continuity_state_add_transfer(continuity_state *state, const char *id, const char *peer, const char *mime,
                                   uint64_t bytes, const char *path);
 int continuity_state_find_transfer(const continuity_state *state, const char *id, continuity_transfer *out);
 int continuity_state_remove_transfer(continuity_state *state, const char *id);
+/* Copy a captured payload to an operator-chosen destination without consuming
+ * the pending record. */
+int continuity_transfer_save(const char *id, const char *dest, uint64_t *written_out, char *reason,
+                             size_t reason_cap);
 int continuity_state_load(continuity_state *state, const char *path);
 int continuity_state_save(const continuity_state *state, const char *path);
 int continuity_print_state(const continuity_state *state, output_format format);
@@ -278,6 +328,31 @@ int continuity_frame_encode(const continuity_frame *frame, uint8_t *buf, size_t 
 int continuity_frame_decode(const uint8_t *buf, size_t len, continuity_frame *frame);
 int continuity_sealed_memfd(size_t size);
 int continuity_selftest(void);
+
+/* ---- broker message envelope ----
+ * A daemon request is a versioned message document plus, optionally, one
+ * payload descriptor. Payload bytes never appear in the document: they ride on
+ * the descriptor, which must be a sealed memfd. */
+#define CONTINUITY_MSG_SCHEMA "synapse.continuity.message/v1"
+#define CONTINUITY_MSG_FLAG_HAS_FD 0x0001u
+
+/* Send one frame, optionally attaching a single descriptor via SCM_RIGHTS. */
+int continuity_ipc_send(int conn, const continuity_frame *frame, int fd);
+/* Receive one frame into buf (frame->payload points into buf). *fd_out is -1
+ * when no descriptor arrived. A descriptor without the flag, or a flag without
+ * a descriptor, fails closed. */
+int continuity_ipc_recv(int conn, uint8_t *buf, size_t cap, continuity_frame *frame, int *fd_out);
+
+/* Read a string field from a message document, honouring insignificant
+ * whitespace. Returns 0 on success. */
+int continuity_msg_string(const uint8_t *payload, size_t len, const char *key, char *out, size_t cap);
+int continuity_msg_bool(const uint8_t *payload, size_t len, const char *key, bool *value);
+
+/* A descriptor handed to the broker must be a bounded, write-sealed memfd.
+ * Regular files, directories, sockets and pipes are refused. */
+int continuity_validate_payload_fd(int fd, uint64_t *len_out);
+/* Copy a payload file into a fresh sealed memfd (client-side handoff). */
+int continuity_payload_fd_from_path(const char *path, uint64_t *len_out);
 
 int continuity_loopback_run(continuity_loopback_report *report);
 int continuity_print_loopback(const continuity_loopback_report *report, output_format format);
@@ -293,6 +368,10 @@ int continuity_route_scenario(continuity_route_report *report);
 int continuity_print_route_scenario(const continuity_route_report *report, output_format format);
 
 int continuity_client_request(const char *path, const char *command, char *out, size_t cap);
+/* A message request with parameters and an optional payload descriptor. */
+int continuity_client_message(const char *path, const char *command, const char *params_json,
+                              int payload_fd, char *out, size_t cap);
+bool continuity_socket_live(const char *path);
 
 int continuity_clipboard_probe(continuity_clipboard_status *out);
 int continuity_print_clipboard(const continuity_clipboard_status *out, output_format format);
