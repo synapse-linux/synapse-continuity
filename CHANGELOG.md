@@ -77,6 +77,46 @@
   a compositor without a clipboard manager refuses retention and the payload
   survives.
 
+### Peer addressing by identifier (2026-09-26, `feature/ops-loop-3`)
+
+- Add the dial target to discovery: the mDNS resolver already received the
+  resolved address and the advertised port and threw both away (`(void)a;`,
+  `(void)port;`), so `peers/v1` could call a peer reachable without ever saying
+  where it was. `continuity_peer_record` now carries `address` and `port`, and
+  `peers/v1` emits them. They are reachability data, never identity, and are not
+  persisted: an address follows DHCP, the peer identifier does not.
+- Add `ntransport send --peer <id> --file <path> [--mime <mime>]`: a discovery
+  pass resolves the advertised target and dials it, so an operator names a peer
+  instead of a host and a port. The result echoes the target that was dialled.
+  Refusals are `peer-unknown`, `peer-unaddressable`, `invalid-peer-id` and
+  `discovery-unavailable`; a transport failure carries the socket stage. The
+  positional `send <host> <port> <file>` form is unchanged.
+- Prefer IPv4 as the dial target when a peer resolves on both families, and
+  never let an IPv6 result overwrite an IPv4 one, because the transport dials
+  IPv4 sockets and a link-local IPv6 answer is not a usable target. The client
+  now accepts an IPv6 literal in either send form.
+- Fix `display`: it carried the advertised service instance name, which is our
+  own fixed product string (`synapse-continuity`) and identifies nothing about
+  the machine. It is now the host's first DNS label, while `transport` keeps the
+  resolved host name.
+- Fix resolution-stage honesty: a refusal such as `peer-unknown` no longer
+  inherits whatever `errno` the avahi client left behind (`EAGAIN` was being
+  printed as the cause of a peer that was simply unknown).
+- Fix `instance_label`: it returned without writing when the name was absent,
+  leaving uninitialised stack bytes to be read as a value by the caller's
+  branch. `gcc -fanalyzer` and `scan-build` both flagged it; the buffer is now
+  always terminated.
+- Add tests: `--peer` fails closed for an unknown peer, a malformed identifier
+  and a missing `--file`, reports `errno=0` on a resolution refusal, and the
+  positional form still fails closed against a closed port.
+- Record physical acceptance on the lab LAN: `.157` binds its peer listener on
+  the already-permitted port 8000 (no firewall rule added, changed or removed),
+  `.155` resolves `peer-c2a4d3cde45a45fe` to `192.168.5.157:8000` and dials it
+  with `--peer`; a 29-byte text and a 65536-byte binary payload arrive with
+  byte-identical SHA-256 on both ends, `transfer accept` is honestly refused on
+  a Hyprland seat without a clipboard manager (`not-retained`) and the record
+  survives, and `transfer save` writes both payloads byte-exact.
+
 ### Broker-owned dispatch and payload descriptors (2026-09-24, `feature/ops-loop-2`)
 
 - Add the versioned broker request envelope `synapse.continuity.message/v1`:

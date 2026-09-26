@@ -65,6 +65,18 @@ explicit confirmation. One adapter may automatically own a capability for one
 peer and direction. Missing origin metadata disables automatic fan-out instead
 of guessing.
 
+## Peer addressing
+
+Discovery resolves the advertised service and keeps the address and port the
+resolver already handed us. Before this, both were discarded (`(void)a;`,
+`(void)port;`), so `peers/v1` could report a peer as reachable without ever
+saying where it was: every send needed a hand-typed host and port, and a
+filtered host could not be reached at all. `ntransport send --peer <id>` now
+dials the advertised target, and a peer without one is reported as
+`peer-unaddressable` instead of dialed at a guess. The dial target is
+reachability data: it is never identity, it is never persisted, and IPv4 wins
+when a peer resolves on both families.
+
 ## Clipboard backend protocol
 
 The local Wayland clipboard backend is a first-party capability, not a third-party
@@ -103,7 +115,8 @@ surfaces:
   payload bytes through a sealed `memfd`; a write is reported successful only
   when the compositor actually pulled the payload;
 - native peer discovery and advertisement over mDNS/Avahi, keyed on the machine
-  identifier carried in the TXT record;
+  identifier carried in the TXT record, and now carrying the resolved dial
+  target (`address`, `port`) so a peer can be addressed by identifier;
 - an opt-in broker peer listener (`--tcp-port`, loopback by default) that
   captures a declared MIME and exact byte count into a `0600` payload file and
   requires explicit consent before applying it;

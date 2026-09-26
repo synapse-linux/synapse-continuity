@@ -767,11 +767,26 @@ int continuity_native_client_send(const char *host, uint16_t port, const char *p
                                   const char *mime) {
     /* peer_id may be NULL: the caller then declares this machine's identity. */
     if (!host || !in_path || !mime || !*mime) return -1;
-    struct sockaddr_in addr;
+    /* A discovered peer may advertise an IPv6 literal, including a link-local
+     * one, so both families are dialled. The caller names an address, never a
+     * hostname: a name would be a second, unauthenticated resolution step. */
+    union {
+        struct sockaddr_in v4;
+        struct sockaddr_in6 v6;
+    } addr;
     memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) return -1;
-    addr.sin_port = htons(port);
+    socklen_t addr_len = 0;
+    if (inet_pton(AF_INET, host, &addr.v4.sin_addr) == 1) {
+        addr.v4.sin_family = AF_INET;
+        addr.v4.sin_port = htons(port);
+        addr_len = sizeof(addr.v4);
+    } else if (inet_pton(AF_INET6, host, &addr.v6.sin6_addr) == 1) {
+        addr.v6.sin6_family = AF_INET6;
+        addr.v6.sin6_port = htons(port);
+        addr_len = sizeof(addr.v6);
+    } else {
+        return -1;
+    }
 
     int input_fd = open(in_path, O_RDONLY);
     if (input_fd < 0) return -1;
@@ -791,7 +806,7 @@ int continuity_native_client_send(const char *host, uint16_t port, const char *p
         close(input_fd);
         return -1;
     }
-    if (connect_bounded(c, (struct sockaddr *)&addr, sizeof(addr), CONTINUITY_IO_TIMEOUT_MS) != 0) {
+    if (connect_bounded(c, (struct sockaddr *)&addr, addr_len, CONTINUITY_IO_TIMEOUT_MS) != 0) {
         close(input_fd);
         close(c);
         return -1;
@@ -942,15 +957,25 @@ int continuity_native_client_connect(const char *host, uint16_t port, const char
 
     int c = socket(AF_INET, SOCK_STREAM, 0);
     if (c < 0) return -1;
-    struct sockaddr_in addr;
+    union {
+        struct sockaddr_in v4;
+        struct sockaddr_in6 v6;
+    } addr;
     memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+    socklen_t addr_len = 0;
+    if (inet_pton(AF_INET, host, &addr.v4.sin_addr) == 1) {
+        addr.v4.sin_family = AF_INET;
+        addr.v4.sin_port = htons(port);
+        addr_len = sizeof(addr.v4);
+    } else if (inet_pton(AF_INET6, host, &addr.v6.sin6_addr) == 1) {
+        addr.v6.sin6_family = AF_INET6;
+        addr.v6.sin6_port = htons(port);
+        addr_len = sizeof(addr.v6);
+    } else {
         close(c);
         return -1;
     }
-    addr.sin_port = htons(port);
-    if (connect_bounded(c, (struct sockaddr *)&addr, sizeof(addr), CONTINUITY_IO_TIMEOUT_MS) != 0) {
+    if (connect_bounded(c, (struct sockaddr *)&addr, addr_len, CONTINUITY_IO_TIMEOUT_MS) != 0) {
         close(c);
         return -1;
     }
@@ -1033,6 +1058,50 @@ int continuity_native_peer_loopback(continuity_native_peer_loopback_report *repo
     report->content_ok = content_ok;
     return content_ok ? 0 : -1;
 }
+
+/* Resolve a discovered peer's advertised dial target and send to it, so an
+ * operator names a peer instead of a host and a port. The identifier is
+ * matched against a discovery pass; a peer that was seen but never resolved
+ * has no dial target and is reported rather than guessed at. */
+int continuity_native_send_to_peer(const char *peer_id, const char *in_path, const char *mime,
+                                   char *address_out, size_t address_cap, uint16_t *port_out,
+                                   char *reason, size_t reason_cap) {
+/* A resolution-stage refusal is not a syscall failure, so it must not inherit
+ * whatever errno the avahi client left behind: the CLI prints errno, and a
+ * stale EAGAIN would blame the socket for a peer that was simply unknown. */
+#define SEND_REASON(text) do { if (reason && reason_cap) snprintf(reason, reason_cap, "%s", (text)); errno = 0; return -1; } while (0)
+    if (address_out && address_cap) address_out[0] = '\0';
+    if (port_out) *port_out = 0;
+    if (!peer_id || !in_path || !mime) SEND_REASON("invalid-arguments");
+    if (!continuity_peer_id_valid(peer_id)) SEND_REASON("invalid-peer-id");
+
+    continuity_peer_discovery peers;
+    if (continuity_peer_discover(&peers) != 0) SEND_REASON("discovery-unavailable");
+    const continuity_peer_record *found = NULL;
+    for (size_t i = 0; i < peers.count; i++) {
+        if (strcmp(peers.peers[i].peer_id, peer_id) == 0) {
+            found = &peers.peers[i];
+            break;
+        }
+    }
+    if (!found) SEND_REASON("peer-unknown");
+    if (!found->address[0] || found->port == 0) SEND_REASON("peer-unaddressable");
+    /* Report the resolved target before dialling, so a failure is still
+     * attributable: the operator sees which address was refused. */
+    if (address_out && address_cap) snprintf(address_out, address_cap, "%s", found->address);
+    if (port_out) *port_out = found->port;
+
+    /* The declared identity stays this machine's own, so a peer that turns out
+     * to be us is still suppressed by the receiver. */
+    if (continuity_native_client_send(found->address, found->port, NULL, in_path, mime) != 0) {
+        const char *why = continuity_native_peer_last_reason();
+        if (reason && reason_cap) snprintf(reason, reason_cap, "%s", why[0] ? why : "send-failed");
+        return -1;
+    }
+#undef SEND_REASON
+    return 0;
+}
+
 
 int continuity_print_native_peer_loopback(const continuity_native_peer_loopback_report *report, output_format format) {
     if (!report) return -1;

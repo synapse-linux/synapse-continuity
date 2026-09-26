@@ -65,6 +65,7 @@ build/synapse-continuity advertise [--port <n>]      # refuses port 0
 build/synapse-continuity ntransport <loopback|tcploopback|peerloop>
 build/synapse-continuity ntransport serve --out <file> [--port <n>]
 build/synapse-continuity ntransport send <host> <port> <file> [--mime <mime>]
+build/synapse-continuity ntransport send --peer <id> --file <path> [--mime <mime>]
 build/synapse-continuity transfer pending [--format text|json]
 build/synapse-continuity transfer accept <token>
 build/synapse-continuity transfer save <token> --out <file>
@@ -88,6 +89,11 @@ compositor from the client. A text seat does not retain `application/octet-strea
 so `transfer save` is the honest destination for a binary payload: it copies
 with `O_EXCL` and mode `0600`, refuses an existing destination, and does not
 consume the pending record.
+
+`peers/v1` reports the resolved dial target (`address`, `port`) alongside the
+identity, so `--peer` can dial a machine by identifier instead of by host and
+port. The address is reachability data: it is never identity and it is never
+persisted, because an address follows DHCP while the identifier does not.
 
 Peer identity is the machine identifier, carried in the mDNS TXT record as
 `id=peer-<machineid>` and answered in the handshake. A hostname is display

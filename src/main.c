@@ -600,7 +600,39 @@ int main(int argc, char **argv) {
         printf(",\"bytes\":%llu}\n", (unsigned long long)len);
         return 0;
     }
-    if (strcmp(argv[1], "ntransport") == 0 && argc >= 5 && strcmp(argv[2], "send") == 0) {
+    if (strcmp(argv[1], "ntransport") == 0 && argc >= 3 && strcmp(argv[2], "send") == 0) {
+        /* Dial-by-peer form: name the peer, not the host and port. */
+        const char *peer = route_arg(argc, argv, 3, "--peer");
+        if (peer) {
+            const char *file = route_arg(argc, argv, 3, "--file");
+            const char *pmime = route_arg(argc, argv, 3, "--mime");
+            if (!pmime) pmime = CLI_MIME_DEFAULT;
+            if (!file) {
+                fputs("synapse-continuity: ntransport send --peer requires --file <path>\n", stderr);
+                return 2;
+            }
+            if (!mime_ok(pmime)) {
+                fputs("synapse-continuity: --mime is invalid\n", stderr);
+                return 2;
+            }
+            char target[CONTINUITY_ADDR_LEN];
+            uint16_t dialed_port = 0;
+            char reason[64];
+            if (continuity_native_send_to_peer(peer, file, pmime, target, sizeof(target),
+                                              &dialed_port, reason, sizeof(reason)) != 0) {
+                fprintf(stderr, "synapse-continuity: ntransport send --peer failed reason=%s errno=%d (%s)\n",
+                        reason[0] ? reason : "send-failed", errno, strerror(errno));
+                return 2;
+            }
+            printf("{\"schema\":\"synapse.continuity.peer-send/v1\",\"sent\":true,\"peer\":");
+            synapse_json_string(stdout, peer);
+            printf(",\"address\":");
+            synapse_json_string(stdout, target);
+            printf(",\"port\":%u,\"mime\":", (unsigned)dialed_port);
+            synapse_json_string(stdout, pmime);
+            printf("}\n");
+            return 0;
+        }
         const char *mime = route_arg(argc, argv, 6, "--mime");
         if (!mime) mime = CLI_MIME_DEFAULT;
         if (!mime_ok(mime)) {

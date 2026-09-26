@@ -20,10 +20,10 @@ session socket is present and the data-control manager can be reached.
 
 ```json
 {"schema":"synapse.continuity.peers/v1","discoveryEnabled":true,
- "reason":"native-synapse",
- "peers":[{"id":"peer-0808af4aefae4fa8","transport":"cachyos-x8664-2.local",
-           "display":"cachyos-x8664-2.local","adapter":"native-synapse",
-           "reachable":true}]}
+ "reason":"kdeconnect+native",
+ "peers":[{"id":"peer-c2a4d3cde45a45fe","transport":"cachyos-x8664-4.local",
+           "display":"cachyos-x8664-4","adapter":"native-synapse",
+           "address":"192.168.5.157","port":8000,"reachable":true}]}
 ```
 
 - `id` is the stable Synapse peer identity: `peer-` plus the machine identifier
@@ -33,10 +33,43 @@ session socket is present and the data-control manager can be reached.
   collide. A peer that advertises no `id=` is keyed by a hash and is reported
   with `adapter` `unknown-*` / `legacy-hostname-hash`; it is never presented as
   a verified Synapse peer.
-- `display` and `transport` are display-only. They are never identity.
+- `display` is the machine's first DNS label (`cachyos-x8664-4`), `transport`
+  is the resolved host name (`cachyos-x8664-4.local`). Neither is identity, and
+  neither is the advertised service instance name: that name is a fixed product
+  string (`synapse-continuity`) and identifies nothing about the machine.
+- `address` and `port` are the advertised dial target handed back by the mDNS
+  resolver: they are reachability data, never identity, and they are not
+  persisted, because an address follows DHCP while the peer identifier does
+  not. `port` is `0` and `address` empty when a peer was seen but never
+  resolved. IPv4 is preferred when a peer resolves on both families: a
+  link-local IPv6 target is kept only when nothing better was resolved, and an
+  IPv6 never overwrites an IPv4.
 - `reason` is `native-synapse` when the discovery pass used the Synapse mDNS
-  service type, `kdeconnect` when only the KDE Connect service was visible, and
-  `disabled` when discovery is off.
+  service type, `kdeconnect` when only the KDE Connect service was visible,
+  `kdeconnect+native` when both were, and `disabled` when discovery is off.
+
+## `synapse.continuity.peer-send/v1` (dial-by-peer)
+
+`ntransport send --peer <id> --file <path> [--mime <mime>]` resolves the peer
+through a discovery pass and dials its advertised target, so an operator names
+a peer instead of a host and a port. The document echoes what was dialled:
+
+```json
+{"schema":"synapse.continuity.peer-send/v1","sent":true,
+ "peer":"peer-c2a4d3cde45a45fe","address":"192.168.5.157","port":8000,
+ "mime":"application/octet-stream"}
+```
+
+A refusal is attributable and never a guess. `reason` is `peer-unknown` when the
+identifier is not in the discovery pass, `peer-unaddressable` when it was seen
+without a dial target, `invalid-peer-id` before an identifier is used at all, and
+`discovery-unavailable` when the pass itself failed; a transport failure carries
+the socket stage reason (`peer-refused`, `connection-refused`, `handshake-timeout`,
+…). A resolution-stage refusal sets `errno` to 0: it is not a syscall failure,
+and the CLI prints `errno`, so inheriting whatever the avahi client left behind
+would blame the socket for a peer that was simply unknown. The positional form
+`ntransport send <host> <port> <file>` is unchanged and still accepts an IPv4 or
+IPv6 literal.
 
 ## `synapse.continuity.state/v1`
 

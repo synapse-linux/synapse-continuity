@@ -23,6 +23,7 @@ void continuity_usage(FILE *out) {
           "  synapse-continuity ntransport <loopback|tcploopback|peerloop>\n"
           "  synapse-continuity ntransport serve --out <file> [--port <n>]\n"
           "  synapse-continuity ntransport send <host> <port> <file> [--mime <mime>]\n"
+          "  synapse-continuity ntransport send --peer <id> --file <path> [--mime <mime>]\n"
           "  synapse-continuity transfer pending|accept <token> [--format text|json]\n"
           "  synapse-continuity transfer save <token> --out <file> [--format text|json]\n"
           "  synapse-continuity daemon <command>\n"

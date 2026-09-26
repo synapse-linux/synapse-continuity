@@ -56,6 +56,9 @@ extern const continuity_capability continuity_capabilities[CONTINUITY_CAPABILITY
 #define CONTINUITY_CAPABILITY_LEN 48U
 #define CONTINUITY_DIRECTION_LEN 8U
 #define CONTINUITY_ADAPTER_LEN 32U
+/* A textual IP literal fits inside a conservative fixed buffer; the family is
+ * inferred from the value, never from a hostname. */
+#define CONTINUITY_ADDR_LEN 48U
 
 /* State model */
 typedef struct {
@@ -216,9 +219,15 @@ int continuity_print_clipboard_loopback(const continuity_clipboard_loopback_repo
 
 typedef struct {
     char peer_id[CONTINUITY_PEER_ID_LEN];
+    /* The resolved mDNS host name: reachability data, not identity. */
     char transport[64];
+    /* The service instance name: the label an operator recognises. */
     char display[CONTINUITY_DISPLAY_LEN];
     char adapter[CONTINUITY_ADAPTER_LEN];
+    /* The advertised dial target. A peer with no address or port was seen but
+     * cannot be called, which the CLI reports instead of dialling a guess. */
+    char address[CONTINUITY_ADDR_LEN];
+    uint16_t port;
     bool reachable;
 } continuity_peer_record;
 
@@ -295,6 +304,12 @@ const char *continuity_native_peer_last_reason(void);
 int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap, char *mime_out, size_t mime_cap, int *payload_fd, uint64_t *len_out);
 int continuity_native_client_connect(const char *host, uint16_t port, const char *peer_id, int *payload_fd, uint64_t *len_out);
 int continuity_native_client_send(const char *host, uint16_t port, const char *peer_id, const char *in_path, const char *mime);
+/* Resolve a discovered peer's advertised dial target and send to it, so a
+ * caller names a peer instead of a host and a port. The resolved target is
+ * reported back even when the dial fails, so a refusal stays attributable. */
+int continuity_native_send_to_peer(const char *peer_id, const char *in_path, const char *mime,
+                                   char *address_out, size_t address_cap, uint16_t *port_out,
+                                   char *reason, size_t reason_cap);
 int continuity_native_peer_loopback(continuity_native_peer_loopback_report *report);
 int continuity_print_native_peer_loopback(const continuity_native_peer_loopback_report *report, output_format format);
 int continuity_print_peers_discovery(const continuity_peer_discovery *out, output_format format);

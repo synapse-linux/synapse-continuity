@@ -101,6 +101,22 @@ assert all(x["state"]=="planned" for x in j["capabilities"] if x["id"]!="device-
 '
 
 env "${env_base[@]}" "$binary" peers --format json | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.peers/v1" and j["peers"]==[] and j["discoveryEnabled"] is False'
+# dial-by-peer fails closed in a hostile environment: no discovery pass may
+# turn into a guessed host or port, and a resolution refusal must not inherit
+# a stale errno from the avahi client.
+dp=$(env "${env_base[@]}" "$binary" ntransport send --peer peer-0000000000000001 --file "$root/clip-in.txt" 2>&1 || true)
+printf '%s' "$dp" | grep -Fq 'reason=peer-unknown'
+printf '%s' "$dp" | grep -Fq 'errno=0'
+expect_fail env "${env_base[@]}" "$binary" ntransport send --peer peer-0000000000000001 --file "$root/clip-in.txt"
+expect_fail env "${env_base[@]}" "$binary" ntransport send --peer peer-bad --file "$root/clip-in.txt"
+expect_fail env "${env_base[@]}" "$binary" ntransport send --peer peer-0000000000000001
+# --peer without --file is a usage error, not a silent default
+dppf=$(env "${env_base[@]}" "$binary" ntransport send --peer peer-0000000000000001 2>&1 || true)
+printf '%s' "$dppf" | grep -Fq -- '--file'
+# the positional host/port form still works unchanged
+dp2=$(env "${env_base[@]}" "$binary" ntransport send 127.0.0.1 1 "$root/clip-in.txt" 2>&1 || true)
+printf '%s' "$dp2" | grep -Fq 'ntransport send failed'
+
 # peers command syncs discovery into canonical state (hostile -> empty peers)
 env "${env_base[@]}" "$binary" state --format json | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.state/v1" and j["peers"]==[]'
 # native advertise: hostile env, no system bus -> fail closed, no hang
