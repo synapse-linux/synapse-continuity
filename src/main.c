@@ -138,6 +138,43 @@ static int message_body_read(const char *file, char *body, size_t cap, size_t *l
     return 0;
 }
 
+/* Write a document to a private spool and return its path. The transport reads
+ * a path, so anything that starts in memory has to land in a file first; it is
+ * created with mode 0600 in the caller's runtime directory and removed by the
+ * caller once the send is done. */
+static int spool_write(const char *contents, char *path, size_t path_cap) {
+    const char *dir = getenv("XDG_RUNTIME_DIR");
+    if (!dir || !*dir) dir = "/tmp";
+    char tmpl[SYNAPSE_PATH_MAX];
+    if (snprintf(tmpl, sizeof(tmpl), "%s/synapse-continuity-spool-XXXXXX", dir) >=
+        (int)sizeof(tmpl))
+        return -1;
+    int fd = mkstemp(tmpl);
+    if (fd < 0) return -1;
+    if (fchmod(fd, 0600) != 0) {
+        close(fd);
+        unlink(tmpl);
+        return -1;
+    }
+    FILE *stream = fdopen(fd, "w");
+    if (!stream) {
+        close(fd);
+        unlink(tmpl);
+        return -1;
+    }
+    /* Written as two statements on purpose: a || would short-circuit and skip
+     * fclose when fputs failed, leaking the stream exactly when the error
+     * path matters. */
+    int write_failed = (fputs(contents, stream) == EOF);
+    int close_failed = (fclose(stream) != 0);
+    int rc = (write_failed || close_failed) ? -1 : 0;
+    if (rc != 0) unlink(tmpl);
+    if (path && path_cap) {
+        if (snprintf(path, path_cap, "%s", tmpl) >= (int)path_cap) return -1;
+    }
+    return rc;
+}
+
 /* Write the message document to a private spool and return its path. The file
  * is created in the caller's runtime directory with mode 0600 and removed by
  * the caller after the send, because the transport reads a path. */
@@ -171,7 +208,8 @@ static int message_spool_write(const char *kind, const char *title, const char *
     fputs(",\"body\":", stream);
     synapse_json_string(stream, body);
     fputs("}\n", stream);
-    int rc = (fclose(stream) != 0) ? -1 : 0;
+    int close_failed = (fclose(stream) != 0);
+    int rc = close_failed ? -1 : 0;
     if (rc != 0) unlink(tmpl);
     if (path && path_cap) {
         if (snprintf(path, path_cap, "%s", tmpl) >= (int)path_cap) return -1;
@@ -867,6 +905,87 @@ int main(int argc, char **argv) {
     if (strcmp(argv[1], "ntransport") == 0 && argc >= 3 && strcmp(argv[2], "send") == 0) {
         /* Dial-by-peer form: name the peer, not the host and port. */
         const char *peer = route_arg(argc, argv, 3, "--peer");
+            /* Device status form: this machine's read-only report, sent under
+             * its own MIME. It is a document, not a payload of user content,
+             * so it is built in memory and spooled the same way. */
+            int is_device = 0;
+            for (int k = 3; k < argc; k++)
+                if (strcmp(argv[k], "--device") == 0) is_device = 1;
+            if (is_device) {
+                const char *msg_host = "";
+                uint16_t msg_port = 0;
+                if (!peer) {
+                    if (argc < 5) {
+                        fputs("synapse-continuity: --device needs --peer <id> or <host> <port>\n",
+                              stderr);
+                        return 2;
+                    }
+                    msg_host = argv[3];
+                    unsigned long raw_port = strtoul(argv[4], NULL, 10);
+                    if (raw_port == 0 || raw_port > 65535 || argv[4][0] == '0') {
+                        fputs("synapse-continuity: port is invalid\n", stderr);
+                        return 2;
+                    }
+                    msg_port = (uint16_t)raw_port;
+                }
+                continuity_device device;
+                if (continuity_device_probe(&device) != 0) {
+                    fputs("synapse-continuity: device probe failed\n", stderr);
+                    return 2;
+                }
+                char doc[CONTINUITY_DEVICE_DOC_MAX + 1];
+                if (continuity_device_report_write(&device, doc, sizeof(doc)) != 0) {
+                    fputs("synapse-continuity: device report too large\n", stderr);
+                    return 2;
+                }
+                char spool[SYNAPSE_PATH_MAX];
+                if (spool_write(doc, spool, sizeof(spool)) != 0) {
+                    fputs("synapse-continuity: device spool failed\n", stderr);
+                    return 2;
+                }
+                char target[CONTINUITY_ADDR_LEN] = "";
+                uint16_t dialed_port = msg_port;
+                char reason[64];
+                int rc;
+                if (peer)
+                    rc = continuity_native_send_to_peer(peer, spool, CONTINUITY_DEVICE_MIME, target,
+                                                       sizeof(target), &dialed_port, reason,
+                                                       sizeof(reason));
+                else
+                    rc = continuity_native_client_send(msg_host, msg_port, NULL, spool,
+                                                       CONTINUITY_DEVICE_MIME);
+                int spool_errno = errno;
+                if (unlink(spool) != 0)
+                    fprintf(stderr, "synapse-continuity: device spool unlink failed errno=%d (%s)\n",
+                            errno, strerror(errno));
+                if (rc != 0) {
+                    const char *stage = peer ? (reason[0] ? reason : "send-failed")
+                                             : (continuity_native_peer_last_reason() &&
+                                                *continuity_native_peer_last_reason()
+                                                ? continuity_native_peer_last_reason() : "send-failed");
+                    fprintf(stderr, "synapse-continuity: ntransport send failed reason=%s errno=%d (%s)\n",
+                            stage, spool_errno, strerror(spool_errno));
+                    return 2;
+                }
+                printf("{\"schema\":\"synapse.continuity.peer-send/v1\",\"sent\":true,\"peer\":");
+                if (peer) synapse_json_string(stdout, peer);
+                else {
+                    char addr[CONTINUITY_ADDR_LEN + 16];
+                    snprintf(addr, sizeof(addr), "%s:%u", msg_host, (unsigned)msg_port);
+                    synapse_json_string(stdout, addr);
+                }
+                printf(",\"address\":");
+                if (peer && target[0]) synapse_json_string(stdout, target);
+                else {
+                    char addr[CONTINUITY_ADDR_LEN + 16];
+                    snprintf(addr, sizeof(addr), "%s:%u", msg_host, (unsigned)msg_port);
+                    synapse_json_string(stdout, addr);
+                }
+                printf(",\"port\":%u,\"mime\":", (unsigned)dialed_port);
+                synapse_json_string(stdout, CONTINUITY_DEVICE_MIME);
+                printf(",\"bytes\":%zu}\n", strlen(doc));
+                return 0;
+            }
             /* Message form: an inbox item, not a file. It dials either by peer
              * identifier or by the positional host and port form, because a
              * fixture and a lab rig need the same capability. */
@@ -1131,6 +1250,22 @@ int main(int argc, char **argv) {
         return continuity_print_clipboard(&status, OUTPUT_JSON);
     }
 
+    if (strcmp(argv[1], "peers") == 0 && argc >= 3 && strcmp(argv[2], "status") == 0) {
+        /* The peer-chosen status documents we received, keyed by the peer
+         * identifier rather than by the hostname the peer claims. */
+        char path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(path, sizeof(path)) != 0) {
+            fputs("synapse-continuity: peers status failed\n", stderr);
+            return 2;
+        }
+        continuity_state state;
+        if (continuity_state_load_or_init(&state, path) != 0) {
+            fputs("synapse-continuity: peers status load failed\n", stderr);
+            return 2;
+        }
+        return continuity_print_peer_status(&state, format_after(argc, argv, 3));
+    }
+
     output_format format;
     if (continuity_parse_format(argc, argv, 2, &format) != 0) {
         fputs("synapse-continuity: invalid arguments or output format\n", stderr);
@@ -1138,6 +1273,16 @@ int main(int argc, char **argv) {
         return 2;
     }
 
+    if (strcmp(argv[1], "device") == 0) {
+        /* Read-only inventory of this machine: nothing here mutates, contacts
+         * a peer or opens a session bus. */
+        continuity_device device;
+        if (continuity_device_probe(&device) != 0) {
+            fputs("synapse-continuity: device probe failed\n", stderr);
+            return 2;
+        }
+        return continuity_print_device(&device, format);
+    }
     if (strcmp(argv[1], "status") == 0 || strcmp(argv[1], "providers") == 0) {
         continuity_inventory inventory;
         continuity_inventory_probe(&inventory);

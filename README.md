@@ -90,6 +90,12 @@ so `transfer save` is the honest destination for a binary payload: it copies
 with `O_EXCL` and mode `0600`, refuses an existing destination, and does not
 consume the pending record.
 
+`device` reports this machine as read-only inventory (platform, kernel,
+uptime, memory, battery where one exists) and `peers status` shows the status
+documents peers chose to share. A value that could not be observed is reported
+as absent, never as a placeholder, and a peer report is keyed by the identity
+the transport declared rather than the identifier the document carries.
+
 `messages` lists the local inbox and `message dismiss <token>` removes one
 record after showing its body and asking for consent. A message arrives under
 `application/x-synapse-message+v1` with a body bounded at 4096 bytes; it is

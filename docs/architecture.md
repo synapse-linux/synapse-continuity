@@ -89,6 +89,18 @@ dials the advertised target, and a peer without one is reported as
 reachability data: it is never identity, it is never persisted, and IPv4 wins
 when a peer resolves on both families.
 
+## Device status
+
+`device` is read-only inventory of the local machine and `peers status` shows
+what peers have chosen to share. The report never mutates, never contacts a
+peer and never opens a session bus, and a value the probe could not observe
+stays absent instead of becoming a placeholder: a fabricated battery reading
+would be a false capability claim. A peer report is keyed by the identity the
+transport declared rather than the identifier the document carries, and a report
+older than the stored one is refused, so a replay cannot empty a current record.
+The report is not authenticated yet, which is stated in the contract rather than
+dressed up as verification.
+
 ## Clipboard backend protocol
 
 The local Wayland clipboard backend is a first-party capability, not a third-party

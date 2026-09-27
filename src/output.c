@@ -28,6 +28,9 @@ void continuity_usage(FILE *out) {
           "  synapse-continuity message dismiss <token> [--format text|json]\n"
           "  synapse-continuity ntransport send --peer <id> --message --in <file>|--stdin"
           " [--url] [--title <label>]\n"
+          "  synapse-continuity device [--format text|json]\n"
+          "  synapse-continuity peers status [--format text|json]\n"
+          "  synapse-continuity ntransport send --peer <id> --device\n"
           "  synapse-continuity transfer pending|accept <token> [--format text|json]\n"
           "  synapse-continuity transfer save <token> --out <file> [--format text|json]\n"
           "  synapse-continuity daemon <command>\n"
@@ -96,6 +99,124 @@ static size_t ready_provider_count(const continuity_inventory *inventory) {
     for (size_t index = 0; index < inventory->provider_count; index++)
         if (inventory->providers[index].ready) count++;
     return count;
+}
+
+/* A device status report is the only capability that describes this machine as
+ * a whole, so it is deliberately read-only inventory: no mutation, no provider
+ * call, no session bus. A field the probe could not observe is null in JSON and
+ * omitted in text, never a placeholder, because an invented battery percentage
+ * would be a false capability claim. */
+static void json_optional_int(const char *key, int value) {
+    synapse_json_string(stdout, key);
+    fputc(':', stdout);
+    if (value < 0) fputs("null", stdout);
+    else fprintf(stdout, "%d", value);
+}
+
+static void json_optional_string(const char *key, const char *value) {
+    if (!value || !*value) return;
+    fputc(',', stdout);
+    json_string_field(key, value);
+}
+
+/* Emit one report as a JSON object. extra is a caller-supplied tail of
+ * additional fields (leading comma included) or NULL: the local report adds
+ * the application version and what is waiting on this machine, while a peer
+ * report is the base shape only, so the two stay distinguishable while sharing
+ * one schema. */
+static void device_fields_json(const continuity_device *device, const char *extra) {
+    fputc('{', stdout);
+    json_string_field("schema", SYNAPSE_DEVICE_SCHEMA);
+    fputc(',', stdout);
+    json_string_field("peer", device->peer);
+    fputc(',', stdout);
+    json_string_field("hostname", device->hostname);
+    json_optional_string("os", device->os);
+    json_optional_string("osVersion", device->os_version);
+    json_optional_string("kernel", device->kernel);
+    json_optional_string("arch", device->arch);
+    fputc(',', stdout);
+    json_optional_int("batteryPercent", device->battery_percent);
+    json_optional_string("batteryStatus", device->battery_status);
+    fputc(',', stdout);
+    synapse_json_string(stdout, "acOnline");
+    fputc(':', stdout);
+    if (device->ac_online < 0) fputs("null", stdout);
+    else fputs(device->ac_online ? "true" : "false", stdout);
+    fprintf(stdout, ",\"uptimeSeconds\":%llu", (unsigned long long)device->uptime_seconds);
+    fprintf(stdout, ",\"memTotalKb\":%llu", (unsigned long long)device->mem_total_kb);
+    fprintf(stdout, ",\"memAvailableKb\":%llu", (unsigned long long)device->mem_available_kb);
+    fprintf(stdout, ",\"reportedAt\":%llu", (unsigned long long)device->reported_at);
+    if (extra) fputs(extra, stdout);
+    fputc(',', stdout);
+    json_bool_field("originProven", device->origin_proven);
+    fputc(',', stdout);
+    json_string_field("trust", device->trust[0] ? device->trust : "unattested");
+    fputc('}', stdout);
+}
+
+int continuity_print_device(const continuity_device *device, output_format format) {
+    if (!device) return -1;
+    if (format == OUTPUT_JSON) {
+        char extra[256];
+        if (snprintf(extra, sizeof(extra), ",\"version\":\"%s\",\"read_only\":true",
+                     SYNAPSE_CONTINUITY_VERSION) >= (int)sizeof(extra))
+            return -1;
+        device_fields_json(device, extra);
+        fputc('\n', stdout);
+        fflush(stdout);
+        return 0;
+    }
+    printf("%s\n", device->hostname);
+    if (device->os[0]) {
+        if (device->os_version[0]) printf("os: %s %s\n", device->os, device->os_version);
+        else printf("os: %s\n", device->os);
+    }
+    if (device->kernel[0]) printf("kernel: %s (%s)\n", device->kernel, device->arch);
+    printf("uptime: %llu seconds\n", (unsigned long long)device->uptime_seconds);
+    printf("mem: %llu kB total, %llu kB available\n", (unsigned long long)device->mem_total_kb,
+           (unsigned long long)device->mem_available_kb);
+    if (device->battery_percent >= 0) {
+        printf("battery: %d%%", device->battery_percent);
+        if (device->battery_status[0]) printf(" %s", device->battery_status);
+        fputc('\n', stdout);
+    } else
+        puts("battery: none");
+    if (device->ac_online >= 0) printf("power: %s\n", device->ac_online ? "ac" : "battery");
+    else
+        puts("power: unknown");
+    printf("peer: %s\n", device->peer);
+    puts("trust: unattested (self-reported, no pairing yet)");
+    puts("mode: read-only inventory");
+    return 0;
+}
+
+int continuity_print_peer_status(const continuity_state *state, output_format format) {
+    if (!state) return -1;
+    if (format == OUTPUT_JSON) {
+        printf("{\"schema\":\"synapse.continuity.peer-status/v1\",\"count\":%zu,\"reports\":[",
+               state->peer_status_count);
+        for (size_t i = 0; i < state->peer_status_count; i++) {
+            if (i) fputc(',', stdout);
+            device_fields_json(&state->peer_status[i], NULL);
+        }
+        printf("]}\n");
+        fflush(stdout);
+        return 0;
+    }
+    printf("peer status reports: %zu\n", state->peer_status_count);
+    for (size_t i = 0; i < state->peer_status_count; i++) {
+        const continuity_peer_status *rep = &state->peer_status[i];
+        printf("  %s", rep->peer);
+        if (rep->hostname[0]) printf(" [%s]", rep->hostname);
+        if (rep->os[0]) printf(" %s", rep->os);
+        if (rep->battery_percent >= 0) printf(" battery %d%%", rep->battery_percent);
+        else
+            printf(" battery n/a");
+        printf(" up %llu s\n", (unsigned long long)rep->uptime_seconds);
+    }
+    if (state->peer_status_count) puts("self-reported by the peer, unverified until pairing lands");
+    return 0;
 }
 
 int continuity_print_status(const continuity_inventory *inventory, output_format format) {

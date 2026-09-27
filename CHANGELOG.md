@@ -77,6 +77,49 @@
   a compositor without a clipboard manager refuses retention and the payload
   survives.
 
+### Device status as read-only inventory (2026-09-26, `feature/ops-loop-3`)
+
+- Add `device` and `device/v1`: read-only inventory of the local machine
+  (hostname, distribution, kernel and architecture, uptime, memory, battery
+  where a battery exists). No mutation, no provider call, no session bus.
+- Add `peers status` and `peer-status/v1`, plus `ntransport send --peer <id>
+  --device`, which sends the local report under the declared MIME
+  `application/x-synapse-device+v1`. A report describes the machine as it is
+  now, so one record per peer is kept and a newer report replaces it.
+- A value the probe could not observe is `null` in JSON and omitted in text,
+  never a placeholder: `batteryPercent` is null when there is no battery and
+  `acOnline` is null when the power source class is absent. The power supply
+  class is enumerated instead of a device name guessed, because a laptop, a
+  desktop and a virtual machine do not agree on one.
+- A peer report is keyed by the identity the transport declared, never by the
+  identifier inside the document, so a report cannot choose which peer it is
+  stored under. A report older than the stored one is refused with
+  `status-stale`: without that guard a replayed or timestamp-less document
+  could empty a current record. Other refusals are `status-document`,
+  `status-too-large` and `status-read`.
+- Fix the number scanner: a report emits unquoted numeric literals, and the
+  envelope only understood quoted strings, so every numeric field was dropped
+  silently and a received report came back with `batteryPercent: null`,
+  `uptimeSeconds: 0` and `reportedAt: 0`. `continuity_scan_number` now reads
+  numeric and boolean literals and rejects anything that is neither.
+- Fix a crash: the state builder wrote `"acOnline":%s` with an `unsigned`
+  argument, an integer where a pointer belongs, which segfaulted the broker
+  inside `vsnprintf` on the first received report. The field is a JSON token
+  now (`null`, `true`, `false`) and the loader parses that token.
+  `json_builder_append` is declared `format(printf, 2, 3)` so the compiler
+  stops this class of bug at build time instead of at runtime.
+- Add tests: the local report's observed values, its identity shape, the
+  runtime-path leak check, a peer report travelling and landing keyed by the
+  transport declaration with its numeric fields intact, replacement by a newer
+  report, a separate record per peer, and hostile documents refused without
+  changing the store.
+
+- Document the mDNS lifetime honestly: `reachable` means the discovery pass saw
+  the advertisement, not that a dial would succeed. An mDNS record can outlive
+  its publisher, so `peers` can report `reachable: true` while a later
+  `send --peer` on the same identifier reports `peer-unknown`. Only a successful
+  send claims a round trip.
+
 ### Messages as an inbox capability (2026-09-26, `feature/ops-loop-3`)
 
 - Add the message capability. A message arrives under the declared MIME

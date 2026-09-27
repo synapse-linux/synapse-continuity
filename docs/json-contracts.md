@@ -37,6 +37,12 @@ session socket is present and the data-control manager can be reached.
   is the resolved host name (`cachyos-x8664-4.local`). Neither is identity, and
   neither is the advertised service instance name: that name is a fixed product
   string (`synapse-continuity`) and identifies nothing about the machine.
+- `reachable` means the discovery pass saw the advertisement, not that a dial
+  would succeed. An mDNS record can outlive its publisher: the browser cache
+  and the record TTL keep a peer visible after its broker is gone, so `peers`
+  can report `reachable: true` while a later `send --peer` on the same
+  identifier reports `peer-unknown`. Nothing in this contract claims a live
+  round trip; only a successful send does.
 - `address` and `port` are the advertised dial target handed back by the mDNS
   resolver: they are reachability data, never identity, and they are not
   persisted, because an address follows DHCP while the peer identifier does
@@ -77,6 +83,55 @@ session socket is present and the data-control manager can be reached.
   no later apply path could consume it.
 - `trust` and `originProven` come from the transport, never from the payload: a
   peer cannot mark itself attested by writing fields into its own document.
+
+## `synapse.continuity.device/v1`
+
+```json
+{"schema":"synapse.continuity.device/v1","peer":"peer-0808af4aefae4fa8",
+ "hostname":"cachyos-x8664","os":"Arch Linux","kernel":"7.1.8-1-cachyos",
+ "arch":"x86_64","batteryPercent":100,"batteryStatus":"Full","acOnline":true,
+ "uptimeSeconds":3993556,"memTotalKb":131005376,"memAvailableKb":111801432,
+ "reportedAt":1790551826,"version":"0.1.0-alpha.1","read_only":true,
+ "originProven":false,"trust":"unattested"}
+```
+
+- This is read-only inventory of the local machine: no mutation, no provider
+  call, no session bus. `version` and `read_only` are added by the local
+  report; a document that travels to a peer carries the base fields only.
+- A field the probe could not observe is `null` in JSON and omitted in text,
+  never a placeholder. `batteryPercent` is `null` when there is no battery and
+  `acOnline` is `null` when the power source class is absent: an invented
+  battery percentage would be a false capability claim.
+- The power supply class is enumerated rather than a device name guessed,
+  because a laptop, a desktop and a virtual machine do not agree on one.
+- Unquoted numeric literals are scanned by `continuity_scan_number`, not by the
+  string scanner: a document mixes types deliberately, and a string-only parser
+  silently drops every number in the report without raising an error.
+
+## `synapse.continuity.peer-status/v1`
+
+```json
+{"schema":"synapse.continuity.peer-status/v1","count":1,"reports":
+ [{"schema":"synapse.continuity.device/v1","peer":"peer-pc",
+   "hostname":"cachyos-x8664","uptimeSeconds":3993478,"originProven":false,
+   "trust":"unattested"}]}
+```
+
+- `reports` are documents peers chose to share. They are self-declared and
+  unverified: `originProven` is false and `trust` is `unattested` for every
+  record, whatever the document itself claims.
+- A record is keyed by the identity the **transport** declared, never by the
+  identifier inside the document, so a report cannot choose which peer it is
+  stored under. One record per peer: a newer report replaces the older one,
+  because a report describes the machine as it is now.
+- A report older than the stored one is refused with `status-stale`. Without
+  that guard a replayed or timestamp-less document could empty a current record.
+  Other refusals are `status-document` (wrong schema or an unreadable
+  document), `status-too-large` and `status-read`.
+- Because the transport is still unauthenticated, any peer that declares an
+  identifier can replace the report stored under it. This is the trust gap
+  pairing removes; it is not hidden by presenting an unverified report as a
+  verified one.
 
 ## `synapse.continuity.message-receive/v1`
 

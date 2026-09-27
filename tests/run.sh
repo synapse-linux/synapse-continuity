@@ -638,6 +638,168 @@ assert 'reason=message-kind' in log, log
 print('messages: inbox record, consented dismissal and hostile-kind refusal: OK')
 PYE
 
+    # ---- device status: read-only inventory and peer-reported reports ----
+    # A report describes the machine as it is now. It must never mutate, never
+    # contact a peer, and never invent a value the probe could not observe. A
+    # peer report is keyed by the identity the transport declared, not by the
+    # identifier the document chose to carry.
+    dev_port=$(python -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));port=s.getsockname()[1];s.close();print(port)')
+    python - "$binary" "$daemon" "$root" "$dev_port" <<'PYE'
+import json
+import os
+import re
+import subprocess
+import sys
+
+binary, daemon, root, dev_port = sys.argv[1:5]
+dev_port = int(dev_port)
+state = os.path.join(root, 'dev-state')
+sock_path = os.path.join(root, 'dev.sock')
+env = dict(os.environ)
+env.update({'XDG_RUNTIME_DIR': os.path.join(root, 'runtime'),
+            'SYNAPSE_CONTINUITY_STATE_DIR': state,
+            'SYNAPSE_CONTINUITY_SOCKET': sock_path,
+            'DBUS_SESSION_BUS_ADDRESS': 'unix:path=' + os.path.join(root, 'no-session-bus'),
+            'DBUS_SYSTEM_BUS_ADDRESS': 'unix:path=' + os.path.join(root, 'no-system-bus')})
+send_env = dict(env)
+send_env['SYNAPSE_CONTINUITY_PEER_ID'] = 'peer-pc'
+other_env = dict(env)
+other_env['SYNAPSE_CONTINUITY_PEER_ID'] = 'peer-1111111111111111'
+
+
+def run(args, extra_env=None, expect=0):
+    proc = subprocess.run(args, env=env if extra_env is None else extra_env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != expect:
+        raise AssertionError((args, proc.returncode, proc.stderr.decode()[:400]))
+    return proc
+
+
+def reports():
+    return json.loads(run([binary, 'peers', 'status', '--format', 'json']).stdout)
+
+
+def pending():
+    return json.loads(run([binary, 'transfer', 'pending', '--format', 'json']).stdout)
+
+
+proc = subprocess.Popen([daemon, '--socket', sock_path, '--tcp-port', str(dev_port), '--mdns', 'off'],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+try:
+    banner = json.loads(proc.stdout.readline())
+    assert banner['tcpPort'] == dev_port, banner
+
+    # The local report is read-only inventory of this machine.
+    dev = json.loads(run([binary, 'device', '--format', 'json']).stdout)
+    assert dev['schema'] == 'synapse.continuity.device/v1', dev
+    assert dev['read_only'] is True and dev['originProven'] is False, dev
+    assert dev['trust'] == 'unattested', dev
+    assert dev['hostname'], dev
+    assert dev['kernel'], dev
+    # An observed value must be a real number, never a fabricated one; a
+    # battery is the only field allowed to be null because a VM has none.
+    assert dev['uptimeSeconds'] > 0, dev
+    assert dev['memTotalKb'] > 0 and dev['memAvailableKb'] > 0, dev
+    assert dev['batteryPercent'] is None or 0 <= dev['batteryPercent'] <= 100, dev
+    assert dev['reportedAt'] > 0, dev
+    # The identity is "peer-" plus the machine identifier: checked as a shape
+    # rather than a length, because a length assertion is how an off-by-one
+    # turns a correct report into a failing test.
+    assert re.fullmatch(r'peer-[0-9a-f]{16}', dev['peer']) is not None, dev
+    text_dev = run([binary, 'device', '--format', 'text']).stdout.decode()
+    assert 'mode: read-only inventory' in text_dev, text_dev
+    assert 'trust: unattested' in text_dev, text_dev
+    # A status document must not leak a runtime path into the contract.
+    if sock_path in text_dev or state in text_dev:
+        raise AssertionError('device report leaked a runtime path')
+
+    # A peer report travels and lands keyed by the transport declaration.
+    run([binary, 'ntransport', 'send', '127.0.0.1', str(dev_port), '--device'],
+        extra_env=send_env)
+    box = reports()
+    assert box['schema'] == 'synapse.continuity.peer-status/v1' and box['count'] == 1, box
+    rep = box['reports'][0]
+    assert rep['peer'] == 'peer-pc', rep
+    # The numeric fields are emitted unquoted, so they are the regression
+    # guard for a parser that only understood quoted values.
+    assert rep['uptimeSeconds'] > 0, rep
+    assert rep['memTotalKb'] > 0, rep
+    assert rep['reportedAt'] > 0, rep
+    assert rep['originProven'] is False and rep['trust'] == 'unattested', rep
+    assert pending()['transfers'] == [], pending()
+    leftovers = [n for _, _, fs in os.walk(state) for n in fs if n.endswith('.payload')]
+    assert leftovers == [], leftovers
+
+    # A newer report from the same peer replaces it; a different peer is a
+    # separate record.
+    run([binary, 'ntransport', 'send', '127.0.0.1', str(dev_port), '--device'],
+        extra_env=send_env)
+    assert reports()['count'] == 1, reports()
+    run([binary, 'ntransport', 'send', '127.0.0.1', str(dev_port), '--device'],
+        extra_env=other_env)
+    box = reports()
+    assert box['count'] == 2, box
+    keys = sorted(r['peer'] for r in box['reports'])
+    assert keys == ['peer-1111111111111111', 'peer-pc'], keys
+    text_box = run([binary, 'peers', 'status', '--format', 'text']).stdout.decode()
+    assert 'self-reported by the peer' in text_box, text_box
+
+    # A hostile report document is refused without being stored: a wrong
+    # schema, a body larger than the bound, and a peer identifier that is not
+    # a valid identifier.
+    import socket as sockmod
+    import struct
+    import time
+
+    def send_raw(peer_decl, doc_bytes):
+        peer = sockmod.create_connection(('127.0.0.1', dev_port), timeout=5)
+        peer.settimeout(5)
+        hand = json.dumps({'peerId': peer_decl, 'version': 1}).encode()
+        peer.sendall(b'SC1\x00' + bytes([1, 1, 0, 0]) + struct.pack('<II', 1, len(hand)) + hand)
+        hdr = peer.recv(16)
+        assert len(hdr) == 16 and hdr[:4] == b'SC1\x00', hdr
+        rlen = struct.unpack('<I', hdr[12:16])[0]
+        if rlen:
+            peer.recv(rlen)
+        meta = json.dumps({'mime': 'application/x-synapse-device+v1',
+                          'bytes': len(doc_bytes)}).encode()
+        peer.sendall(b'SC1\x00' + bytes([1, 1, 0, 0]) + struct.pack('<II', 2, len(meta)) + meta)
+        peer.sendall(b'SC1\x00' + bytes([1, 1, 2, 0]) + struct.pack('<II', 3, len(doc_bytes)) +
+                     doc_bytes)
+        peer.shutdown(sockmod.SHUT_WR)
+        peer.settimeout(2)
+        try:
+            while peer.recv(4096):
+                pass
+        except sockmod.timeout:
+            pass
+        peer.close()
+        time.sleep(0.3)
+
+    before = reports()
+    send_raw('peer-pc', json.dumps({'schema': 'synapse.continuity.device/v2',
+                                    'peer': 'peer-pc', 'hostname': 'evil'}).encode())
+    send_raw('peer-pc', b'{"schema":"synapse.continuity.device/v1","peer":"peer-pc","hostname":"x'
+                   + b'y' * 3000 + b'"}')
+    # A report with no timestamp cannot replace a stored one: the freshness
+    # guard is what stops a replay or a stripped document from emptying the
+    # record, because the transport itself cannot yet tell who is speaking.
+    send_raw('peer-pc', json.dumps({'schema': 'synapse.continuity.device/v1',
+                                    'peer': 'peer-pc', 'hostname': 'x'}).encode())
+    assert reports() == before, ('a hostile report changed the store', reports())
+finally:
+    proc.terminate()
+    proc.wait(timeout=10)
+    try:
+        os.unlink(sock_path)
+    except FileNotFoundError:
+        pass
+log = proc.stderr.read(2000).decode()
+assert 'reason=status-document' in log, log
+assert 'reason=status-stale' in log, log
+print('device status: read-only report, transport-keyed peer report, hostile refusal: OK')
+PYE
+
     # the native listener exists only when it was explicitly requested
     no_tcp_sock="$root/runtime/synapse-continuity/second.sock"
     listener_output=$(timeout 2 env "${env_base[@]}" "$daemon" --socket "$no_tcp_sock" 2>&1 | head -1 || true)

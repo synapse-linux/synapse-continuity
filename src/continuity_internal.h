@@ -64,6 +64,18 @@ extern const continuity_capability continuity_capabilities[CONTINUITY_CAPABILITY
  * a record. The cap is the body bound plus the fixed envelope, so a hostile
  * peer cannot make the broker read an unbounded file into memory. */
 #define CONTINUITY_MESSAGE_DOC_MAX (CONTINUITY_MESSAGE_BODY_MAX + 512U)
+/* A device status report is a bounded self-description, not a log. It travels
+ * under its own declared MIME so a receiver can tell a status report from a
+ * file, a clipboard write or an inbox message without inspecting content. The
+ * document cap keeps a received record small enough to store in canonical
+ * state without a second file per peer. */
+#define CONTINUITY_DEVICE_MIME "application/x-synapse-device+v1"
+#define SYNAPSE_DEVICE_SCHEMA "synapse.continuity.device/v1"
+#define CONTINUITY_DEVICE_DOC_MAX 2048U
+#define CONTINUITY_STATE_MAX_PEER_STATUS 16U
+#define CONTINUITY_OS_LEN 96U
+#define CONTINUITY_KERNEL_LEN 64U
+#define CONTINUITY_BATTERY_STATUS_LEN 24U
 #define CONTINUITY_PEER_ID_LEN 48U
 #define CONTINUITY_FINGERPRINT_LEN 72U
 #define CONTINUITY_DISPLAY_LEN 128U
@@ -146,6 +158,34 @@ typedef struct {
     char trust[16];
 } continuity_message;
 
+/* A device status report. Every field is a read-only observation of this
+ * machine: nothing here is a mutation, a capability claim or a trust claim. A
+ * value that cannot be observed is left empty or -1 rather than invented,
+ * because a fabricated battery percentage would be worse than an absent one.
+ * battery_percent is -1 when there is no battery and ac_online is -1 when the
+ * power source class is absent. */
+typedef struct {
+    char peer[CONTINUITY_PEER_ID_LEN];
+    char hostname[CONTINUITY_DISPLAY_LEN];
+    char os[CONTINUITY_OS_LEN];
+    char os_version[CONTINUITY_OS_LEN];
+    char kernel[CONTINUITY_KERNEL_LEN];
+    char arch[CONTINUITY_KERNEL_LEN];
+    char battery_status[CONTINUITY_BATTERY_STATUS_LEN];
+    int battery_percent;
+    int ac_online;
+    uint64_t uptime_seconds;
+    uint64_t mem_total_kb;
+    uint64_t mem_available_kb;
+    uint64_t reported_at;
+    bool origin_proven;
+    char trust[16];
+} continuity_device;
+
+/* The last report a peer chose to share. It is display data: self-declared,
+ * unverified, and replaced by a newer report from the same peer. */
+typedef continuity_device continuity_peer_status;
+
 typedef struct {
     uint64_t revision;
     bool mutation_enabled;
@@ -161,6 +201,8 @@ typedef struct {
     size_t transfer_count;
     continuity_message messages[CONTINUITY_STATE_MAX_MESSAGES];
     size_t message_count;
+    continuity_peer_status peer_status[CONTINUITY_STATE_MAX_PEER_STATUS];
+    size_t peer_status_count;
 } continuity_state;
 
 /* IPC framing */
@@ -345,6 +387,8 @@ int continuity_native_send_to_peer(const char *peer_id, const char *in_path, con
 int continuity_native_peer_loopback(continuity_native_peer_loopback_report *report);
 int continuity_print_native_peer_loopback(const continuity_native_peer_loopback_report *report, output_format format);
 int continuity_print_peers_discovery(const continuity_peer_discovery *out, output_format format);
+int continuity_print_device(const continuity_device *device, output_format format);
+int continuity_print_peer_status(const continuity_state *state, output_format format);
 int continuity_print_routes(output_format format);
 
 /* Runtime overrides for test rigs: SYNAPSE_CONTINUITY_STATE_DIR isolates the
@@ -371,6 +415,20 @@ int continuity_state_add_message(continuity_state *state, const char *id, const 
                                  const char *trust);
 int continuity_state_find_message(const continuity_state *state, const char *id, continuity_message *out);
 int continuity_state_remove_message(continuity_state *state, const char *id);
+/* Store the latest self-reported status of a peer: one record per peer,
+ * replaced by a newer report, never appended into history. */
+int continuity_state_put_peer_status(continuity_state *state, const continuity_device *report);
+int continuity_state_find_peer_status(const continuity_state *state, const char *peer,
+                                      continuity_device *out);
+/* Probe this machine's read-only device status. Never mutates, never contacts
+ * a peer, and never claims a value it could not observe. */
+int continuity_device_probe(continuity_device *out);
+/* Serialise a report into the wire document, and parse one received from a
+ * peer. The writer omits fields that were not observed; the parser refuses a
+ * document whose schema or peer identifier is wrong and never infers a value
+ * a peer chose not to state. */
+int continuity_device_report_write(const continuity_device *device, char *out, size_t cap);
+int continuity_device_report_parse(const char *doc, size_t len, continuity_device *out);
 int continuity_state_remove_transfer(continuity_state *state, const char *id);
 /* Copy a captured payload to an operator-chosen destination without consuming
  * the pending record. */
@@ -407,6 +465,11 @@ int continuity_msg_bool(const uint8_t *payload, size_t len, const char *key, boo
  * and rejecting a malformed document. Exported so a received message document
  * is parsed under exactly the envelope rules, not a second parser. */
 int continuity_scan_string(const uint8_t *doc, size_t len, const char *key, char *out, size_t cap);
+/* Scan a JSON document for an unquoted numeric or boolean literal. A document
+ * mixes types deliberately - a device report writes numbers unquoted and a
+ * message writes strings quoted - so a single string scanner silently drops
+ * every numeric field, which is worse than refusing the document. */
+int continuity_scan_number(const uint8_t *doc, size_t len, const char *key, char *out, size_t cap);
 
 /* A descriptor handed to the broker must be a bounded, write-sealed memfd.
  * Regular files, directories, sockets and pipes are refused. */

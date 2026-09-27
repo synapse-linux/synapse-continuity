@@ -354,6 +354,28 @@ static int dispatch_message(const uint8_t *payload, size_t len, int fd) {
         return 0;
     }
     if (strcmp(command, "transfer.list") == 0) return broker_list_transfers();
+    if (strcmp(command, "device") == 0) {
+        continuity_device device;
+        if (continuity_device_probe(&device) != 0) {
+            print_error(stdout, "device-probe");
+            return 0;
+        }
+        return continuity_print_device(&device, OUTPUT_JSON);
+    }
+    if (strcmp(command, "peers.status") == 0) {
+        char state_path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+            print_error(stdout, "state-path");
+            return 0;
+        }
+        continuity_state st;
+        if (continuity_state_load_or_init(&st, state_path) != 0) {
+            print_error(stdout, "state-load");
+            return 0;
+        }
+        return continuity_print_peer_status(&st, OUTPUT_JSON);
+    }
+
     if (strcmp(command, "messages") == 0) return broker_list_messages();
     if (strcmp(command, "message.dismiss") == 0) {
         char id[64];
@@ -563,6 +585,57 @@ static int record_peer_message(uint64_t len, const char *peer_id, const char *pe
     return 0;
 }
 
+/* Store a status report a peer chose to share. The document is parsed under
+ * the envelope rules and the report replaces any older one from the same peer
+ * identifier: a status document describes the machine as it is now, so
+ * keeping history would present stale values as current. Every field stays
+ * untrusted display data, and origin honesty comes from the transport. */
+static int record_peer_status(uint64_t len, const char *peer_id, const char *pending,
+                              const char *state_path) {
+#define STATUS_FAIL(reason_text) do { \
+        fprintf(stderr, "synapse-continuityd: status receive failed reason=%s\n", (reason_text)); \
+        unlink(pending); \
+        return -1; \
+    } while (0)
+    if (len == 0 || len > CONTINUITY_DEVICE_DOC_MAX) STATUS_FAIL("status-too-large");
+    char doc[CONTINUITY_DEVICE_DOC_MAX + 1];
+    int dfd = open(pending, O_RDONLY);
+    if (dfd < 0) STATUS_FAIL("status-read");
+    ssize_t got = read(dfd, doc, sizeof(doc) - 1);
+    close(dfd);
+    if (got < 0 || (size_t)got != (size_t)len) STATUS_FAIL("status-read");
+    doc[got] = '\0';
+
+    continuity_device report;
+    if (continuity_device_report_parse(doc, (size_t)got, &report) != 0) STATUS_FAIL("status-document");
+    /* The report is keyed by the identity the transport declared, not by the
+     * identifier the document chose to carry: a report must not be able to
+     * rename the peer it is stored under, and a fixture or a single-host rig
+     * that names a stand-in on the handshake must not be refused for writing
+     * its own machine identifier in the body. The document value stays
+     * visible as data, and the parser has already bounded it. */
+    snprintf(report.peer, sizeof(report.peer), "%s", peer_id);
+
+    char path_copy[SYNAPSE_PATH_MAX];
+    snprintf(path_copy, sizeof(path_copy), "%s", state_path);
+    continuity_state st;
+    if (continuity_state_load_or_init(&st, path_copy) != 0) STATUS_FAIL("state-load");
+    if (continuity_state_put_peer_status(&st, &report) != 0) STATUS_FAIL("status-stale");
+    if (continuity_state_save(&st, path_copy) != 0) STATUS_FAIL("state-save");
+
+    /* The spool is removed: a stored report is the record, and nothing later
+     * could consume the file. */
+    if (unlink(pending) != 0)
+        fprintf(stderr, "synapse-continuityd: status spool unlink failed errno=%d (%s)\n", errno,
+                strerror(errno));
+
+    printf("{\"schema\":\"synapse.continuity.device-receive/v1\",\"peer\":\"%s\",\"bytes\":%llu,"
+           "\"hostname\":\"%s\",\"trust\":\"unattested\",\"originProven\":false}\n",
+           peer_id, (unsigned long long)len, report.hostname);
+    fflush(stdout);
+    return 0;
+}
+
 static int handle_native_peer(int peer, uint8_t *buf, size_t cap) {
     (void)buf;
     (void)cap;
@@ -656,6 +729,8 @@ static int handle_native_peer(int peer, uint8_t *buf, size_t cap) {
          * spooled file only. */
         return record_peer_message(len, peer_id, pending, state_path);
     }
+    if (strcmp(mime, CONTINUITY_DEVICE_MIME) == 0)
+        return record_peer_status(len, peer_id, pending, state_path);
     /* The declared MIME is stored so consent can show what will be applied and
      * so the apply path can validate it. A remote peer's own identifier is
      * display data; origin remains unproven until pairing lands. */

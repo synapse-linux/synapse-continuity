@@ -321,6 +321,47 @@ int continuity_ipc_recv(int conn, uint8_t *buf, size_t cap, continuity_frame *fr
 }
 
 /* A JSON boolean field, whitespace-tolerant, for machine contracts. */
+int continuity_scan_number(const uint8_t *doc, size_t len, const char *key, char *out, size_t cap) {
+    if (!doc || !key || !out || cap == 0) return -1;
+    out[0] = '\0';
+    char pattern[72];
+    if (snprintf(pattern, sizeof(pattern), "\"%s\":", key) >= (int)sizeof(pattern)) return -1;
+    size_t needle = strlen(pattern);
+    if (needle >= len) return -1;
+    for (size_t i = 0; i + needle <= len; i++) {
+        if (memcmp(doc + i, pattern, needle) != 0) continue;
+        size_t cursor = i + needle;
+        while (cursor < len && (doc[cursor] == ' ' || doc[cursor] == '\t' ||
+                                doc[cursor] == '\n' || doc[cursor] == '\r'))
+            cursor++;
+        /* A literal ends at the next structural character. */
+        size_t start = cursor;
+        while (cursor < len && doc[cursor] != ',' && doc[cursor] != '}' && doc[cursor] != ']' &&
+               doc[cursor] != ' ' && doc[cursor] != '\t' && doc[cursor] != '\n' && doc[cursor] != '\r')
+            cursor++;
+        size_t width = cursor - start;
+        if (width == 0 || width >= cap) return -1;
+        memmove(out, doc + start, width);
+        out[width] = '\0';
+        /* Only a number or a boolean is a valid unquoted literal: a value such
+         * as null is reported as absent by the caller, and anything else is a
+         * malformed document. */
+        if (strcmp(out, "true") == 0 || strcmp(out, "false") == 0 || strcmp(out, "null") == 0)
+            return 0;
+        for (size_t k = 0; k < width; k++) {
+            char ch = out[k];
+            if (!((ch >= '0' && ch <= '9') || ch == '-' || ch == '+' || ch == '.' || ch == 'e' ||
+                   ch == 'E'))
+                return -1;
+            if (k > 0 && (ch == '-' || ch == '+') && out[k - 1] != 'e' && out[k - 1] != 'E')
+                return -1;
+            if (k > 0 && ch == '.' && strchr(out, '.')) return -1;
+        }
+        return 0;
+    }
+    return -1;
+}
+
 int continuity_scan_string(const uint8_t *doc, size_t len, const char *key, char *out, size_t cap) {
     return continuity_msg_string(doc, len, key, out, cap);
 }
