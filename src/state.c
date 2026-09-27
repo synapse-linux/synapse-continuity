@@ -280,6 +280,27 @@ int continuity_state_save(const continuity_state *state, const char *path) {
         else if (json_builder_append(&b, "}") != 0) rc = -1;
     }
 
+    if (rc == 0 && json_builder_append(&b, "],\"messages\":[") != 0) rc = -1;
+    for (size_t i = 0; rc == 0 && i < state->message_count; i++) {
+        const continuity_message *msg = &state->messages[i];
+        if (i && json_builder_append(&b, ",") != 0) rc = -1;
+        else if (json_builder_append(&b, "{") != 0) rc = -1;
+        else if (json_builder_field(&b, "id", msg->id) != 0) rc = -1;
+        else if (json_builder_append(&b, ",") != 0) rc = -1;
+        else if (json_builder_field(&b, "peer", msg->peer) != 0) rc = -1;
+        else if (json_builder_append(&b, ",") != 0) rc = -1;
+        else if (json_builder_field(&b, "kind", msg->kind) != 0) rc = -1;
+        else if (json_builder_append(&b, ",") != 0) rc = -1;
+        else if (json_builder_field(&b, "title", msg->title) != 0) rc = -1;
+        else if (json_builder_append(&b, ",") != 0) rc = -1;
+        else if (json_builder_field(&b, "body", msg->body) != 0) rc = -1;
+        else if (json_builder_append(&b, ",\"bytes\":%llu,", (unsigned long long)msg->bytes) != 0) rc = -1;
+        else if (json_builder_append(&b, "\"originProven\":%s", msg->origin_proven ? "true" : "false") != 0) rc = -1;
+        else if (json_builder_append(&b, ",") != 0) rc = -1;
+        else if (json_builder_field(&b, "trust", msg->trust[0] ? msg->trust : "unattested") != 0) rc = -1;
+        else if (json_builder_append(&b, "}") != 0) rc = -1;
+    }
+
     if (rc == 0 && json_builder_append(&b, "],\"routes\":[]}\n") != 0) rc = -1;
     if (rc == 0)
         rc = synapse_atomic_write(path, buffer, (size_t)(b.p - buffer), 0600);
@@ -416,6 +437,37 @@ int continuity_state_load(continuity_state *state, const char *path) {
         }
     }
 
+    /* messages */
+    const char *ms = strstr(text, "\"messages\":[");
+    if (ms) {
+        const char *p = ms + 12;
+        const char *ms_end = strchr(p, ']');
+        while (ms_end && state->message_count < CONTINUITY_STATE_MAX_MESSAGES && p < ms_end) {
+            const char *lb = strchr(p, '{');
+            if (!lb || lb > ms_end) break;
+            const char *le = strchr(lb, '}');
+            if (!le || le > ms_end) break;
+            continuity_message *msg = &state->messages[state->message_count];
+            memset(msg, 0, sizeof(*msg));
+            snprintf(msg->trust, sizeof(msg->trust), "%s", "unattested");
+            if (!json_str(lb, le, "id", msg->id, sizeof(msg->id))) break;
+            if (!json_str(lb, le, "peer", msg->peer, sizeof(msg->peer))) break;
+            if (!json_str(lb, le, "kind", msg->kind, sizeof(msg->kind))) break;
+            if (!json_str(lb, le, "title", msg->title, sizeof(msg->title))) break;
+            if (!json_str(lb, le, "body", msg->body, sizeof(msg->body))) break;
+            const char *by = strstr(lb, "\"bytes\":");
+            if (by && by < le) msg->bytes = (uint64_t)strtoull(by + 8, NULL, 10);
+            {
+                const char *op = strstr(lb, "\"originProven\":true");
+                if (op && op < le) msg->origin_proven = true;
+            }
+            if (!json_str(lb, le, "trust", msg->trust, sizeof(msg->trust)))
+                snprintf(msg->trust, sizeof(msg->trust), "%s", "unattested");
+            state->message_count++;
+            p = le + 1;
+        }
+    }
+
     free(text);
     return 0;
 }
@@ -473,6 +525,56 @@ int continuity_state_add_transfer(continuity_state *state, const char *id, const
     state->transfer_count++;
     continuity_state_bump_revision(state);
     return 0;
+}
+
+int continuity_state_add_message(continuity_state *state, const char *id, const char *peer, const char *kind,
+                                 const char *title, const char *body, uint64_t bytes, bool origin_proven,
+                                 const char *trust) {
+    if (!state || !id || !peer || !kind || !body) return -1;
+    if (state->message_count >= CONTINUITY_STATE_MAX_MESSAGES) return -1;
+    if (strnlen(body, CONTINUITY_MESSAGE_BODY_MAX + 1) > CONTINUITY_MESSAGE_BODY_MAX) return -1;
+    continuity_message *msg = &state->messages[state->message_count];
+    memset(msg, 0, sizeof(*msg));
+    snprintf(msg->id, sizeof(msg->id), "%s", id);
+    snprintf(msg->peer, sizeof(msg->peer), "%s", peer);
+    snprintf(msg->kind, sizeof(msg->kind), "%s", kind);
+    snprintf(msg->title, sizeof(msg->title), "%s", title ? title : "");
+    snprintf(msg->body, sizeof(msg->body), "%s", body);
+    msg->bytes = bytes;
+    /* Origin honesty comes from the transport, never from the payload: an
+     * unauthenticated peer cannot mark itself attested by writing fields. */
+    msg->origin_proven = origin_proven;
+    snprintf(msg->trust, sizeof(msg->trust), "%s",
+             (trust && *trust) ? trust : "unattested");
+    state->message_count++;
+    continuity_state_bump_revision(state);
+    return 0;
+}
+
+int continuity_state_find_message(const continuity_state *state, const char *id, continuity_message *out) {
+    if (!state || !id || !out) return -1;
+    for (size_t i = 0; i < state->message_count; i++) {
+        if (strcmp(state->messages[i].id, id) == 0) {
+            *out = state->messages[i];
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int continuity_state_remove_message(continuity_state *state, const char *id) {
+    if (!state || !id) return -1;
+    for (size_t i = 0; i < state->message_count; i++) {
+        if (strcmp(state->messages[i].id, id) == 0) {
+            memmove(&state->messages[i], &state->messages[i + 1],
+                    (state->message_count - i - 1) * sizeof(state->messages[0]));
+            memset(&state->messages[state->message_count - 1], 0, sizeof(state->messages[0]));
+            state->message_count--;
+            continuity_state_bump_revision(state);
+            return 0;
+        }
+    }
+    return -1;
 }
 
 int continuity_state_find_transfer(const continuity_state *state, const char *id, continuity_transfer *out) {

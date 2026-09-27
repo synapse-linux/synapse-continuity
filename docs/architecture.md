@@ -65,6 +65,18 @@ explicit confirmation. One adapter may automatically own a capability for one
 peer and direction. Missing origin metadata disables automatic fan-out instead
 of guessing.
 
+## Messages
+
+A message is a separate capability from a file transfer and from the
+clipboard, and it is deliberately the weakest one: it can only put a bounded
+text or URL item into an inbox. Nothing is applied on arrival. The reason for
+the separate MIME is that the receiver must be able to tell an inbox item from
+a clipboard write or a binary capture without inspecting content, and the
+reason the body never comes from argv is that argv is world-readable through
+`/proc/<pid>/cmdline` and lands in shell history. The spool is deleted at
+receipt because no apply path could ever consume it, and dismissal is consented
+because it destroys something the user may still want to read.
+
 ## Peer addressing
 
 Discovery resolves the advertised service and keeps the address and port the

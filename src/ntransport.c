@@ -705,11 +705,17 @@ int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap,
     bool saw_final = false;
     for (;;) {
         continuity_frame chunk;
+        /* Every exit from this loop names its stage. Without a stage the CLI
+         * prints reason=none, which is how a reset connection was being
+         * reported: an unexplained transport failure the operator cannot
+         * attribute. */
         if (recv_envelope(peer, &chunk, chunk_buf, CONTINUITY_FRAME_MAX_PAYLOAD) != 0) {
+            peer_reason("chunk-frame");
             close(memfd);
             goto fail;
         }
         if (chunk.type != CONTINUITY_MSG_REQUEST || chunk.length == 0) {
+            peer_reason("chunk-type");
             close(memfd);
             goto fail;
         }
@@ -719,6 +725,7 @@ int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap,
             goto fail;
         }
         if (write(memfd, chunk.payload, chunk.length) != (ssize_t)chunk.length) {
+            peer_reason("payload-write");
             close(memfd);
             goto fail;
         }
@@ -749,7 +756,10 @@ int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap,
 fail:
     free(storage);
     free(chunk_buf);
-    if (g_peer_reason[0] == 0) peer_reason("exchange");
+    /* "none" is the untouched initial state, so it has to be replaced too:
+     * checking only for an empty buffer left every untagged failure path
+     * reporting reason=none. */
+    if (g_peer_reason[0] == 0 || strcmp(g_peer_reason, "none") == 0) peer_reason("exchange");
     return -1;
 }
 

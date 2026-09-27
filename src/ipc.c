@@ -321,6 +321,10 @@ int continuity_ipc_recv(int conn, uint8_t *buf, size_t cap, continuity_frame *fr
 }
 
 /* A JSON boolean field, whitespace-tolerant, for machine contracts. */
+int continuity_scan_string(const uint8_t *doc, size_t len, const char *key, char *out, size_t cap) {
+    return continuity_msg_string(doc, len, key, out, cap);
+}
+
 int continuity_msg_bool(const uint8_t *payload, size_t len, const char *key, bool *value) {
     if (!payload || !key || !value) return -1;
     char pattern[72];
@@ -355,12 +359,20 @@ int continuity_msg_string(const uint8_t *payload, size_t len, const char *key, c
             cursor++;
         if (cursor >= len || payload[cursor] != '"') return -1;
         cursor++;
-        size_t start = cursor;
         size_t written = 0;
-        while (cursor < len && !(payload[cursor] == '"' && cursor > start && payload[cursor - 1] != '\\')) {
+        /* A quote terminates the value unless it was escaped, so the rule is
+         * decided per character instead of combining "the previous byte was not
+         * a backslash" with a first-iteration exception. The old condition
+         * copied the first byte unconditionally, which made an empty value
+         * ("") read its own closing quote as content and then run on into the
+         * following keys: an empty title came back as a separator and a quote. */
+        bool closed = false;
+        while (cursor < len) {
             char ch = (char)payload[cursor];
-            if (ch == '\\' && cursor + 1 < len) {
-                char next = (char)payload[++cursor];
+            if (ch == '"') { closed = true; break; }
+            if (ch == '\\') {
+                if (cursor + 1 >= len) return -1;
+                char next = (char)payload[cursor + 1];
                 char decoded = '\0';
                 switch (next) {
                 case '"': decoded = '"'; break;
@@ -368,17 +380,23 @@ int continuity_msg_string(const uint8_t *payload, size_t len, const char *key, c
                 case 'n': decoded = '\n'; break;
                 case 'r': decoded = '\r'; break;
                 case 't': decoded = '\t'; break;
-                default: return -1;
+                case '/': decoded = '/'; break;
+                default: return -1; /* \u escapes are not part of this contract */
                 }
                 if (written + 1 >= cap) return -1;
                 out[written++] = decoded;
-            } else {
-                if (written + 1 >= cap) return -1;
-                out[written++] = ch;
+                cursor += 2;
+                continue;
             }
+            /* Raw control characters are illegal inside a JSON string: they
+             * have to arrive escaped. Accepting them would smuggle a newline
+             * into a field and let one record look like two. */
+            if ((unsigned char)ch < 0x20u) return -1;
+            if (written + 1 >= cap) return -1;
+            out[written++] = ch;
             cursor++;
         }
-        if (cursor >= len) return -1;
+        if (!closed) return -1;
         out[written] = '\0';
         return 0;
     }

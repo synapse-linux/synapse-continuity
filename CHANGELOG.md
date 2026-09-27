@@ -77,6 +77,50 @@
   a compositor without a clipboard manager refuses retention and the payload
   survives.
 
+### Messages as an inbox capability (2026-09-26, `feature/ops-loop-3`)
+
+- Add the message capability. A message arrives under the declared MIME
+  `application/x-synapse-message+v1` carrying `{"kind","title","body"}` with
+  `kind` `text` or `url` and a body bounded at 4096 bytes; longer content is a
+  file transfer. The declared MIME is what selects the path, so a peer cannot
+  turn a binary capture into an inbox item without saying so.
+- Add `messages/v1`, `message-receive/v1` and `message-dismiss/v1`, plus the CLI
+  forms `messages`, `message dismiss <token>` and
+  `ntransport send --peer <id> --message --in <file>|--stdin [--url] [--title <label>]`.
+- Nothing is applied when a message arrives: no clipboard write, no file, no
+  command. A message survives until an explicit consented dismissal, because
+  reading a message does not remove it. The spool is deleted at receipt because
+  no apply path could ever consume it, and `bytes` reports the content length
+  rather than the size of the JSON document that carried it.
+- A message body is never taken from argv. A command-line argument is visible
+  in `/proc/<pid>/cmdline` to any local process and lands in persistent shell
+  history, which is the leak class the payload rule exists for; the body comes
+  from a file or standard input. `--title` is a presentation label, not the
+  payload.
+- Refusals are explicit: `message-kind` for a kind other than `text` or `url`,
+  `message-body` for an empty, oversized or control-character body,
+  `message-url` for a URL body without an authority separator, and
+  `message-too-large`. A hostile `kind` records nothing.
+- Fix the envelope scanner for empty values: the previous loop copied the first
+  byte unconditionally, so `"title":""` read its own closing quote as content
+  and continued into the next key, and an absent title came back as `",`. A
+  quote now terminates a value unless it was escaped, raw control characters
+  inside a string are rejected, and `/` is accepted as the legal JSON escape it
+  is.
+- Fix transport honesty: a reset or truncated chunk stream reported
+  `reason=none`, because the failure fallback only replaced an *empty* reason
+  and the buffer is initialised to `none`. The chunk loop now names its stage
+  (`chunk-frame`, `chunk-type`, `payload-write`) and the fallback treats
+  `none` as unset.
+- Fix the message spool: the payload descriptor is closed by the spool copy
+  before the classification runs, so reading it back reported `message-read`;
+  the document is now read from the spool file itself.
+- Add tests: an inbox record with clean title and body, no pending transfer
+  created, no orphan spool, consented dismissal through the live broker, a
+  declined dismissal changing nothing, oversized/control-character/non-URL/
+  missing-source bodies failing closed, the `transfer-` namespace refused by
+  `message dismiss`, and a hostile `kind` refused without being recorded.
+
 ### Peer addressing by identifier (2026-09-26, `feature/ops-loop-3`)
 
 - Add the dial target to discovery: the mDNS resolver already received the

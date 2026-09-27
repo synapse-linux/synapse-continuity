@@ -469,6 +469,175 @@ assert 'reason=self-loop' in log, log
 print('self-addressed peer suppressed: OK')
 PYE
 
+    # ---- messages: inbox item, not a file, not a clipboard write ----
+    # A message arrives under its own declared MIME and becomes a bounded
+    # inbox record. It must not create a pending transfer, it must not reach a
+    # clipboard, and it must not be consumable by anything but an explicit,
+    # consented dismissal.
+    msg_port=$(python -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));port=s.getsockname()[1];s.close();print(port)')
+    python - "$binary" "$daemon" "$root" "$msg_port" <<'PYE'
+import json
+import os
+import subprocess
+import sys
+
+binary, daemon, root, msg_port = sys.argv[1:5]
+msg_port = int(msg_port)
+state = os.path.join(root, 'msg-state')
+sock_path = os.path.join(root, 'msg.sock')
+env = dict(os.environ)
+env.update({'XDG_RUNTIME_DIR': os.path.join(root, 'runtime'),
+            'SYNAPSE_CONTINUITY_STATE_DIR': state,
+            'SYNAPSE_CONTINUITY_SOCKET': sock_path,
+            'DBUS_SESSION_BUS_ADDRESS': 'unix:path=' + os.path.join(root, 'no-session-bus'),
+            'DBUS_SYSTEM_BUS_ADDRESS': 'unix:path=' + os.path.join(root, 'no-system-bus')})
+# A stand-in sender identity: the receiver suppresses a peer that declares this
+# machine's own identifier, and a single-host fixture is not two installs.
+send_env = dict(env)
+send_env['SYNAPSE_CONTINUITY_PEER_ID'] = 'peer-pc'
+
+
+def run(args, extra_env=None, stdin=None, expect=0):
+    merged = dict(env if extra_env is None else extra_env)
+    proc = subprocess.run(args, env=merged, input=stdin,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != expect:
+        raise AssertionError((args, proc.returncode, proc.stderr.decode()[:400]))
+    return proc
+
+
+def send_cli(extra, stdin=None, expect=0):
+    return run([binary, 'ntransport', 'send', '127.0.0.1', str(msg_port)] + extra,
+               extra_env=send_env, stdin=stdin, expect=expect)
+
+
+def inbox():
+    return json.loads(run([binary, 'messages', '--format', 'json']).stdout)
+
+
+def pending():
+    return json.loads(run([binary, 'transfer', 'pending', '--format', 'json']).stdout)
+
+
+proc = subprocess.Popen([daemon, '--socket', sock_path, '--tcp-port', str(msg_port), '--mdns', 'off'],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+try:
+    banner = json.loads(proc.stdout.readline())
+    assert banner['tcpPort'] == msg_port, banner
+
+    body_path = os.path.join(root, 'msg-body.txt')
+    with open(body_path, 'w') as fh:
+        fh.write('deploy finished in 12s')
+    send_cli(['--message', '--in', body_path])
+    box = inbox()
+    assert box['count'] == 1 and box['schema'] == 'synapse.continuity.messages/v1', box
+    first = box['messages'][0]
+    assert first['kind'] == 'text', first
+    # An absent title is an empty string, not a stray quote and a separator:
+    # the scanner used to read an empty value's closing quote as content.
+    assert first['title'] == '', first
+    assert first['body'] == 'deploy finished in 12s', first
+    assert first['bytes'] == 22, first
+    assert first['trust'] == 'unattested' and first['originProven'] is False, first
+    assert first['peer'] == 'peer-pc', first
+    # A message is not a transfer: nothing may be waiting for consent or save.
+    assert pending()['transfers'] == [], pending()
+    # The message spool is removed, so no orphan remote content is retained.
+    leftovers = [n for _, _, fs in os.walk(state) for n in fs if n.endswith('.payload')]
+    assert leftovers == [], leftovers
+
+    send_cli(['--message', '--stdin', '--url', '--title', 'CI build'],
+             stdin=b'https://example.com/build/42')
+    box = inbox()
+    assert box['count'] == 2, box
+    url_msg = [m for m in box['messages'] if m['kind'] == 'url'][0]
+    assert url_msg['title'] == 'CI build', url_msg
+    assert url_msg['body'] == 'https://example.com/build/42', url_msg
+
+    # Dismissal is consented and goes through the live broker when it owns the
+    # state document.
+    text_id = first['id']
+    out = json.loads(run([binary, 'message', 'dismiss', text_id, '--format', 'json'],
+                         stdin=b'y\n').stdout)
+    assert out['dismissed'] is True and out['dismissedBy'] == 'broker', out
+    assert inbox()['count'] == 1, inbox()
+
+    # A declined dismissal changes nothing.
+    remaining = inbox()['messages'][0]['id']
+    run([binary, 'message', 'dismiss', remaining, '--format', 'json'], stdin=b'n\n', expect=2)
+    assert inbox()['count'] == 1, inbox()
+
+    # Fail closed: namespace, malformed token, unknown record, oversized body,
+    # a body that is not a URL when --url is declared, control characters, and
+    # a message form with no body source at all.
+    run([binary, 'message', 'dismiss', 'transfer-1790000000-aaaa', '--format', 'json'],
+        stdin=b'y\n', expect=2)
+    run([binary, 'message', 'dismiss', 'message-bad', '--format', 'json'],
+        stdin=b'y\n', expect=2)
+    run([binary, 'message', 'dismiss', 'message-1790000000-aaaa', '--format', 'json'],
+        stdin=b'y\n', expect=2)
+    big = os.path.join(root, 'msg-big.txt')
+    with open(big, 'w') as fh:
+        fh.write('x' * 5000)
+    send_cli(['--message', '--in', big], expect=2)
+    send_cli(['--message', '--stdin', '--url'], stdin=b'not a url', expect=2)
+    send_cli(['--message', '--stdin'], stdin=b'bell\a char', expect=2)
+    send_cli(['--message'], expect=2)
+    send_cli(['--message', '--in', body_path, '--stdin'], expect=2)
+    assert inbox()['count'] == 1, inbox()
+
+    # A hostile peer cannot invent a kind: the receiver refuses the document
+    # and records nothing.
+    import socket as sockmod
+    import struct
+    hostile = json.dumps({'kind': 'exec', 'title': '', 'body': 'rm -rf /'}).encode()
+    peer = sockmod.create_connection(('127.0.0.1', msg_port), timeout=5)
+    peer.settimeout(5)
+    hand = json.dumps({'peerId': 'peer-pc', 'version': 1}).encode()
+    peer.sendall(b'SC1\x00' + bytes([1, 1, 0, 0]) + struct.pack('<II', 1, len(hand)) + hand)
+    reply_hdr = peer.recv(16)
+    assert len(reply_hdr) == 16 and reply_hdr[:4] == b'SC1\x00', reply_hdr
+    # Read the reply body too: leaving it in the buffer is what makes the
+    # receiver's next write race against a reset.
+    reply_len = struct.unpack('<I', reply_hdr[12:16])[0]
+    if reply_len:
+        assert len(peer.recv(reply_len)) == reply_len
+    meta = json.dumps({'mime': 'application/x-synapse-message+v1', 'bytes': len(hostile)}).encode()
+    peer.sendall(b'SC1\x00' + bytes([1, 1, 0, 0]) + struct.pack('<II', 2, len(meta)) + meta)
+    # The payload frame is a request frame carrying the FINAL flag (0x0002):
+    # without it the receiver waits for a next chunk that never comes.
+    peer.sendall(b'SC1\x00' + bytes([1, 1, 2, 0]) + struct.pack('<II', 3, len(hostile)) + hostile)
+    # Closing with unread data can raise a reset instead of a clean end of
+    # stream, which would make the receiver report a transport failure rather
+    # than the refusal under test. Half-close, then drain.
+    peer.shutdown(sockmod.SHUT_WR)
+    peer.settimeout(2)
+    try:
+        while peer.recv(4096):
+            pass
+    except sockmod.timeout:
+        pass
+    peer.close()
+    import time
+    time.sleep(0.4)
+    assert inbox()['count'] == 1, ('a hostile kind was recorded', inbox())
+
+    # Text output keeps the machine contract visible and folds newlines.
+    text_out = run([binary, 'messages', '--format', 'text']).stdout.decode()
+    assert 'messages: 1' in text_out, text_out
+    assert 'https://example.com/build/42' in text_out, text_out
+finally:
+    proc.terminate()
+    proc.wait(timeout=10)
+    try:
+        os.unlink(sock_path)
+    except FileNotFoundError:
+        pass
+log = proc.stderr.read(1200).decode()
+assert 'reason=message-kind' in log, log
+print('messages: inbox record, consented dismissal and hostile-kind refusal: OK')
+PYE
+
     # the native listener exists only when it was explicitly requested
     no_tcp_sock="$root/runtime/synapse-continuity/second.sock"
     listener_output=$(timeout 2 env "${env_base[@]}" "$daemon" --socket "$no_tcp_sock" 2>&1 | head -1 || true)

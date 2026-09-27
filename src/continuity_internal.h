@@ -49,7 +49,21 @@ extern const continuity_capability continuity_capabilities[CONTINUITY_CAPABILITY
 #define CONTINUITY_STATE_MAX_PLANS 16U
 #define CONTINUITY_STATE_MAX_ROUTES 32U
 #define CONTINUITY_STATE_MAX_TRANSFERS 16U
+#define CONTINUITY_STATE_MAX_MESSAGES 8U
 #define CONTINUITY_TRANSFER_MIME_LEN 64U
+/* A message is a small text or URL item addressed to the user, not a file.
+ * The wire payload is a JSON document under this declared MIME, so the
+ * receiver tells an inbox item from a clipboard write or a binary capture
+ * without guessing from the content. Bodies beyond this bound are a file
+ * transfer, which is the capability that already handles large payloads. */
+#define CONTINUITY_MESSAGE_MIME "application/x-synapse-message+v1"
+#define CONTINUITY_MESSAGE_KIND_LEN 8U
+#define CONTINUITY_MESSAGE_TITLE_LEN 128U
+#define CONTINUITY_MESSAGE_BODY_MAX 4096U
+/* A received message document is read from the payload file before it becomes
+ * a record. The cap is the body bound plus the fixed envelope, so a hostile
+ * peer cannot make the broker read an unbounded file into memory. */
+#define CONTINUITY_MESSAGE_DOC_MAX (CONTINUITY_MESSAGE_BODY_MAX + 512U)
 #define CONTINUITY_PEER_ID_LEN 48U
 #define CONTINUITY_FINGERPRINT_LEN 72U
 #define CONTINUITY_DISPLAY_LEN 128U
@@ -116,6 +130,22 @@ typedef struct {
     char trust[16];
 } continuity_transfer;
 
+/* A received message: an inbox item addressed to the user. Unlike a transfer
+ * it is not consumed by being shown, because reading a message does not remove
+ * it; it survives until dismissed, like a notification. The body is data, not
+ * a command: nothing in this record is executed, opened or written into a
+ * clipboard merely because a new message arrived. */
+typedef struct {
+    char id[32];
+    char peer[CONTINUITY_PEER_ID_LEN];
+    char kind[CONTINUITY_MESSAGE_KIND_LEN];
+    char title[CONTINUITY_MESSAGE_TITLE_LEN];
+    char body[CONTINUITY_MESSAGE_BODY_MAX + 1];
+    uint64_t bytes;
+    bool origin_proven;
+    char trust[16];
+} continuity_message;
+
 typedef struct {
     uint64_t revision;
     bool mutation_enabled;
@@ -129,6 +159,8 @@ typedef struct {
     size_t route_count;
     continuity_transfer transfers[CONTINUITY_STATE_MAX_TRANSFERS];
     size_t transfer_count;
+    continuity_message messages[CONTINUITY_STATE_MAX_MESSAGES];
+    size_t message_count;
 } continuity_state;
 
 /* IPC framing */
@@ -330,6 +362,15 @@ int continuity_state_sync_peers(continuity_state *state, const continuity_peer_d
 int continuity_state_add_transfer(continuity_state *state, const char *id, const char *peer, const char *mime,
                                   uint64_t bytes, const char *path);
 int continuity_state_find_transfer(const continuity_state *state, const char *id, continuity_transfer *out);
+/* Message queue: the same bounded, escaping-checked persistence as transfers.
+ * A message is added with its origin honesty flags carried from the transport
+ * (origin proven false, trust unattested) and removed only by explicit
+ * dismissal. */
+int continuity_state_add_message(continuity_state *state, const char *id, const char *peer, const char *kind,
+                                 const char *title, const char *body, uint64_t bytes, bool origin_proven,
+                                 const char *trust);
+int continuity_state_find_message(const continuity_state *state, const char *id, continuity_message *out);
+int continuity_state_remove_message(continuity_state *state, const char *id);
 int continuity_state_remove_transfer(continuity_state *state, const char *id);
 /* Copy a captured payload to an operator-chosen destination without consuming
  * the pending record. */
@@ -362,6 +403,10 @@ int continuity_ipc_recv(int conn, uint8_t *buf, size_t cap, continuity_frame *fr
  * whitespace. Returns 0 on success. */
 int continuity_msg_string(const uint8_t *payload, size_t len, const char *key, char *out, size_t cap);
 int continuity_msg_bool(const uint8_t *payload, size_t len, const char *key, bool *value);
+/* Scan a JSON document for a string field, tolerating insignificant whitespace
+ * and rejecting a malformed document. Exported so a received message document
+ * is parsed under exactly the envelope rules, not a second parser. */
+int continuity_scan_string(const uint8_t *doc, size_t len, const char *key, char *out, size_t cap);
 
 /* A descriptor handed to the broker must be a bounded, write-sealed memfd.
  * Regular files, directories, sockets and pipes are refused. */

@@ -41,12 +41,66 @@ session socket is present and the data-control manager can be reached.
   resolver: they are reachability data, never identity, and they are not
   persisted, because an address follows DHCP while the peer identifier does
   not. `port` is `0` and `address` empty when a peer was seen but never
-  resolved. IPv4 is preferred when a peer resolves on both families: a
+  resolved. - Every string field of an envelope is scanned with one rule: a `"` terminates
+  the value unless it was escaped, and an empty value is an empty string. An
+  earlier condition copied the first byte unconditionally, which made `"x":""`
+  read its own closing quote as content and continue into the following keys.
+  Raw control characters inside a string are rejected, because they must arrive
+  escaped; otherwise a newline could make one record look like two.
+- IPv4 is preferred when a peer resolves on both families: a
   link-local IPv6 target is kept only when nothing better was resolved, and an
   IPv6 never overwrites an IPv4.
 - `reason` is `native-synapse` when the discovery pass used the Synapse mDNS
   service type, `kdeconnect` when only the KDE Connect service was visible,
   `kdeconnect+native` when both were, and `disabled` when discovery is off.
+
+## `synapse.continuity.messages/v1`
+
+```json
+{"schema":"synapse.continuity.messages/v1","count":1,"messages":
+ [{"id":"message-1790543023-ca3e","peer":"peer-pc","kind":"url","title":"CI build",
+   "body":"https://example.com/build/42","bytes":28,"originProven":false,
+   "trust":"unattested"}]}
+```
+
+- A message is an inbox item addressed to the user, not a file and not a
+  clipboard write. It arrives under the declared MIME
+  `application/x-synapse-message+v1` carrying `{"kind","title","body"}`, where
+  `kind` is `text` or `url` and the body is bounded at 4096 bytes: longer
+  content is a file transfer, which is the capability that already handles
+  large payloads.
+- `bytes` is the length of the message content, not the size of the JSON
+  document that carried it.
+- Nothing is applied when a message arrives: no clipboard write, no file, no
+  command. It survives until an explicit consented `message dismiss`, because
+  reading a message does not remove it. The spool is removed at receipt, since
+  no later apply path could consume it.
+- `trust` and `originProven` come from the transport, never from the payload: a
+  peer cannot mark itself attested by writing fields into its own document.
+
+## `synapse.continuity.message-receive/v1`
+
+```json
+{"schema":"synapse.continuity.message-receive/v1","id":"message-1790543023-ca4d",
+ "peer":"peer-pc","kind":"text","bytes":22,"trust":"unattested","originProven":false}
+```
+
+A refusal is explicit and recorded on the daemon side: `message-kind` (a kind
+other than `text` or `url`), `message-body` (empty, oversized or containing
+control characters other than tab and newline), `message-url` (a `url` body
+without an authority separator) and `message-too-large`. A hostile `kind` is
+refused without recording anything.
+
+## `synapse.continuity.message-dismiss/v1`
+
+```json
+{"schema":"synapse.continuity.message-dismiss/v1","id":"message-1790543023-ca4d",
+ "dismissed":true,"dismissedBy":"broker"}
+```
+
+`dismissedBy` is `broker` or `direct` for the same reason as `appliedBy` and
+`savedBy`: when a broker owns the state document it applies the dismissal, and
+a refusal by a live broker is final.
 
 ## `synapse.continuity.peer-send/v1` (dial-by-peer)
 
@@ -65,7 +119,14 @@ identifier is not in the discovery pass, `peer-unaddressable` when it was seen
 without a dial target, `invalid-peer-id` before an identifier is used at all, and
 `discovery-unavailable` when the pass itself failed; a transport failure carries
 the socket stage reason (`peer-refused`, `connection-refused`, `handshake-timeout`,
-…). A resolution-stage refusal sets `errno` to 0: it is not a syscall failure,
+…). `ntransport send --peer <id> --message --in <file>` (or `--stdin`) sends a
+message: the body is read from a file or standard input and **never from
+argv**, because a command-line argument is visible in `/proc/<pid>/cmdline` to
+any local process and lands in the user's persistent shell history. `--title`
+is a short presentation label, not the payload. The message form dials either
+by peer identifier or by the positional host and port form.
+
+A resolution-stage refusal sets `errno` to 0: it is not a syscall failure,
 and the CLI prints `errno`, so inheriting whatever the avahi client left behind
 would blame the socket for a peer that was simply unknown. The positional form
 `ntransport send <host> <port> <file>` is unchanged and still accepts an IPv4 or

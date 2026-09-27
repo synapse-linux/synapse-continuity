@@ -90,6 +90,12 @@ so `transfer save` is the honest destination for a binary payload: it copies
 with `O_EXCL` and mode `0600`, refuses an existing destination, and does not
 consume the pending record.
 
+`messages` lists the local inbox and `message dismiss <token>` removes one
+record after showing its body and asking for consent. A message arrives under
+`application/x-synapse-message+v1` with a body bounded at 4096 bytes; it is
+never applied to the clipboard, never executed and never opened, and its body
+is never taken from argv.
+
 `peers/v1` reports the resolved dial target (`address`, `port`) alongside the
 identity, so `--peer` can dial a machine by identifier instead of by host and
 port. The address is reachability data: it is never identity and it is never

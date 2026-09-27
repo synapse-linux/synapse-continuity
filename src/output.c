@@ -24,6 +24,10 @@ void continuity_usage(FILE *out) {
           "  synapse-continuity ntransport serve --out <file> [--port <n>]\n"
           "  synapse-continuity ntransport send <host> <port> <file> [--mime <mime>]\n"
           "  synapse-continuity ntransport send --peer <id> --file <path> [--mime <mime>]\n"
+          "  synapse-continuity messages [--format text|json]\n"
+          "  synapse-continuity message dismiss <token> [--format text|json]\n"
+          "  synapse-continuity ntransport send --peer <id> --message --in <file>|--stdin"
+          " [--url] [--title <label>]\n"
           "  synapse-continuity transfer pending|accept <token> [--format text|json]\n"
           "  synapse-continuity transfer save <token> --out <file> [--format text|json]\n"
           "  synapse-continuity daemon <command>\n"
@@ -38,7 +42,11 @@ void continuity_usage(FILE *out) {
           "refusal by a live broker is final. --via-broker hands the clipboard\n"
           "payload to the broker as a sealed descriptor instead of opening the\n"
           "compositor itself. Binary payloads have no clipboard surface on a text\n"
-          "seat: use transfer save.\n",
+          "seat: use transfer save.\n"
+          "A message body is content too, so it is never taken from argv: use\n"
+          "--in <file> or --stdin. A message is an inbox item, not a clipboard\n"
+          "write: nothing is applied when it arrives, and it survives until you\n"
+          "dismiss it with a consented message dismiss.\n",
           out);
 }
 
