@@ -223,6 +223,9 @@ static int broker_list_messages(void) {
         synapse_json_string(stdout, "trust");
         fputc(':', stdout);
         synapse_json_string(stdout, state.messages[i].trust[0] ? state.messages[i].trust : "unattested");
+        printf(",\"notifiedAt\":%llu,\"notifyId\":%u",
+               (unsigned long long)state.messages[i].notified_at,
+               (unsigned)state.messages[i].notify_id);
         fputc('}', stdout);
     }
     printf("]}\n");
@@ -354,6 +357,52 @@ static int dispatch_message(const uint8_t *payload, size_t len, int fd) {
         return 0;
     }
     if (strcmp(command, "transfer.list") == 0) return broker_list_transfers();
+    if (strcmp(command, "message.notify") == 0) {
+        char id[64];
+        char raw[32];
+        if (continuity_msg_string(payload, len, "id", id, sizeof(id)) != 0) {
+            print_error(stdout, "id-required");
+            return 0;
+        }
+        if (!message_token_ok(id)) {
+            print_error(stdout, "invalid-token");
+            return 0;
+        }
+        /* The notification itself was presented by the session helper; the
+         * broker records the fact and the identifier the daemon returned. */
+        uint32_t notify_id = 0;
+        if (continuity_scan_number(payload, len, "notifyId", raw, sizeof(raw)) == 0)
+            notify_id = (uint32_t)strtoul(raw, NULL, 10);
+        char state_path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+            print_error(stdout, "state-path");
+            return 0;
+        }
+        continuity_state st;
+        if (continuity_state_load_or_init(&st, state_path) != 0) {
+            print_error(stdout, "state-load");
+            return 0;
+        }
+        continuity_message msg;
+        if (continuity_state_find_message(&st, id, &msg) != 0) {
+            print_error(stdout, "unknown-message");
+            return 0;
+        }
+        if (continuity_state_mark_notified(&st, id, (uint64_t)time(NULL), notify_id) != 0) {
+            print_error(stdout, "notify-record");
+            return 0;
+        }
+        if (continuity_state_save(&st, state_path) != 0) {
+            print_error(stdout, "state-save");
+            return 0;
+        }
+        printf("{\"schema\":\"synapse.continuity.message-notify/v1\",\"id\":\"%s\","
+               "\"notified\":true,\"notifyId\":%u,\"notifiedBy\":\"session\","
+               "\"recordedBy\":\"broker\"}\n", id, (unsigned)notify_id);
+        fflush(stdout);
+        return 0;
+    }
+
     if (strcmp(command, "device") == 0) {
         continuity_device device;
         if (continuity_device_probe(&device) != 0) {

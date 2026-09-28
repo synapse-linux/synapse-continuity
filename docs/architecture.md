@@ -101,6 +101,19 @@ older than the stored one is refused, so a replay cannot empty a current record.
 The report is not authenticated yet, which is stated in the contract rather than
 dressed up as verification.
 
+## Notifications
+
+An inbox message is presented by the session helper through
+`org.freedesktop.Notifications`, never by the broker: the broker owns state and
+policy and must not open a session bus, and `src/notify.c` is compiled into the
+CLI only, so the boundary is enforced by the build rather than by a comment.
+Presentation is never automatic — an arriving message is not shown until the
+operator names it — and it does not consume the record, because a notification
+that expired unread is not a message that was read. The broker records the fact
+and the identifier the daemon returned; if the notification is on screen and only
+the recording fails, that is reported as a recording failure rather than as a
+failed presentation.
+
 ## Clipboard backend protocol
 
 The local Wayland clipboard backend is a first-party capability, not a third-party

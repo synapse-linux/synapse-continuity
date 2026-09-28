@@ -638,6 +638,111 @@ assert 'reason=message-kind' in log, log
 print('messages: inbox record, consented dismissal and hostile-kind refusal: OK')
 PYE
 
+    # ---- notification presentation: session helper applies, broker records ----
+    # The desktop presentation itself needs a real session and is proven on
+    # hardware. What is deterministic here is the boundary: the broker records
+    # the fact without ever opening a session bus, presenting does not consume
+    # the record, and a session without a bus is refused instead of guessed.
+    python - "$binary" "$daemon" "$root" <<'PYE'
+import json
+import os
+import subprocess
+import sys
+
+binary, daemon, root = sys.argv[1:4]
+state = os.path.join(root, 'notify-state')
+sock_path = os.path.join(root, 'notify.sock')
+env = dict(os.environ)
+env.update({'XDG_RUNTIME_DIR': os.path.join(root, 'runtime'),
+            'SYNAPSE_CONTINUITY_STATE_DIR': state,
+            'SYNAPSE_CONTINUITY_SOCKET': sock_path,
+            'DBUS_SESSION_BUS_ADDRESS': 'unix:path=' + os.path.join(root, 'no-session-bus'),
+            'DBUS_SYSTEM_BUS_ADDRESS': 'unix:path=' + os.path.join(root, 'no-system-bus')})
+send_env = dict(env)
+send_env['SYNAPSE_CONTINUITY_PEER_ID'] = 'peer-pc'
+
+# The port stays a string: it is an argv element. json.loads on "46481" would
+# hand back an int, and an int inside an argv list fails at exec time.
+port = subprocess.run(
+    [sys.executable, '-c', 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));'
+     'print(s.getsockname()[1])'], check=True, stdout=subprocess.PIPE).stdout.decode().strip()
+
+
+def run(args, extra_env=None, stdin=None, expect=0):
+    proc = subprocess.run(args, env=env if extra_env is None else extra_env, input=stdin,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != expect:
+        raise AssertionError((args, proc.returncode, proc.stderr.decode()[:400]))
+    return proc
+
+
+def inbox():
+    return json.loads(run([binary, 'messages', '--format', 'json']).stdout)
+
+
+proc = subprocess.Popen([daemon, '--socket', sock_path, '--tcp-port', port, '--mdns', 'off'],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+try:
+    banner = json.loads(proc.stdout.readline())
+    assert banner['tcpPort'] == int(port), banner
+
+    body = os.path.join(root, 'notify-body.txt')
+    with open(body, 'w') as fh:
+        fh.write('build 42 failed on the vaio')
+    run([binary, 'ntransport', 'send', '127.0.0.1', port, '--message', '--in', body],
+        extra_env=send_env)
+    box = inbox()
+    assert box['count'] == 1, box
+    msg = box['messages'][0]
+    # Before any presentation the record says nothing was shown.
+    assert msg['notifiedAt'] == 0 and msg['notifyId'] == 0, msg
+
+    # A session without a bus is refused with its own reason, and nothing is
+    # recorded: a failed presentation must not look like a delivered one.
+    out = run([binary, 'message', 'notify', msg['id'], '--format', 'json'], expect=2)
+    assert b'no-session-bus' in out.stderr, out.stderr
+    assert inbox()['messages'][0]['notifiedAt'] == 0, inbox()
+
+    # The broker records a presentation the session helper performed. The
+    # command is reachable through the broker protocol without a desktop, and
+    # the record survives: presenting is not consuming.
+    recorded = json.loads(run([binary, 'daemon', 'message.notify',
+                               json.dumps({'id': msg['id'], 'notifyId': 9901})],
+                              expect=0).stdout)
+    assert recorded['notified'] is True and recorded['notifyId'] == 9901, recorded
+    assert recorded['notifiedBy'] == 'session' and recorded['recordedBy'] == 'broker', recorded
+    after = inbox()['messages'][0]
+    assert after['notifyId'] == 9901 and after['notifiedAt'] > 0, after
+    assert after['body'] == 'build 42 failed on the vaio', after
+
+    # Dismissal still works after a presentation, and the message token
+    # namespace is enforced in the notify path too.
+    run([binary, 'message', 'notify', 'transfer-1790000000-aaaa', '--format', 'json'], expect=2)
+    run([binary, 'message', 'notify', 'message-bad', '--format', 'json'], expect=2)
+    run([binary, 'message', 'notify', 'message-1790000000-aaaa', '--format', 'json'], expect=2)
+    dismissed = json.loads(run([binary, 'message', 'dismiss', msg['id'], '--format', 'json'],
+                              stdin=b'y\n').stdout)
+    assert dismissed['dismissedBy'] == 'broker', dismissed
+    assert inbox()['count'] == 0, inbox()
+
+    # The broker never opens a session bus: the notification command exists in
+    # the CLI binary only.
+    daemon_text = open(daemon, 'rb').read()
+    assert b'org.freedesktop.Notifications' not in daemon_text, (
+        'the broker binary carries a session bus notification call')
+    cli_text = open(binary, 'rb').read()
+    assert b'org.freedesktop.Notifications' in cli_text, (
+        'the session helper has no notification entry point')
+finally:
+    proc.terminate()
+    proc.wait(timeout=10)
+    try:
+        os.unlink(sock_path)
+    except FileNotFoundError:
+        pass
+print('notification presentation: session-only boundary, recorded fact, fail-closed bus: OK')
+PYE
+
     # ---- device status: read-only inventory and peer-reported reports ----
     # A report describes the machine as it is now. It must never mutate, never
     # contact a peer, and never invent a value the probe could not observe. A

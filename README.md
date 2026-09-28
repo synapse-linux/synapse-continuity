@@ -90,6 +90,10 @@ so `transfer save` is the honest destination for a binary payload: it copies
 with `O_EXCL` and mode `0600`, refuses an existing destination, and does not
 consume the pending record.
 
+`message notify <token>` shows an inbox item through the desktop session bus.
+It is done by the session helper and never by the broker, it is never automatic,
+and it does not consume the record.
+
 `device` reports this machine as read-only inventory (platform, kernel,
 uptime, memory, battery where one exists) and `peers status` shows the status
 documents peers chose to share. A value that could not be observed is reported

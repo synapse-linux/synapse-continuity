@@ -77,6 +77,34 @@
   a compositor without a clipboard manager refuses retention and the payload
   survives.
 
+### Notification presentation of inbox messages (2026-09-26, `feature/ops-loop-3`)
+
+- Add `message notify <token>` and `message-notify/v1`: an inbox item is shown
+  through `org.freedesktop.Notifications` on the user session bus. The
+  presentation is done by the session helper, never by the broker, and
+  `src/notify.c` is compiled into the CLI only so the boundary is enforced by
+  the build rather than by a comment.
+- Presentation is never automatic and never consumes the record: an arriving
+  message is not shown until the operator names it, and a notification that
+  expired unread is not a message that was read.
+- `messages/v1` gains `notifiedAt` and `notifyId`, and the document reports
+  `notifiedBy` (always `session`) separately from `recordedBy` (`broker` or
+  `direct`), because who presented and who stored the fact are different
+  subjects.
+- Refusals are attributable: `no-session-bus`, `notify-daemon-absent`,
+  `notify-timeout`, `notify-denied`, `notify-refused`, `notify-no-id`. A reply
+  without an identifier is not a delivery. When the notification is already on
+  screen and only the recording failed, the message says so instead of claiming
+  the presentation failed.
+- Add `message.notify` to the broker: it records the fact and the identifier the
+  daemon returned, and does not open a session bus.
+- Add `daemon <command> [<params-json>]` so a versioned request with parameters
+  is reachable from the CLI. Parameters are machine fields, never payload
+  content, so no payload byte reaches argv.
+- Fix the recording check: the CLI compared `notifiedBy` against `broker`, but
+  that field describes the presenter and is always `session`, so a successful
+  recording by the broker was reported as a refusal.
+
 ### Device status as read-only inventory (2026-09-26, `feature/ops-loop-3`)
 
 - Add `device` and `device/v1`: read-only inventory of the local machine

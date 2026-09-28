@@ -69,6 +69,7 @@ extern const continuity_capability continuity_capabilities[CONTINUITY_CAPABILITY
  * file, a clipboard write or an inbox message without inspecting content. The
  * document cap keeps a received record small enough to store in canonical
  * state without a second file per peer. */
+#define SYNAPSE_NOTIFY_APP "synapse-continuity"
 #define CONTINUITY_DEVICE_MIME "application/x-synapse-device+v1"
 #define SYNAPSE_DEVICE_SCHEMA "synapse.continuity.device/v1"
 #define CONTINUITY_DEVICE_DOC_MAX 2048U
@@ -156,6 +157,11 @@ typedef struct {
     uint64_t bytes;
     bool origin_proven;
     char trust[16];
+    /* Presentation bookkeeping. A notification is not a consumption: the
+     * message survives dismissal regardless, and notifying twice is allowed
+     * because the first presentation may have expired unread. */
+    uint64_t notified_at;
+    uint32_t notify_id;
 } continuity_message;
 
 /* A device status report. Every field is a read-only observation of this
@@ -415,6 +421,11 @@ int continuity_state_add_message(continuity_state *state, const char *id, const 
                                  const char *trust);
 int continuity_state_find_message(const continuity_state *state, const char *id, continuity_message *out);
 int continuity_state_remove_message(continuity_state *state, const char *id);
+/* Record that a message was presented by the session helper. The delivery
+ * itself happens outside the broker: only the fact and the identifier the
+ * notification daemon returned are stored here. */
+int continuity_state_mark_notified(continuity_state *state, const char *id, uint64_t when,
+                                   uint32_t notify_id);
 /* Store the latest self-reported status of a peer: one record per peer,
  * replaced by a newer report, never appended into history. */
 int continuity_state_put_peer_status(continuity_state *state, const continuity_device *report);
@@ -470,6 +481,13 @@ int continuity_scan_string(const uint8_t *doc, size_t len, const char *key, char
  * message writes strings quoted - so a single string scanner silently drops
  * every numeric field, which is worse than refusing the document. */
 int continuity_scan_number(const uint8_t *doc, size_t len, const char *key, char *out, size_t cap);
+/* Present a desktop notification through the session bus. This is a session
+ * helper operation: the broker must not open a session bus, so this file is
+ * compiled into the CLI only. Reasons are fail-closed and attributable:
+ * no-session-bus, notify-daemon-absent, notify-timeout, notify-denied,
+ * notify-refused, notify-no-id. */
+int continuity_notify_present(const char *app_name, const char *icon, const char *summary,
+                              const char *body, uint32_t *id_out, char *reason, size_t reason_cap);
 
 /* A descriptor handed to the broker must be a bounded, write-sealed memfd.
  * Regular files, directories, sockets and pipes are refused. */

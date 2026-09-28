@@ -26,6 +26,7 @@ void continuity_usage(FILE *out) {
           "  synapse-continuity ntransport send --peer <id> --file <path> [--mime <mime>]\n"
           "  synapse-continuity messages [--format text|json]\n"
           "  synapse-continuity message dismiss <token> [--format text|json]\n"
+          "  synapse-continuity message notify <token> [--format text|json]\n"
           "  synapse-continuity ntransport send --peer <id> --message --in <file>|--stdin"
           " [--url] [--title <label>]\n"
           "  synapse-continuity device [--format text|json]\n"
@@ -33,7 +34,7 @@ void continuity_usage(FILE *out) {
           "  synapse-continuity ntransport send --peer <id> --device\n"
           "  synapse-continuity transfer pending|accept <token> [--format text|json]\n"
           "  synapse-continuity transfer save <token> --out <file> [--format text|json]\n"
-          "  synapse-continuity daemon <command>\n"
+          "  synapse-continuity daemon <command> [<params-json>]\n"
           "  synapse-continuityd [--socket <path>] [--tcp-port <n>] [--bind 127.0.0.1] [--mdns on|off]\n"
           "\n"
           "Peer payloads are never placed in argv, environment variables, logs or\n"
@@ -49,7 +50,10 @@ void continuity_usage(FILE *out) {
           "A message body is content too, so it is never taken from argv: use\n"
           "--in <file> or --stdin. A message is an inbox item, not a clipboard\n"
           "write: nothing is applied when it arrives, and it survives until you\n"
-          "dismiss it with a consented message dismiss.\n",
+          "dismiss it with a consented message dismiss.\n"
+          "message notify shows an inbox item through the desktop session bus. It\n"
+          "is done by the session helper, never by the broker, and it is never\n"
+          "automatic: an arriving message is not presented until you ask.\n",
           out);
 }
 

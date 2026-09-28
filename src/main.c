@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #define CLI_MIME_DEFAULT "text/plain;charset=utf-8"
 
@@ -255,7 +256,16 @@ int main(int argc, char **argv) {
             fputs("synapse-continuity: out of memory\n", stderr);
             return 2;
         }
-        if (continuity_client_request(path, argv[2], response, 1U * 1024U * 1024U) != 0) {
+        /* A command may carry its parameters as a versioned envelope body:
+         * `daemon <command> <params-json>`. Parameters are machine fields
+         * (identifiers, consent, ports), never payload content, so passing
+         * them here does not put payload bytes in argv. Without this form the
+         * apply commands would be reachable only from the CLI's own paths. */
+        const char *params = (argc >= 4) ? argv[3] : NULL;
+        int rc = params ? continuity_client_message(path, argv[2], params, -1, response,
+                                                     1U * 1024U * 1024U)
+                        : continuity_client_request(path, argv[2], response, 1U * 1024U * 1024U);
+        if (rc != 0) {
             free(response);
             fputs("synapse-continuity: daemon unavailable\n", stderr);
             return 2;
@@ -383,7 +393,10 @@ int main(int argc, char **argv) {
                 printf("  %s %s %s", state.messages[i].id, state.messages[i].peer,
                        state.messages[i].kind);
                 if (state.messages[i].title[0]) printf(" \"%s\"", state.messages[i].title);
-                printf(" %llu bytes\n", (unsigned long long)state.messages[i].bytes);
+                printf(" %llu bytes", (unsigned long long)state.messages[i].bytes);
+                if (state.messages[i].notified_at)
+                    printf(" notified %u", (unsigned)state.messages[i].notify_id);
+                fputc('\n', stdout);
                 for (const char *c = state.messages[i].body; *c; c++) {
                     if (*c == '\n') fputc(' ', stdout);
                     else fputc(*c, stdout);
@@ -422,6 +435,9 @@ int main(int argc, char **argv) {
             synapse_json_string(stdout, "trust");
             fputc(':', stdout);
             synapse_json_string(stdout, state.messages[i].trust[0] ? state.messages[i].trust : "unattested");
+            printf(",\"notifiedAt\":%llu,\"notifyId\":%u",
+                   (unsigned long long)state.messages[i].notified_at,
+                   (unsigned)state.messages[i].notify_id);
             fputc('}', stdout);
         }
         printf("]}\n");
@@ -1250,6 +1266,123 @@ int main(int argc, char **argv) {
         return continuity_print_clipboard(&status, OUTPUT_JSON);
     }
 
+    if (strcmp(argv[1], "message") == 0 && argc >= 4 && strcmp(argv[2], "notify") == 0) {
+        const char *token = argv[3];
+        if (!message_token_ok(token)) {
+            fputs("synapse-continuity: invalid message token\n", stderr);
+            return 2;
+        }
+        char state_path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+            fputs("synapse-continuity: message notify failed\n", stderr);
+            return 2;
+        }
+        continuity_state state;
+        if (continuity_state_load_or_init(&state, state_path) != 0) {
+            fputs("synapse-continuity: message notify load failed\n", stderr);
+            return 2;
+        }
+        continuity_message msg;
+        if (continuity_state_find_message(&state, token, &msg) != 0) {
+            fprintf(stderr, "synapse-continuity: unknown message %s\n", token);
+            return 2;
+        }
+        /* Presenting is a desktop-session mutation, so it happens here in the
+         * session helper and never inside the broker, which owns state but
+         * must not open a session bus. Asking the daemon to show something the
+         * operator named is the consent for this path. */
+        char summary[CONTINUITY_MESSAGE_TITLE_LEN + CONTINUITY_PEER_ID_LEN + 16];
+        if (msg.title[0])
+            snprintf(summary, sizeof(summary), "%s", msg.title);
+        else
+            snprintf(summary, sizeof(summary), "Message from %s", msg.peer);
+        char reason[64];
+        uint32_t notify_id = 0;
+        if (continuity_notify_present(SYNAPSE_NOTIFY_APP, "", summary, msg.body, &notify_id,
+                                     reason, sizeof(reason)) != 0) {
+            fprintf(stderr, "synapse-continuity: message notify failed: %s\n",
+                    reason[0] ? reason : "notify-refused");
+            return 2;
+        }
+        /* The notification daemon accepted the presentation; the broker records
+         * the fact when it is running, and the direct path writes the same
+         * field itself when there is no broker. */
+        char sock_path[SYNAPSE_PATH_MAX];
+        if (continuity_socket_path(sock_path, sizeof(sock_path)) == 0 &&
+            continuity_socket_live(sock_path)) {
+            char params[256];
+            snprintf(params, sizeof(params), "{\"id\":\"%s\",\"notifyId\":%u}", token,
+                     (unsigned)notify_id);
+            char *resp = malloc(1U * 1024U * 1024U);
+            if (!resp) {
+                fputs("synapse-continuity: out of memory\n", stderr);
+                return 2;
+            }
+            if (continuity_client_message(sock_path, "message.notify", params, -1, resp,
+                                         1U * 1024U * 1024U) != 0) {
+                free(resp);
+                /* The notification is already on screen: a broker that cannot
+                 * be reached is reported as a bookkeeping failure, not as a
+                 * failed presentation. */
+                fputs("synapse-continuity: notification shown, broker unavailable to record it\n",
+                      stderr);
+                return 2;
+            }
+            /* notifiedBy describes who presented ("session"); recordedBy
+             * describes who stored the fact. Checking the first for "broker"
+             * would make a successful recording look like a refusal. */
+            char ok[32];
+            int accepted = continuity_msg_string((const uint8_t *)resp, strlen(resp), "recordedBy",
+                                                ok, sizeof(ok)) == 0 &&
+                           strcmp(ok, "broker") == 0;
+            if (!accepted) {
+                char err[64];
+                err[0] = '\0';
+                if (continuity_msg_string((const uint8_t *)resp, strlen(resp), "code", err,
+                                         sizeof(err)) == 0 && err[0])
+                    fprintf(stderr, "synapse-continuity: notification shown, broker refused to "
+                                    "record it: %s\n", err);
+                else
+                    fputs("synapse-continuity: notification shown, broker refused to record it\n",
+                          stderr);
+                free(resp);
+                return 2;
+            }
+            output_format fmt_b = OUTPUT_JSON;
+            for (int k = 4; k < argc; k++)
+                if (strcmp(argv[k], "--format") == 0 && k + 1 < argc && strcmp(argv[k + 1], "text") == 0)
+                    fmt_b = OUTPUT_TEXT;
+            if (fmt_b == OUTPUT_TEXT)
+                printf("message %s notified by the desktop session (id %u), recorded by broker\n",
+                       token, (unsigned)notify_id);
+            else
+            printf("{\"schema\":\"synapse.continuity.message-notify/v1\",\"id\":\"%s\","
+                   "\"notified\":true,\"notifyId\":%u,\"notifiedBy\":\"session\","
+                   "\"recordedBy\":\"broker\"}\n", token, (unsigned)notify_id);
+            free(resp);
+            return 0;
+        }
+        if (continuity_state_mark_notified(&state, token, (uint64_t)time(NULL), notify_id) != 0) {
+            fputs("synapse-continuity: notification shown, state update failed\n", stderr);
+            return 2;
+        }
+        if (continuity_state_save(&state, state_path) != 0) {
+            fputs("synapse-continuity: notification shown, state save failed\n", stderr);
+            return 2;
+        }
+        output_format fmt_d = OUTPUT_JSON;
+        for (int k = 4; k < argc; k++)
+            if (strcmp(argv[k], "--format") == 0 && k + 1 < argc && strcmp(argv[k + 1], "text") == 0)
+                fmt_d = OUTPUT_TEXT;
+        if (fmt_d == OUTPUT_TEXT)
+            printf("message %s notified by the desktop session (id %u)\n", token,
+                   (unsigned)notify_id);
+        else
+            printf("{\"schema\":\"synapse.continuity.message-notify/v1\",\"id\":\"%s\","
+                   "\"notified\":true,\"notifyId\":%u,\"notifiedBy\":\"session\","
+                   "\"recordedBy\":\"direct\"}\n", token, (unsigned)notify_id);
+        return 0;
+    }
     if (strcmp(argv[1], "peers") == 0 && argc >= 3 && strcmp(argv[2], "status") == 0) {
         /* The peer-chosen status documents we received, keyed by the peer
          * identifier rather than by the hostname the peer claims. */

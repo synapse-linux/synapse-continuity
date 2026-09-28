@@ -133,6 +133,15 @@ session socket is present and the data-control manager can be reached.
   pairing removes; it is not hidden by presenting an unverified report as a
   verified one.
 
+## Broker command parameters
+
+`daemon <command> [<params-json>]` sends a versioned request with an optional
+parameter body. Parameters are machine fields — identifiers, consent, paths,
+ports, counts — never payload content, so passing them does not place payload
+bytes in argv. A command that requires a parameter and does not receive one is
+refused with `id-required`, `consent-required`, `path-required` and friends
+rather than defaulting.
+
 ## `synapse.continuity.message-receive/v1`
 
 ```json
@@ -145,6 +154,31 @@ other than `text` or `url`), `message-body` (empty, oversized or containing
 control characters other than tab and newline), `message-url` (a `url` body
 without an authority separator) and `message-too-large`. A hostile `kind` is
 refused without recording anything.
+
+## `synapse.continuity.message-notify/v1`
+
+```json
+{"schema":"synapse.continuity.message-notify/v1","id":"message-1790553492-a800",
+ "notified":true,"notifyId":1465,"notifiedBy":"session","recordedBy":"broker"}
+```
+
+- `notifiedBy` is always `session`: the presentation goes to
+  `org.freedesktop.Notifications` on the user session bus, which the broker must
+  not open. The CLI is the session helper. This is a desktop-session mutation,
+  so it happens only when the operator names the message: an arriving message is
+  never presented automatically, and presenting does not consume the record.
+- `recordedBy` is `broker` or `direct`, the same distinction as `appliedBy` and
+  `savedBy`: the broker stores the fact when it owns the state document.
+- `notifyId` is the identifier the notification daemon assigned. A reply
+  without one is reported as `notify-no-id`, because a presentation that cannot
+  be correlated is not a delivery.
+- Refusals are attributable: `no-session-bus`, `notify-daemon-absent`,
+  `notify-timeout`, `notify-denied`, `notify-refused`, `notify-no-id`. When the
+  notification is already on screen and only the recording fails, the message
+  says so instead of claiming the presentation failed.
+- `messages/v1` carries `notifiedAt` and `notifyId` for the same reason as
+  `transfers/v1` carries `appliedBy`: an operator needs to see what the session
+  has already shown.
 
 ## `synapse.continuity.message-dismiss/v1`
 

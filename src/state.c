@@ -303,6 +303,9 @@ int continuity_state_save(const continuity_state *state, const char *path) {
         else if (json_builder_append(&b, "\"originProven\":%s", msg->origin_proven ? "true" : "false") != 0) rc = -1;
         else if (json_builder_append(&b, ",") != 0) rc = -1;
         else if (json_builder_field(&b, "trust", msg->trust[0] ? msg->trust : "unattested") != 0) rc = -1;
+        else if (json_builder_append(&b, ",\"notifiedAt\":%llu,\"notifyId\":%u",
+                                     (unsigned long long)msg->notified_at,
+                                     (unsigned)msg->notify_id) != 0) rc = -1;
         else if (json_builder_append(&b, "}") != 0) rc = -1;
     }
 
@@ -504,6 +507,14 @@ int continuity_state_load(continuity_state *state, const char *path) {
             }
             if (!json_str(lb, le, "trust", msg->trust, sizeof(msg->trust)))
                 snprintf(msg->trust, sizeof(msg->trust), "%s", "unattested");
+            {
+                const char *na = strstr(lb, "\"notifiedAt\":");
+                if (na && na < le)
+                    msg->notified_at = (uint64_t)strtoull(na + strlen("\"notifiedAt\":"), NULL, 10);
+                const char *ni = strstr(lb, "\"notifyId\":");
+                if (ni && ni < le)
+                    msg->notify_id = (uint32_t)strtoul(ni + strlen("\"notifyId\":"), NULL, 10);
+            }
             state->message_count++;
             p = le + 1;
         }
@@ -647,6 +658,19 @@ int continuity_state_add_message(continuity_state *state, const char *id, const 
     state->message_count++;
     continuity_state_bump_revision(state);
     return 0;
+}
+
+int continuity_state_mark_notified(continuity_state *state, const char *id, uint64_t when,
+                                   uint32_t notify_id) {
+    if (!state || !id) return -1;
+    for (size_t i = 0; i < state->message_count; i++) {
+        if (strcmp(state->messages[i].id, id) != 0) continue;
+        state->messages[i].notified_at = when;
+        state->messages[i].notify_id = notify_id;
+        continuity_state_bump_revision(state);
+        return 0;
+    }
+    return -1;
 }
 
 int continuity_state_find_message(const continuity_state *state, const char *id, continuity_message *out) {
