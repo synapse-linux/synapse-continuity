@@ -77,6 +77,161 @@
   a compositor without a clipboard manager refuses retention and the payload
   survives.
 
+### Notification presentation of inbox messages (2026-09-26, `feature/ops-loop-3`)
+
+- Add `message notify <token>` and `message-notify/v1`: an inbox item is shown
+  through `org.freedesktop.Notifications` on the user session bus. The
+  presentation is done by the session helper, never by the broker, and
+  `src/notify.c` is compiled into the CLI only so the boundary is enforced by
+  the build rather than by a comment.
+- Presentation is never automatic and never consumes the record: an arriving
+  message is not shown until the operator names it, and a notification that
+  expired unread is not a message that was read.
+- `messages/v1` gains `notifiedAt` and `notifyId`, and the document reports
+  `notifiedBy` (always `session`) separately from `recordedBy` (`broker` or
+  `direct`), because who presented and who stored the fact are different
+  subjects.
+- Refusals are attributable: `no-session-bus`, `notify-daemon-absent`,
+  `notify-timeout`, `notify-denied`, `notify-refused`, `notify-no-id`. A reply
+  without an identifier is not a delivery. When the notification is already on
+  screen and only the recording failed, the message says so instead of claiming
+  the presentation failed.
+- Add `message.notify` to the broker: it records the fact and the identifier the
+  daemon returned, and does not open a session bus.
+- Add `daemon <command> [<params-json>]` so a versioned request with parameters
+  is reachable from the CLI. Parameters are machine fields, never payload
+  content, so no payload byte reaches argv.
+- Fix the recording check: the CLI compared `notifiedBy` against `broker`, but
+  that field describes the presenter and is always `session`, so a successful
+  recording by the broker was reported as a refusal.
+
+### Device status as read-only inventory (2026-09-26, `feature/ops-loop-3`)
+
+- Add `device` and `device/v1`: read-only inventory of the local machine
+  (hostname, distribution, kernel and architecture, uptime, memory, battery
+  where a battery exists). No mutation, no provider call, no session bus.
+- Add `peers status` and `peer-status/v1`, plus `ntransport send --peer <id>
+  --device`, which sends the local report under the declared MIME
+  `application/x-synapse-device+v1`. A report describes the machine as it is
+  now, so one record per peer is kept and a newer report replaces it.
+- A value the probe could not observe is `null` in JSON and omitted in text,
+  never a placeholder: `batteryPercent` is null when there is no battery and
+  `acOnline` is null when the power source class is absent. The power supply
+  class is enumerated instead of a device name guessed, because a laptop, a
+  desktop and a virtual machine do not agree on one.
+- A peer report is keyed by the identity the transport declared, never by the
+  identifier inside the document, so a report cannot choose which peer it is
+  stored under. A report older than the stored one is refused with
+  `status-stale`: without that guard a replayed or timestamp-less document
+  could empty a current record. Other refusals are `status-document`,
+  `status-too-large` and `status-read`.
+- Fix the number scanner: a report emits unquoted numeric literals, and the
+  envelope only understood quoted strings, so every numeric field was dropped
+  silently and a received report came back with `batteryPercent: null`,
+  `uptimeSeconds: 0` and `reportedAt: 0`. `continuity_scan_number` now reads
+  numeric and boolean literals and rejects anything that is neither.
+- Fix a crash: the state builder wrote `"acOnline":%s` with an `unsigned`
+  argument, an integer where a pointer belongs, which segfaulted the broker
+  inside `vsnprintf` on the first received report. The field is a JSON token
+  now (`null`, `true`, `false`) and the loader parses that token.
+  `json_builder_append` is declared `format(printf, 2, 3)` so the compiler
+  stops this class of bug at build time instead of at runtime.
+- Add tests: the local report's observed values, its identity shape, the
+  runtime-path leak check, a peer report travelling and landing keyed by the
+  transport declaration with its numeric fields intact, replacement by a newer
+  report, a separate record per peer, and hostile documents refused without
+  changing the store.
+
+- Document the mDNS lifetime honestly: `reachable` means the discovery pass saw
+  the advertisement, not that a dial would succeed. An mDNS record can outlive
+  its publisher, so `peers` can report `reachable: true` while a later
+  `send --peer` on the same identifier reports `peer-unknown`. Only a successful
+  send claims a round trip.
+
+### Messages as an inbox capability (2026-09-26, `feature/ops-loop-3`)
+
+- Add the message capability. A message arrives under the declared MIME
+  `application/x-synapse-message+v1` carrying `{"kind","title","body"}` with
+  `kind` `text` or `url` and a body bounded at 4096 bytes; longer content is a
+  file transfer. The declared MIME is what selects the path, so a peer cannot
+  turn a binary capture into an inbox item without saying so.
+- Add `messages/v1`, `message-receive/v1` and `message-dismiss/v1`, plus the CLI
+  forms `messages`, `message dismiss <token>` and
+  `ntransport send --peer <id> --message --in <file>|--stdin [--url] [--title <label>]`.
+- Nothing is applied when a message arrives: no clipboard write, no file, no
+  command. A message survives until an explicit consented dismissal, because
+  reading a message does not remove it. The spool is deleted at receipt because
+  no apply path could ever consume it, and `bytes` reports the content length
+  rather than the size of the JSON document that carried it.
+- A message body is never taken from argv. A command-line argument is visible
+  in `/proc/<pid>/cmdline` to any local process and lands in persistent shell
+  history, which is the leak class the payload rule exists for; the body comes
+  from a file or standard input. `--title` is a presentation label, not the
+  payload.
+- Refusals are explicit: `message-kind` for a kind other than `text` or `url`,
+  `message-body` for an empty, oversized or control-character body,
+  `message-url` for a URL body without an authority separator, and
+  `message-too-large`. A hostile `kind` records nothing.
+- Fix the envelope scanner for empty values: the previous loop copied the first
+  byte unconditionally, so `"title":""` read its own closing quote as content
+  and continued into the next key, and an absent title came back as `",`. A
+  quote now terminates a value unless it was escaped, raw control characters
+  inside a string are rejected, and `/` is accepted as the legal JSON escape it
+  is.
+- Fix transport honesty: a reset or truncated chunk stream reported
+  `reason=none`, because the failure fallback only replaced an *empty* reason
+  and the buffer is initialised to `none`. The chunk loop now names its stage
+  (`chunk-frame`, `chunk-type`, `payload-write`) and the fallback treats
+  `none` as unset.
+- Fix the message spool: the payload descriptor is closed by the spool copy
+  before the classification runs, so reading it back reported `message-read`;
+  the document is now read from the spool file itself.
+- Add tests: an inbox record with clean title and body, no pending transfer
+  created, no orphan spool, consented dismissal through the live broker, a
+  declined dismissal changing nothing, oversized/control-character/non-URL/
+  missing-source bodies failing closed, the `transfer-` namespace refused by
+  `message dismiss`, and a hostile `kind` refused without being recorded.
+
+### Peer addressing by identifier (2026-09-26, `feature/ops-loop-3`)
+
+- Add the dial target to discovery: the mDNS resolver already received the
+  resolved address and the advertised port and threw both away (`(void)a;`,
+  `(void)port;`), so `peers/v1` could call a peer reachable without ever saying
+  where it was. `continuity_peer_record` now carries `address` and `port`, and
+  `peers/v1` emits them. They are reachability data, never identity, and are not
+  persisted: an address follows DHCP, the peer identifier does not.
+- Add `ntransport send --peer <id> --file <path> [--mime <mime>]`: a discovery
+  pass resolves the advertised target and dials it, so an operator names a peer
+  instead of a host and a port. The result echoes the target that was dialled.
+  Refusals are `peer-unknown`, `peer-unaddressable`, `invalid-peer-id` and
+  `discovery-unavailable`; a transport failure carries the socket stage. The
+  positional `send <host> <port> <file>` form is unchanged.
+- Prefer IPv4 as the dial target when a peer resolves on both families, and
+  never let an IPv6 result overwrite an IPv4 one, because the transport dials
+  IPv4 sockets and a link-local IPv6 answer is not a usable target. The client
+  now accepts an IPv6 literal in either send form.
+- Fix `display`: it carried the advertised service instance name, which is our
+  own fixed product string (`synapse-continuity`) and identifies nothing about
+  the machine. It is now the host's first DNS label, while `transport` keeps the
+  resolved host name.
+- Fix resolution-stage honesty: a refusal such as `peer-unknown` no longer
+  inherits whatever `errno` the avahi client left behind (`EAGAIN` was being
+  printed as the cause of a peer that was simply unknown).
+- Fix `instance_label`: it returned without writing when the name was absent,
+  leaving uninitialised stack bytes to be read as a value by the caller's
+  branch. `gcc -fanalyzer` and `scan-build` both flagged it; the buffer is now
+  always terminated.
+- Add tests: `--peer` fails closed for an unknown peer, a malformed identifier
+  and a missing `--file`, reports `errno=0` on a resolution refusal, and the
+  positional form still fails closed against a closed port.
+- Record physical acceptance on the lab LAN: `.157` binds its peer listener on
+  the already-permitted port 8000 (no firewall rule added, changed or removed),
+  `.155` resolves `peer-c2a4d3cde45a45fe` to `192.168.5.157:8000` and dials it
+  with `--peer`; a 29-byte text and a 65536-byte binary payload arrive with
+  byte-identical SHA-256 on both ends, `transfer accept` is honestly refused on
+  a Hyprland seat without a clipboard manager (`not-retained`) and the record
+  survives, and `transfer save` writes both payloads byte-exact.
+
 ### Broker-owned dispatch and payload descriptors (2026-09-24, `feature/ops-loop-2`)
 
 - Add the versioned broker request envelope `synapse.continuity.message/v1`:

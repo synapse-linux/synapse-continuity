@@ -49,13 +49,43 @@ extern const continuity_capability continuity_capabilities[CONTINUITY_CAPABILITY
 #define CONTINUITY_STATE_MAX_PLANS 16U
 #define CONTINUITY_STATE_MAX_ROUTES 32U
 #define CONTINUITY_STATE_MAX_TRANSFERS 16U
+#define CONTINUITY_STATE_MAX_MESSAGES 8U
 #define CONTINUITY_TRANSFER_MIME_LEN 64U
+/* A message is a small text or URL item addressed to the user, not a file.
+ * The wire payload is a JSON document under this declared MIME, so the
+ * receiver tells an inbox item from a clipboard write or a binary capture
+ * without guessing from the content. Bodies beyond this bound are a file
+ * transfer, which is the capability that already handles large payloads. */
+#define CONTINUITY_MESSAGE_MIME "application/x-synapse-message+v1"
+#define CONTINUITY_MESSAGE_KIND_LEN 8U
+#define CONTINUITY_MESSAGE_TITLE_LEN 128U
+#define CONTINUITY_MESSAGE_BODY_MAX 4096U
+/* A received message document is read from the payload file before it becomes
+ * a record. The cap is the body bound plus the fixed envelope, so a hostile
+ * peer cannot make the broker read an unbounded file into memory. */
+#define CONTINUITY_MESSAGE_DOC_MAX (CONTINUITY_MESSAGE_BODY_MAX + 512U)
+/* A device status report is a bounded self-description, not a log. It travels
+ * under its own declared MIME so a receiver can tell a status report from a
+ * file, a clipboard write or an inbox message without inspecting content. The
+ * document cap keeps a received record small enough to store in canonical
+ * state without a second file per peer. */
+#define SYNAPSE_NOTIFY_APP "synapse-continuity"
+#define CONTINUITY_DEVICE_MIME "application/x-synapse-device+v1"
+#define SYNAPSE_DEVICE_SCHEMA "synapse.continuity.device/v1"
+#define CONTINUITY_DEVICE_DOC_MAX 2048U
+#define CONTINUITY_STATE_MAX_PEER_STATUS 16U
+#define CONTINUITY_OS_LEN 96U
+#define CONTINUITY_KERNEL_LEN 64U
+#define CONTINUITY_BATTERY_STATUS_LEN 24U
 #define CONTINUITY_PEER_ID_LEN 48U
 #define CONTINUITY_FINGERPRINT_LEN 72U
 #define CONTINUITY_DISPLAY_LEN 128U
 #define CONTINUITY_CAPABILITY_LEN 48U
 #define CONTINUITY_DIRECTION_LEN 8U
 #define CONTINUITY_ADAPTER_LEN 32U
+/* A textual IP literal fits inside a conservative fixed buffer; the family is
+ * inferred from the value, never from a hostname. */
+#define CONTINUITY_ADDR_LEN 48U
 
 /* State model */
 typedef struct {
@@ -113,6 +143,55 @@ typedef struct {
     char trust[16];
 } continuity_transfer;
 
+/* A received message: an inbox item addressed to the user. Unlike a transfer
+ * it is not consumed by being shown, because reading a message does not remove
+ * it; it survives until dismissed, like a notification. The body is data, not
+ * a command: nothing in this record is executed, opened or written into a
+ * clipboard merely because a new message arrived. */
+typedef struct {
+    char id[32];
+    char peer[CONTINUITY_PEER_ID_LEN];
+    char kind[CONTINUITY_MESSAGE_KIND_LEN];
+    char title[CONTINUITY_MESSAGE_TITLE_LEN];
+    char body[CONTINUITY_MESSAGE_BODY_MAX + 1];
+    uint64_t bytes;
+    bool origin_proven;
+    char trust[16];
+    /* Presentation bookkeeping. A notification is not a consumption: the
+     * message survives dismissal regardless, and notifying twice is allowed
+     * because the first presentation may have expired unread. */
+    uint64_t notified_at;
+    uint32_t notify_id;
+} continuity_message;
+
+/* A device status report. Every field is a read-only observation of this
+ * machine: nothing here is a mutation, a capability claim or a trust claim. A
+ * value that cannot be observed is left empty or -1 rather than invented,
+ * because a fabricated battery percentage would be worse than an absent one.
+ * battery_percent is -1 when there is no battery and ac_online is -1 when the
+ * power source class is absent. */
+typedef struct {
+    char peer[CONTINUITY_PEER_ID_LEN];
+    char hostname[CONTINUITY_DISPLAY_LEN];
+    char os[CONTINUITY_OS_LEN];
+    char os_version[CONTINUITY_OS_LEN];
+    char kernel[CONTINUITY_KERNEL_LEN];
+    char arch[CONTINUITY_KERNEL_LEN];
+    char battery_status[CONTINUITY_BATTERY_STATUS_LEN];
+    int battery_percent;
+    int ac_online;
+    uint64_t uptime_seconds;
+    uint64_t mem_total_kb;
+    uint64_t mem_available_kb;
+    uint64_t reported_at;
+    bool origin_proven;
+    char trust[16];
+} continuity_device;
+
+/* The last report a peer chose to share. It is display data: self-declared,
+ * unverified, and replaced by a newer report from the same peer. */
+typedef continuity_device continuity_peer_status;
+
 typedef struct {
     uint64_t revision;
     bool mutation_enabled;
@@ -126,6 +205,10 @@ typedef struct {
     size_t route_count;
     continuity_transfer transfers[CONTINUITY_STATE_MAX_TRANSFERS];
     size_t transfer_count;
+    continuity_message messages[CONTINUITY_STATE_MAX_MESSAGES];
+    size_t message_count;
+    continuity_peer_status peer_status[CONTINUITY_STATE_MAX_PEER_STATUS];
+    size_t peer_status_count;
 } continuity_state;
 
 /* IPC framing */
@@ -216,9 +299,15 @@ int continuity_print_clipboard_loopback(const continuity_clipboard_loopback_repo
 
 typedef struct {
     char peer_id[CONTINUITY_PEER_ID_LEN];
+    /* The resolved mDNS host name: reachability data, not identity. */
     char transport[64];
+    /* The service instance name: the label an operator recognises. */
     char display[CONTINUITY_DISPLAY_LEN];
     char adapter[CONTINUITY_ADAPTER_LEN];
+    /* The advertised dial target. A peer with no address or port was seen but
+     * cannot be called, which the CLI reports instead of dialling a guess. */
+    char address[CONTINUITY_ADDR_LEN];
+    uint16_t port;
     bool reachable;
 } continuity_peer_record;
 
@@ -295,9 +384,17 @@ const char *continuity_native_peer_last_reason(void);
 int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap, char *mime_out, size_t mime_cap, int *payload_fd, uint64_t *len_out);
 int continuity_native_client_connect(const char *host, uint16_t port, const char *peer_id, int *payload_fd, uint64_t *len_out);
 int continuity_native_client_send(const char *host, uint16_t port, const char *peer_id, const char *in_path, const char *mime);
+/* Resolve a discovered peer's advertised dial target and send to it, so a
+ * caller names a peer instead of a host and a port. The resolved target is
+ * reported back even when the dial fails, so a refusal stays attributable. */
+int continuity_native_send_to_peer(const char *peer_id, const char *in_path, const char *mime,
+                                   char *address_out, size_t address_cap, uint16_t *port_out,
+                                   char *reason, size_t reason_cap);
 int continuity_native_peer_loopback(continuity_native_peer_loopback_report *report);
 int continuity_print_native_peer_loopback(const continuity_native_peer_loopback_report *report, output_format format);
 int continuity_print_peers_discovery(const continuity_peer_discovery *out, output_format format);
+int continuity_print_device(const continuity_device *device, output_format format);
+int continuity_print_peer_status(const continuity_state *state, output_format format);
 int continuity_print_routes(output_format format);
 
 /* Runtime overrides for test rigs: SYNAPSE_CONTINUITY_STATE_DIR isolates the
@@ -315,6 +412,34 @@ int continuity_state_sync_peers(continuity_state *state, const continuity_peer_d
 int continuity_state_add_transfer(continuity_state *state, const char *id, const char *peer, const char *mime,
                                   uint64_t bytes, const char *path);
 int continuity_state_find_transfer(const continuity_state *state, const char *id, continuity_transfer *out);
+/* Message queue: the same bounded, escaping-checked persistence as transfers.
+ * A message is added with its origin honesty flags carried from the transport
+ * (origin proven false, trust unattested) and removed only by explicit
+ * dismissal. */
+int continuity_state_add_message(continuity_state *state, const char *id, const char *peer, const char *kind,
+                                 const char *title, const char *body, uint64_t bytes, bool origin_proven,
+                                 const char *trust);
+int continuity_state_find_message(const continuity_state *state, const char *id, continuity_message *out);
+int continuity_state_remove_message(continuity_state *state, const char *id);
+/* Record that a message was presented by the session helper. The delivery
+ * itself happens outside the broker: only the fact and the identifier the
+ * notification daemon returned are stored here. */
+int continuity_state_mark_notified(continuity_state *state, const char *id, uint64_t when,
+                                   uint32_t notify_id);
+/* Store the latest self-reported status of a peer: one record per peer,
+ * replaced by a newer report, never appended into history. */
+int continuity_state_put_peer_status(continuity_state *state, const continuity_device *report);
+int continuity_state_find_peer_status(const continuity_state *state, const char *peer,
+                                      continuity_device *out);
+/* Probe this machine's read-only device status. Never mutates, never contacts
+ * a peer, and never claims a value it could not observe. */
+int continuity_device_probe(continuity_device *out);
+/* Serialise a report into the wire document, and parse one received from a
+ * peer. The writer omits fields that were not observed; the parser refuses a
+ * document whose schema or peer identifier is wrong and never infers a value
+ * a peer chose not to state. */
+int continuity_device_report_write(const continuity_device *device, char *out, size_t cap);
+int continuity_device_report_parse(const char *doc, size_t len, continuity_device *out);
 int continuity_state_remove_transfer(continuity_state *state, const char *id);
 /* Copy a captured payload to an operator-chosen destination without consuming
  * the pending record. */
@@ -347,6 +472,22 @@ int continuity_ipc_recv(int conn, uint8_t *buf, size_t cap, continuity_frame *fr
  * whitespace. Returns 0 on success. */
 int continuity_msg_string(const uint8_t *payload, size_t len, const char *key, char *out, size_t cap);
 int continuity_msg_bool(const uint8_t *payload, size_t len, const char *key, bool *value);
+/* Scan a JSON document for a string field, tolerating insignificant whitespace
+ * and rejecting a malformed document. Exported so a received message document
+ * is parsed under exactly the envelope rules, not a second parser. */
+int continuity_scan_string(const uint8_t *doc, size_t len, const char *key, char *out, size_t cap);
+/* Scan a JSON document for an unquoted numeric or boolean literal. A document
+ * mixes types deliberately - a device report writes numbers unquoted and a
+ * message writes strings quoted - so a single string scanner silently drops
+ * every numeric field, which is worse than refusing the document. */
+int continuity_scan_number(const uint8_t *doc, size_t len, const char *key, char *out, size_t cap);
+/* Present a desktop notification through the session bus. This is a session
+ * helper operation: the broker must not open a session bus, so this file is
+ * compiled into the CLI only. Reasons are fail-closed and attributable:
+ * no-session-bus, notify-daemon-absent, notify-timeout, notify-denied,
+ * notify-refused, notify-no-id. */
+int continuity_notify_present(const char *app_name, const char *icon, const char *summary,
+                              const char *body, uint32_t *id_out, char *reason, size_t reason_cap);
 
 /* A descriptor handed to the broker must be a bounded, write-sealed memfd.
  * Regular files, directories, sockets and pipes are refused. */

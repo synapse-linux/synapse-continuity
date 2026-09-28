@@ -20,10 +20,10 @@ session socket is present and the data-control manager can be reached.
 
 ```json
 {"schema":"synapse.continuity.peers/v1","discoveryEnabled":true,
- "reason":"native-synapse",
- "peers":[{"id":"peer-0808af4aefae4fa8","transport":"cachyos-x8664-2.local",
-           "display":"cachyos-x8664-2.local","adapter":"native-synapse",
-           "reachable":true}]}
+ "reason":"kdeconnect+native",
+ "peers":[{"id":"peer-c2a4d3cde45a45fe","transport":"cachyos-x8664-4.local",
+           "display":"cachyos-x8664-4","adapter":"native-synapse",
+           "address":"192.168.5.157","port":8000,"reachable":true}]}
 ```
 
 - `id` is the stable Synapse peer identity: `peer-` plus the machine identifier
@@ -33,10 +33,193 @@ session socket is present and the data-control manager can be reached.
   collide. A peer that advertises no `id=` is keyed by a hash and is reported
   with `adapter` `unknown-*` / `legacy-hostname-hash`; it is never presented as
   a verified Synapse peer.
-- `display` and `transport` are display-only. They are never identity.
+- `display` is the machine's first DNS label (`cachyos-x8664-4`), `transport`
+  is the resolved host name (`cachyos-x8664-4.local`). Neither is identity, and
+  neither is the advertised service instance name: that name is a fixed product
+  string (`synapse-continuity`) and identifies nothing about the machine.
+- `reachable` means the discovery pass saw the advertisement, not that a dial
+  would succeed. An mDNS record can outlive its publisher: the browser cache
+  and the record TTL keep a peer visible after its broker is gone, so `peers`
+  can report `reachable: true` while a later `send --peer` on the same
+  identifier reports `peer-unknown`. Nothing in this contract claims a live
+  round trip; only a successful send does.
+- `address` and `port` are the advertised dial target handed back by the mDNS
+  resolver: they are reachability data, never identity, and they are not
+  persisted, because an address follows DHCP while the peer identifier does
+  not. `port` is `0` and `address` empty when a peer was seen but never
+  resolved. - Every string field of an envelope is scanned with one rule: a `"` terminates
+  the value unless it was escaped, and an empty value is an empty string. An
+  earlier condition copied the first byte unconditionally, which made `"x":""`
+  read its own closing quote as content and continue into the following keys.
+  Raw control characters inside a string are rejected, because they must arrive
+  escaped; otherwise a newline could make one record look like two.
+- IPv4 is preferred when a peer resolves on both families: a
+  link-local IPv6 target is kept only when nothing better was resolved, and an
+  IPv6 never overwrites an IPv4.
 - `reason` is `native-synapse` when the discovery pass used the Synapse mDNS
-  service type, `kdeconnect` when only the KDE Connect service was visible, and
-  `disabled` when discovery is off.
+  service type, `kdeconnect` when only the KDE Connect service was visible,
+  `kdeconnect+native` when both were, and `disabled` when discovery is off.
+
+## `synapse.continuity.messages/v1`
+
+```json
+{"schema":"synapse.continuity.messages/v1","count":1,"messages":
+ [{"id":"message-1790543023-ca3e","peer":"peer-pc","kind":"url","title":"CI build",
+   "body":"https://example.com/build/42","bytes":28,"originProven":false,
+   "trust":"unattested"}]}
+```
+
+- A message is an inbox item addressed to the user, not a file and not a
+  clipboard write. It arrives under the declared MIME
+  `application/x-synapse-message+v1` carrying `{"kind","title","body"}`, where
+  `kind` is `text` or `url` and the body is bounded at 4096 bytes: longer
+  content is a file transfer, which is the capability that already handles
+  large payloads.
+- `bytes` is the length of the message content, not the size of the JSON
+  document that carried it.
+- Nothing is applied when a message arrives: no clipboard write, no file, no
+  command. It survives until an explicit consented `message dismiss`, because
+  reading a message does not remove it. The spool is removed at receipt, since
+  no later apply path could consume it.
+- `trust` and `originProven` come from the transport, never from the payload: a
+  peer cannot mark itself attested by writing fields into its own document.
+
+## `synapse.continuity.device/v1`
+
+```json
+{"schema":"synapse.continuity.device/v1","peer":"peer-0808af4aefae4fa8",
+ "hostname":"cachyos-x8664","os":"Arch Linux","kernel":"7.1.8-1-cachyos",
+ "arch":"x86_64","batteryPercent":100,"batteryStatus":"Full","acOnline":true,
+ "uptimeSeconds":3993556,"memTotalKb":131005376,"memAvailableKb":111801432,
+ "reportedAt":1790551826,"version":"0.1.0-alpha.1","read_only":true,
+ "originProven":false,"trust":"unattested"}
+```
+
+- This is read-only inventory of the local machine: no mutation, no provider
+  call, no session bus. `version` and `read_only` are added by the local
+  report; a document that travels to a peer carries the base fields only.
+- A field the probe could not observe is `null` in JSON and omitted in text,
+  never a placeholder. `batteryPercent` is `null` when there is no battery and
+  `acOnline` is `null` when the power source class is absent: an invented
+  battery percentage would be a false capability claim.
+- The power supply class is enumerated rather than a device name guessed,
+  because a laptop, a desktop and a virtual machine do not agree on one.
+- Unquoted numeric literals are scanned by `continuity_scan_number`, not by the
+  string scanner: a document mixes types deliberately, and a string-only parser
+  silently drops every number in the report without raising an error.
+
+## `synapse.continuity.peer-status/v1`
+
+```json
+{"schema":"synapse.continuity.peer-status/v1","count":1,"reports":
+ [{"schema":"synapse.continuity.device/v1","peer":"peer-pc",
+   "hostname":"cachyos-x8664","uptimeSeconds":3993478,"originProven":false,
+   "trust":"unattested"}]}
+```
+
+- `reports` are documents peers chose to share. They are self-declared and
+  unverified: `originProven` is false and `trust` is `unattested` for every
+  record, whatever the document itself claims.
+- A record is keyed by the identity the **transport** declared, never by the
+  identifier inside the document, so a report cannot choose which peer it is
+  stored under. One record per peer: a newer report replaces the older one,
+  because a report describes the machine as it is now.
+- A report older than the stored one is refused with `status-stale`. Without
+  that guard a replayed or timestamp-less document could empty a current record.
+  Other refusals are `status-document` (wrong schema or an unreadable
+  document), `status-too-large` and `status-read`.
+- Because the transport is still unauthenticated, any peer that declares an
+  identifier can replace the report stored under it. This is the trust gap
+  pairing removes; it is not hidden by presenting an unverified report as a
+  verified one.
+
+## Broker command parameters
+
+`daemon <command> [<params-json>]` sends a versioned request with an optional
+parameter body. Parameters are machine fields — identifiers, consent, paths,
+ports, counts — never payload content, so passing them does not place payload
+bytes in argv. A command that requires a parameter and does not receive one is
+refused with `id-required`, `consent-required`, `path-required` and friends
+rather than defaulting.
+
+## `synapse.continuity.message-receive/v1`
+
+```json
+{"schema":"synapse.continuity.message-receive/v1","id":"message-1790543023-ca4d",
+ "peer":"peer-pc","kind":"text","bytes":22,"trust":"unattested","originProven":false}
+```
+
+A refusal is explicit and recorded on the daemon side: `message-kind` (a kind
+other than `text` or `url`), `message-body` (empty, oversized or containing
+control characters other than tab and newline), `message-url` (a `url` body
+without an authority separator) and `message-too-large`. A hostile `kind` is
+refused without recording anything.
+
+## `synapse.continuity.message-notify/v1`
+
+```json
+{"schema":"synapse.continuity.message-notify/v1","id":"message-1790553492-a800",
+ "notified":true,"notifyId":1465,"notifiedBy":"session","recordedBy":"broker"}
+```
+
+- `notifiedBy` is always `session`: the presentation goes to
+  `org.freedesktop.Notifications` on the user session bus, which the broker must
+  not open. The CLI is the session helper. This is a desktop-session mutation,
+  so it happens only when the operator names the message: an arriving message is
+  never presented automatically, and presenting does not consume the record.
+- `recordedBy` is `broker` or `direct`, the same distinction as `appliedBy` and
+  `savedBy`: the broker stores the fact when it owns the state document.
+- `notifyId` is the identifier the notification daemon assigned. A reply
+  without one is reported as `notify-no-id`, because a presentation that cannot
+  be correlated is not a delivery.
+- Refusals are attributable: `no-session-bus`, `notify-daemon-absent`,
+  `notify-timeout`, `notify-denied`, `notify-refused`, `notify-no-id`. When the
+  notification is already on screen and only the recording fails, the message
+  says so instead of claiming the presentation failed.
+- `messages/v1` carries `notifiedAt` and `notifyId` for the same reason as
+  `transfers/v1` carries `appliedBy`: an operator needs to see what the session
+  has already shown.
+
+## `synapse.continuity.message-dismiss/v1`
+
+```json
+{"schema":"synapse.continuity.message-dismiss/v1","id":"message-1790543023-ca4d",
+ "dismissed":true,"dismissedBy":"broker"}
+```
+
+`dismissedBy` is `broker` or `direct` for the same reason as `appliedBy` and
+`savedBy`: when a broker owns the state document it applies the dismissal, and
+a refusal by a live broker is final.
+
+## `synapse.continuity.peer-send/v1` (dial-by-peer)
+
+`ntransport send --peer <id> --file <path> [--mime <mime>]` resolves the peer
+through a discovery pass and dials its advertised target, so an operator names
+a peer instead of a host and a port. The document echoes what was dialled:
+
+```json
+{"schema":"synapse.continuity.peer-send/v1","sent":true,
+ "peer":"peer-c2a4d3cde45a45fe","address":"192.168.5.157","port":8000,
+ "mime":"application/octet-stream"}
+```
+
+A refusal is attributable and never a guess. `reason` is `peer-unknown` when the
+identifier is not in the discovery pass, `peer-unaddressable` when it was seen
+without a dial target, `invalid-peer-id` before an identifier is used at all, and
+`discovery-unavailable` when the pass itself failed; a transport failure carries
+the socket stage reason (`peer-refused`, `connection-refused`, `handshake-timeout`,
+…). `ntransport send --peer <id> --message --in <file>` (or `--stdin`) sends a
+message: the body is read from a file or standard input and **never from
+argv**, because a command-line argument is visible in `/proc/<pid>/cmdline` to
+any local process and lands in the user's persistent shell history. `--title`
+is a short presentation label, not the payload. The message form dials either
+by peer identifier or by the positional host and port form.
+
+A resolution-stage refusal sets `errno` to 0: it is not a syscall failure,
+and the CLI prints `errno`, so inheriting whatever the avahi client left behind
+would blame the socket for a peer that was simply unknown. The positional form
+`ntransport send <host> <port> <file>` is unchanged and still accepts an IPv4 or
+IPv6 literal.
 
 ## `synapse.continuity.state/v1`
 

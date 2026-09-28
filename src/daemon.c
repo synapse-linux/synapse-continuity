@@ -91,6 +91,18 @@ static bool token_ok(const char *token) {
     return true;
 }
 
+static bool message_token_ok(const char *token) {
+    if (!token || !*token) return false;
+    size_t len = strnlen(token, 64);
+    if (len == 0 || len >= 64) return false;
+    for (size_t i = 0; i < len; i++) {
+        char ch = token[i];
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.')) return false;
+        if (ch == '.' && (i == 0 || token[i - 1] == '.' || (i + 1 < len && token[i + 1] == '.'))) return false;
+    }
+    return strncmp(token, "message-", 8) == 0;
+}
+
 /* Apply a captured payload into the seat. The broker owns the state document
  * and the payload spool, so the apply path lives here rather than in a client
  * that would otherwise re-open a file it does not own. */
@@ -169,6 +181,56 @@ static int broker_write_clipboard_fd(int payload_fd, const char *mime) {
      * code is derived from it rather than from a transport-level status. */
     (void)rc;
     return continuity_print_clipboard(&status, OUTPUT_JSON);
+}
+
+static int broker_list_messages(void) {
+    char state_path[SYNAPSE_PATH_MAX];
+    if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+        print_error(stdout, "state-path");
+        return 0;
+    }
+    continuity_state state;
+    if (continuity_state_load_or_init(&state, state_path) != 0) {
+        print_error(stdout, "state-load");
+        return 0;
+    }
+    printf("{\"schema\":\"synapse.continuity.messages/v1\",\"count\":%zu,\"messages\":[",
+           state.message_count);
+    for (size_t i = 0; i < state.message_count; i++) {
+        if (i) fputc(',', stdout);
+        fputc('{', stdout);
+        synapse_json_string(stdout, "id");
+        fputc(':', stdout);
+        synapse_json_string(stdout, state.messages[i].id);
+        fputc(',', stdout);
+        synapse_json_string(stdout, "peer");
+        fputc(':', stdout);
+        synapse_json_string(stdout, state.messages[i].peer);
+        fputc(',', stdout);
+        synapse_json_string(stdout, "kind");
+        fputc(':', stdout);
+        synapse_json_string(stdout, state.messages[i].kind);
+        fputc(',', stdout);
+        synapse_json_string(stdout, "title");
+        fputc(':', stdout);
+        synapse_json_string(stdout, state.messages[i].title);
+        fputc(',', stdout);
+        synapse_json_string(stdout, "body");
+        fputc(':', stdout);
+        synapse_json_string(stdout, state.messages[i].body);
+        printf(",\"bytes\":%llu,", (unsigned long long)state.messages[i].bytes);
+        printf(",\"originProven\":%s,", state.messages[i].origin_proven ? "true" : "false");
+        synapse_json_string(stdout, "trust");
+        fputc(':', stdout);
+        synapse_json_string(stdout, state.messages[i].trust[0] ? state.messages[i].trust : "unattested");
+        printf(",\"notifiedAt\":%llu,\"notifyId\":%u",
+               (unsigned long long)state.messages[i].notified_at,
+               (unsigned)state.messages[i].notify_id);
+        fputc('}', stdout);
+    }
+    printf("]}\n");
+    fflush(stdout);
+    return 0;
 }
 
 static int broker_list_transfers(void) {
@@ -295,6 +357,120 @@ static int dispatch_message(const uint8_t *payload, size_t len, int fd) {
         return 0;
     }
     if (strcmp(command, "transfer.list") == 0) return broker_list_transfers();
+    if (strcmp(command, "message.notify") == 0) {
+        char id[64];
+        char raw[32];
+        if (continuity_msg_string(payload, len, "id", id, sizeof(id)) != 0) {
+            print_error(stdout, "id-required");
+            return 0;
+        }
+        if (!message_token_ok(id)) {
+            print_error(stdout, "invalid-token");
+            return 0;
+        }
+        /* The notification itself was presented by the session helper; the
+         * broker records the fact and the identifier the daemon returned. */
+        uint32_t notify_id = 0;
+        if (continuity_scan_number(payload, len, "notifyId", raw, sizeof(raw)) == 0)
+            notify_id = (uint32_t)strtoul(raw, NULL, 10);
+        char state_path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+            print_error(stdout, "state-path");
+            return 0;
+        }
+        continuity_state st;
+        if (continuity_state_load_or_init(&st, state_path) != 0) {
+            print_error(stdout, "state-load");
+            return 0;
+        }
+        continuity_message msg;
+        if (continuity_state_find_message(&st, id, &msg) != 0) {
+            print_error(stdout, "unknown-message");
+            return 0;
+        }
+        if (continuity_state_mark_notified(&st, id, (uint64_t)time(NULL), notify_id) != 0) {
+            print_error(stdout, "notify-record");
+            return 0;
+        }
+        if (continuity_state_save(&st, state_path) != 0) {
+            print_error(stdout, "state-save");
+            return 0;
+        }
+        printf("{\"schema\":\"synapse.continuity.message-notify/v1\",\"id\":\"%s\","
+               "\"notified\":true,\"notifyId\":%u,\"notifiedBy\":\"session\","
+               "\"recordedBy\":\"broker\"}\n", id, (unsigned)notify_id);
+        fflush(stdout);
+        return 0;
+    }
+
+    if (strcmp(command, "device") == 0) {
+        continuity_device device;
+        if (continuity_device_probe(&device) != 0) {
+            print_error(stdout, "device-probe");
+            return 0;
+        }
+        return continuity_print_device(&device, OUTPUT_JSON);
+    }
+    if (strcmp(command, "peers.status") == 0) {
+        char state_path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+            print_error(stdout, "state-path");
+            return 0;
+        }
+        continuity_state st;
+        if (continuity_state_load_or_init(&st, state_path) != 0) {
+            print_error(stdout, "state-load");
+            return 0;
+        }
+        return continuity_print_peer_status(&st, OUTPUT_JSON);
+    }
+
+    if (strcmp(command, "messages") == 0) return broker_list_messages();
+    if (strcmp(command, "message.dismiss") == 0) {
+        char id[64];
+        char consent[16];
+        if (continuity_msg_string(payload, len, "id", id, sizeof(id)) != 0) {
+            print_error(stdout, "id-required");
+            return 0;
+        }
+        if (continuity_msg_string(payload, len, "consent", consent, sizeof(consent)) != 0 ||
+            strcmp(consent, "confirmed") != 0) {
+            print_error(stdout, "consent-required");
+            return 0;
+        }
+        if (!message_token_ok(id)) {
+            print_error(stdout, "invalid-token");
+            return 0;
+        }
+        char state_path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+            print_error(stdout, "state-path");
+            return 0;
+        }
+        continuity_state st;
+        if (continuity_state_load_or_init(&st, state_path) != 0) {
+            print_error(stdout, "state-load");
+            return 0;
+        }
+        continuity_message msg;
+        if (continuity_state_find_message(&st, id, &msg) != 0) {
+            print_error(stdout, "unknown-message");
+            return 0;
+        }
+        if (continuity_state_remove_message(&st, id) != 0) {
+            print_error(stdout, "dismiss-failed");
+            return 0;
+        }
+        if (continuity_state_save(&st, state_path) != 0) {
+            print_error(stdout, "state-save");
+            return 0;
+        }
+        printf("{\"schema\":\"synapse.continuity.message-dismiss/v1\",\"id\":\"%s\","
+               "\"dismissed\":true,\"dismissedBy\":\"broker\"}\n", id);
+        fflush(stdout);
+        return 0;
+    }
+
 
     for (int i = 0; legacy[i]; i++)
         if (strcmp(command, legacy[i]) == 0) allowed = true;
@@ -371,6 +547,141 @@ static int mkdir_p(const char *path) {
         }
     }
     if (mkdir(tmp, 0700) != 0 && errno != EEXIST) return -1;
+    return 0;
+}
+
+/* Turn a spooled message payload into an inbox record. The declared MIME is
+ * what selects this path, so a peer cannot smuggle a message claim into a
+ * binary transfer without declaring the message MIME. The document is parsed
+ * under the envelope rules (insignificant whitespace tolerated, malformed
+ * document rejected) and every field is bounded: a message body is data that
+ * is never executed, opened or written into a clipboard by its arrival. */
+static int record_peer_message(uint64_t len, const char *peer_id, const char *pending,
+                               const char *state_path) {
+#define MSG_FAIL(reason_text) do { \
+        fprintf(stderr, "synapse-continuityd: message receive failed reason=%s\n", (reason_text)); \
+        unlink(pending); \
+        return -1; \
+    } while (0)
+    if (len == 0 || len > CONTINUITY_MESSAGE_DOC_MAX) MSG_FAIL("message-too-large");
+    /* The payload descriptor is closed by the spool copy above, so the
+     * document is read back from the spool file itself: same bytes, owned by
+     * this process in a 0600 file inside a 0700 directory. */
+    char doc[CONTINUITY_MESSAGE_DOC_MAX + 1];
+    int dfd = open(pending, O_RDONLY);
+    if (dfd < 0) MSG_FAIL("message-read");
+    ssize_t got = read(dfd, doc, sizeof(doc) - 1);
+    close(dfd);
+    if (got < 0 || (size_t)got != (size_t)len) MSG_FAIL("message-read");
+    doc[got] = '\0';
+
+    const uint8_t *bytes = (const uint8_t *)doc;
+    char kind[CONTINUITY_MESSAGE_KIND_LEN];
+    char body[CONTINUITY_MESSAGE_BODY_MAX + 1];
+    char title[CONTINUITY_MESSAGE_TITLE_LEN];
+    if (continuity_scan_string(bytes, (size_t)got, "kind", kind, sizeof(kind)) != 0) MSG_FAIL("message-kind");
+    if (continuity_scan_string(bytes, (size_t)got, "body", body, sizeof(body)) != 0) MSG_FAIL("message-body");
+    if (continuity_scan_string(bytes, (size_t)got, "title", title, sizeof(title)) != 0) {
+        /* A title is presentation context, so an absent one is legitimate. It
+         * has to be an absent key, not a malformed document: the scanner
+         * returns -1 for both, and a hostile document must not pass. */
+        if (strstr(doc, "\"title\":") == NULL) title[0] = '\0';
+        else MSG_FAIL("message-title");
+    }
+
+    if (strcmp(kind, "text") != 0 && strcmp(kind, "url") != 0) MSG_FAIL("message-kind");
+    if (body[0] == '\0') MSG_FAIL("message-body");
+    if (strnlen(body, CONTINUITY_MESSAGE_BODY_MAX + 1) > CONTINUITY_MESSAGE_BODY_MAX) MSG_FAIL("message-body");
+    /* Control characters have no place in a message body: a tab and a newline
+     * are legitimate text, anything else (escape, bell, NUL-injection) is a
+     * hostile string that must not reach a presentation surface. */
+    for (const char *c = body; *c; c++) {
+        unsigned char ch = (unsigned char)*c;
+        if (ch < 0x20u && ch != '\n' && ch != '\t') MSG_FAIL("message-body");
+    }
+    /* A URL body is data, never fetched. Requiring the authority separator is
+     * not a URI parser, it is a check that the sender meant what the kind says. */
+    if (strcmp(kind, "url") == 0 && strstr(body, "://") == NULL) MSG_FAIL("message-url");
+
+    char state_path_copy[SYNAPSE_PATH_MAX];
+    snprintf(state_path_copy, sizeof(state_path_copy), "%s", state_path);
+    continuity_state st;
+    if (continuity_state_load_or_init(&st, state_path_copy) != 0) MSG_FAIL("state-load");
+
+    unsigned seed = ((unsigned)time(NULL) << 1) ^ (unsigned)getpid() ^ (unsigned)len;
+    char id[64];
+    snprintf(id, sizeof(id), "message-%llu-%04x", (unsigned long long)time(NULL), seed & 0xFFFFu);
+
+    /* Origin honesty is carried from the transport, never claimed by the peer:
+     * the native transport reports unproven and unattested until pairing. */
+    /* bytes is the message content, not the JSON document that carried it:
+     * an operator reading an inbox wants to know how long the message is. */
+    if (continuity_state_add_message(&st, id, peer_id, kind, title, body, (uint64_t)strlen(body), false,
+                                     "unattested") != 0)
+        MSG_FAIL("message-add");
+    if (continuity_state_save(&st, state_path_copy) != 0) MSG_FAIL("state-save");
+
+    /* The spool is removed immediately: a message has no apply path that could
+     * later consume the file, so keeping it would retain remote content in the
+     * state directory without any record pointing at it. */
+    if (unlink(pending) != 0) fprintf(stderr, "synapse-continuityd: message spool unlink failed errno=%d (%s)\n",
+                                      errno, strerror(errno));
+
+    printf("{\"schema\":\"synapse.continuity.message-receive/v1\",\"id\":\"%s\",\"peer\":\"%s\","
+           "\"kind\":\"%s\",\"bytes\":%llu,\"trust\":\"unattested\",\"originProven\":false}\n",
+           id, peer_id, kind, (unsigned long long)len);
+    fflush(stdout);
+    return 0;
+}
+
+/* Store a status report a peer chose to share. The document is parsed under
+ * the envelope rules and the report replaces any older one from the same peer
+ * identifier: a status document describes the machine as it is now, so
+ * keeping history would present stale values as current. Every field stays
+ * untrusted display data, and origin honesty comes from the transport. */
+static int record_peer_status(uint64_t len, const char *peer_id, const char *pending,
+                              const char *state_path) {
+#define STATUS_FAIL(reason_text) do { \
+        fprintf(stderr, "synapse-continuityd: status receive failed reason=%s\n", (reason_text)); \
+        unlink(pending); \
+        return -1; \
+    } while (0)
+    if (len == 0 || len > CONTINUITY_DEVICE_DOC_MAX) STATUS_FAIL("status-too-large");
+    char doc[CONTINUITY_DEVICE_DOC_MAX + 1];
+    int dfd = open(pending, O_RDONLY);
+    if (dfd < 0) STATUS_FAIL("status-read");
+    ssize_t got = read(dfd, doc, sizeof(doc) - 1);
+    close(dfd);
+    if (got < 0 || (size_t)got != (size_t)len) STATUS_FAIL("status-read");
+    doc[got] = '\0';
+
+    continuity_device report;
+    if (continuity_device_report_parse(doc, (size_t)got, &report) != 0) STATUS_FAIL("status-document");
+    /* The report is keyed by the identity the transport declared, not by the
+     * identifier the document chose to carry: a report must not be able to
+     * rename the peer it is stored under, and a fixture or a single-host rig
+     * that names a stand-in on the handshake must not be refused for writing
+     * its own machine identifier in the body. The document value stays
+     * visible as data, and the parser has already bounded it. */
+    snprintf(report.peer, sizeof(report.peer), "%s", peer_id);
+
+    char path_copy[SYNAPSE_PATH_MAX];
+    snprintf(path_copy, sizeof(path_copy), "%s", state_path);
+    continuity_state st;
+    if (continuity_state_load_or_init(&st, path_copy) != 0) STATUS_FAIL("state-load");
+    if (continuity_state_put_peer_status(&st, &report) != 0) STATUS_FAIL("status-stale");
+    if (continuity_state_save(&st, path_copy) != 0) STATUS_FAIL("state-save");
+
+    /* The spool is removed: a stored report is the record, and nothing later
+     * could consume the file. */
+    if (unlink(pending) != 0)
+        fprintf(stderr, "synapse-continuityd: status spool unlink failed errno=%d (%s)\n", errno,
+                strerror(errno));
+
+    printf("{\"schema\":\"synapse.continuity.device-receive/v1\",\"peer\":\"%s\",\"bytes\":%llu,"
+           "\"hostname\":\"%s\",\"trust\":\"unattested\",\"originProven\":false}\n",
+           peer_id, (unsigned long long)len, report.hostname);
+    fflush(stdout);
     return 0;
 }
 
@@ -459,6 +770,16 @@ static int handle_native_peer(int peer, uint8_t *buf, size_t cap) {
         unlink(pending);
         return -1;
     }
+    /* A message is an inbox item, not a payload awaiting apply: the declared
+     * MIME selects this path, the record replaces the spool, and the rest of
+     * the transfer machinery (consent, apply, save) does not apply to it. */
+    if (strcmp(mime, CONTINUITY_MESSAGE_MIME) == 0) {
+        /* pfd is already closed by the spool copy; the branch works on the
+         * spooled file only. */
+        return record_peer_message(len, peer_id, pending, state_path);
+    }
+    if (strcmp(mime, CONTINUITY_DEVICE_MIME) == 0)
+        return record_peer_status(len, peer_id, pending, state_path);
     /* The declared MIME is stored so consent can show what will be applied and
      * so the apply path can validate it. A remote peer's own identifier is
      * display data; origin remains unproven until pairing lands. */

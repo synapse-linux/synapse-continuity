@@ -16,6 +16,7 @@
 #include <avahi-common/malloc.h>
 #include <avahi-common/strlst.h>
 #include <avahi-common/timeval.h>
+#include <avahi-common/address.h>
 
 #define NDISCOVERY_SERVICE_TYPE "_synapse-continuity._tcp"
 #define NDISCOVERY_MAX_PEERS 16U
@@ -70,11 +71,31 @@ typedef struct {
     continuity_peer_discovery *out;
 } disc_ctx;
 
-static void record_peer(continuity_peer_discovery *out, const char *identity, const char *host, const char *service) {
+/* The service instance name ends with ".local" (or a search domain); the label
+ * an operator recognises is the first label, so it is cut at the first dot. */
+static void instance_label(const char *service, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    /* The caller branches on the first byte, so the buffer is always a
+     * terminated string: an absent or empty name yields an empty label rather
+     * than leaving uninitialised stack bytes to be read as a value. */
+    out[0] = '\0';
+    if (!service || !*service) return;
+    size_t w = 0;
+    for (const char *c = service; *c && w + 1 < cap; c++) {
+        if (*c == '.') break;
+        out[w++] = *c;
+    }
+    out[w] = '\0';
+}
+
+static void record_peer(continuity_peer_discovery *out, const char *identity, const char *host,
+                        const char *service, const char *address, uint16_t port) {
     if (!out || out->count >= NDISCOVERY_MAX_PEERS) return;
     char peer_id[CONTINUITY_PEER_ID_LEN];
     char display[CONTINUITY_DISPLAY_LEN];
     char transport[64];
+    char label[CONTINUITY_DISPLAY_LEN];
+    instance_label(service, label, sizeof(label));
 
     if (identity && identity[0] && identity_charset_ok(identity)) {
         /* A service advertised by this very machine resolves locally too. It is
@@ -85,7 +106,14 @@ static void record_peer(continuity_peer_discovery *out, const char *identity, co
             strcmp(identity, self_id) == 0) return;
         snprintf(peer_id, sizeof(peer_id), "%s", identity);
         snprintf(transport, sizeof(transport), "%.63s", host && *host ? host : service);
-        snprintf(display, sizeof(display), "%.127s", host && *host ? host : service);
+        /* The display label has to identify the machine. Our own service
+         * instance name is a fixed product string ("synapse-continuity"), so it
+         * says nothing about which peer this is; the host's first DNS label is
+         * what the operator recognises. */
+        char host_label[CONTINUITY_DISPLAY_LEN];
+        instance_label(host, host_label, sizeof(host_label));
+        snprintf(display, sizeof(display), "%.127s",
+                 host_label[0] ? host_label : (label[0] ? label : (host && *host ? host : service)));
     } else {
         /* Fallback for a peer that advertises without an identity: keep the
          * opaque id derived from the display name, but never claim it as the
@@ -94,11 +122,24 @@ static void record_peer(continuity_peer_discovery *out, const char *identity, co
         snprintf(key, sizeof(key), "%.63s", host && *host ? host : service);
         snprintf(peer_id, sizeof(peer_id), "peer-%08llx", (unsigned long long)stable_hash(key));
         snprintf(transport, sizeof(transport), "%s", key);
-        snprintf(display, sizeof(display), "%s", key);
+        snprintf(display, sizeof(display), "%s", label[0] ? label : key);
     }
 
+    /* An address is only useful if something can dial it, and the transport
+     * speaks IPv4 sockets today. When a peer resolves on both families the
+     * resolver hands us one callback per family, so an IPv4 target upgrades an
+     * existing IPv6-only record and an IPv6 never overwrites an IPv4. */
+    bool address_is_ipv4 = address && *address && strchr(address, ':') == NULL;
     for (size_t i = 0; i < out->count; i++) {
-        if (strcmp(out->peers[i].peer_id, peer_id) == 0) return;
+        if (strcmp(out->peers[i].peer_id, peer_id) != 0) continue;
+        if (address_is_ipv4 && out->peers[i].address[0] && strchr(out->peers[i].address, ':')) {
+            snprintf(out->peers[i].address, sizeof(out->peers[i].address), "%s", address);
+            out->peers[i].port = port;
+        } else if (!out->peers[i].address[0] && address && *address) {
+            snprintf(out->peers[i].address, sizeof(out->peers[i].address), "%s", address);
+            out->peers[i].port = port;
+        }
+        return;
     }
     continuity_peer_record *peer = &out->peers[out->count++];
     memset(peer, 0, sizeof(*peer));
@@ -106,6 +147,11 @@ static void record_peer(continuity_peer_discovery *out, const char *identity, co
     snprintf(peer->transport, sizeof(peer->transport), "%s", transport);
     snprintf(peer->display, sizeof(peer->display), "%s", display);
     snprintf(peer->adapter, sizeof(peer->adapter), "%s", "native-synapse");
+    /* The resolved address and advertised port are the dial target. They are
+     * reachability data and never identity, and they are not persisted: an
+     * address follows DHCP, while the peer identifier does not. */
+    if (address && *address) snprintf(peer->address, sizeof(peer->address), "%s", address);
+    peer->port = port;
     peer->reachable = true;
 }
 
@@ -125,9 +171,16 @@ static void resolver_cb(AvahiServiceResolver *r, AvahiIfIndex interface, AvahiPr
         bool has_identity = txt_identity(txt, identity, sizeof(identity));
         char resolved[CONTINUITY_DISPLAY_LEN];
         snprintf(resolved, sizeof(resolved), "%.127s", host_name && *host_name ? host_name : "");
-        /* The resolved port is transport reachability data, never identity. */
-        (void)port;
-        record_peer(ctx->out, has_identity ? identity : NULL, resolved, name);
+        /* The resolved address and port are transport reachability data, never
+         * identity. They were already published by the peer and handed to us by
+         * the resolver; discarding them left the operator dialling by hand. */
+        char address[CONTINUITY_ADDR_LEN];
+        address[0] = '\0';
+        /* UNSPEC means "all families", not a concrete address, so only a family
+         * we can print becomes a dial target. */
+        if (a && (a->proto == AVAHI_PROTO_INET || a->proto == AVAHI_PROTO_INET6))
+            avahi_address_snprint(address, sizeof(address), a);
+        record_peer(ctx->out, has_identity ? identity : NULL, resolved, name, address, port);
     }
     avahi_service_resolver_free(r);
 }

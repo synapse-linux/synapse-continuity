@@ -65,6 +65,55 @@ explicit confirmation. One adapter may automatically own a capability for one
 peer and direction. Missing origin metadata disables automatic fan-out instead
 of guessing.
 
+## Messages
+
+A message is a separate capability from a file transfer and from the
+clipboard, and it is deliberately the weakest one: it can only put a bounded
+text or URL item into an inbox. Nothing is applied on arrival. The reason for
+the separate MIME is that the receiver must be able to tell an inbox item from
+a clipboard write or a binary capture without inspecting content, and the
+reason the body never comes from argv is that argv is world-readable through
+`/proc/<pid>/cmdline` and lands in shell history. The spool is deleted at
+receipt because no apply path could ever consume it, and dismissal is consented
+because it destroys something the user may still want to read.
+
+## Peer addressing
+
+Discovery resolves the advertised service and keeps the address and port the
+resolver already handed us. Before this, both were discarded (`(void)a;`,
+`(void)port;`), so `peers/v1` could report a peer as reachable without ever
+saying where it was: every send needed a hand-typed host and port, and a
+filtered host could not be reached at all. `ntransport send --peer <id>` now
+dials the advertised target, and a peer without one is reported as
+`peer-unaddressable` instead of dialed at a guess. The dial target is
+reachability data: it is never identity, it is never persisted, and IPv4 wins
+when a peer resolves on both families.
+
+## Device status
+
+`device` is read-only inventory of the local machine and `peers status` shows
+what peers have chosen to share. The report never mutates, never contacts a
+peer and never opens a session bus, and a value the probe could not observe
+stays absent instead of becoming a placeholder: a fabricated battery reading
+would be a false capability claim. A peer report is keyed by the identity the
+transport declared rather than the identifier the document carries, and a report
+older than the stored one is refused, so a replay cannot empty a current record.
+The report is not authenticated yet, which is stated in the contract rather than
+dressed up as verification.
+
+## Notifications
+
+An inbox message is presented by the session helper through
+`org.freedesktop.Notifications`, never by the broker: the broker owns state and
+policy and must not open a session bus, and `src/notify.c` is compiled into the
+CLI only, so the boundary is enforced by the build rather than by a comment.
+Presentation is never automatic — an arriving message is not shown until the
+operator names it — and it does not consume the record, because a notification
+that expired unread is not a message that was read. The broker records the fact
+and the identifier the daemon returned; if the notification is on screen and only
+the recording fails, that is reported as a recording failure rather than as a
+failed presentation.
+
 ## Clipboard backend protocol
 
 The local Wayland clipboard backend is a first-party capability, not a third-party
@@ -103,7 +152,8 @@ surfaces:
   payload bytes through a sealed `memfd`; a write is reported successful only
   when the compositor actually pulled the payload;
 - native peer discovery and advertisement over mDNS/Avahi, keyed on the machine
-  identifier carried in the TXT record;
+  identifier carried in the TXT record, and now carrying the resolved dial
+  target (`address`, `port`) so a peer can be addressed by identifier;
 - an opt-in broker peer listener (`--tcp-port`, loopback by default) that
   captures a declared MIME and exact byte count into a `0600` payload file and
   requires explicit consent before applying it;

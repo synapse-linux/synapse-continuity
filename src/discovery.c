@@ -152,7 +152,16 @@ int continuity_print_peers_discovery(const continuity_peer_discovery *out, outpu
             synapse_json_string(stdout, "adapter");
             fputc(':', stdout);
             synapse_json_string(stdout, out->peers[i].adapter);
-            printf(",\"reachable\":%s", out->peers[i].reachable ? "true" : "false");
+            fputc(',', stdout);
+            /* The dial target. It is reachability data, never identity, and it
+             * is absent when the peer was seen but never resolved. */
+            synapse_json_string(stdout, "address");
+            fputc(':', stdout);
+            synapse_json_string(stdout, out->peers[i].address);
+            printf(",\"port\":%u,", (unsigned)out->peers[i].port);
+            synapse_json_string(stdout, "reachable");
+            fputc(':', stdout);
+            printf("%s", out->peers[i].reachable ? "true" : "false");
             fputc('}', stdout);
         }
         fputs("]}\n", stdout);
@@ -161,7 +170,9 @@ int continuity_print_peers_discovery(const continuity_peer_discovery *out, outpu
     printf("discovery: %s (%s)\n", out->enabled ? "enabled" : "disabled", out->reason);
     printf("peers: %zu\n", out->count);
     for (size_t i = 0; i < out->count; i++)
-        printf("  %s [%s] %s via %s\n", out->peers[i].peer_id, out->peers[i].transport, out->peers[i].display,
-               out->peers[i].adapter);
+        printf("  %s [%s] %s via %s at %s:%u\n", out->peers[i].peer_id, out->peers[i].transport,
+               out->peers[i].display, out->peers[i].adapter,
+               out->peers[i].address[0] ? out->peers[i].address : "-",
+               (unsigned)out->peers[i].port);
     return 0;
 }

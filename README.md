@@ -65,6 +65,7 @@ build/synapse-continuity advertise [--port <n>]      # refuses port 0
 build/synapse-continuity ntransport <loopback|tcploopback|peerloop>
 build/synapse-continuity ntransport serve --out <file> [--port <n>]
 build/synapse-continuity ntransport send <host> <port> <file> [--mime <mime>]
+build/synapse-continuity ntransport send --peer <id> --file <path> [--mime <mime>]
 build/synapse-continuity transfer pending [--format text|json]
 build/synapse-continuity transfer accept <token>
 build/synapse-continuity transfer save <token> --out <file>
@@ -88,6 +89,27 @@ compositor from the client. A text seat does not retain `application/octet-strea
 so `transfer save` is the honest destination for a binary payload: it copies
 with `O_EXCL` and mode `0600`, refuses an existing destination, and does not
 consume the pending record.
+
+`message notify <token>` shows an inbox item through the desktop session bus.
+It is done by the session helper and never by the broker, it is never automatic,
+and it does not consume the record.
+
+`device` reports this machine as read-only inventory (platform, kernel,
+uptime, memory, battery where one exists) and `peers status` shows the status
+documents peers chose to share. A value that could not be observed is reported
+as absent, never as a placeholder, and a peer report is keyed by the identity
+the transport declared rather than the identifier the document carries.
+
+`messages` lists the local inbox and `message dismiss <token>` removes one
+record after showing its body and asking for consent. A message arrives under
+`application/x-synapse-message+v1` with a body bounded at 4096 bytes; it is
+never applied to the clipboard, never executed and never opened, and its body
+is never taken from argv.
+
+`peers/v1` reports the resolved dial target (`address`, `port`) alongside the
+identity, so `--peer` can dial a machine by identifier instead of by host and
+port. The address is reachability data: it is never identity and it is never
+persisted, because an address follows DHCP while the identifier does not.
 
 Peer identity is the machine identifier, carried in the mDNS TXT record as
 `id=peer-<machineid>` and answered in the handshake. A hostname is display

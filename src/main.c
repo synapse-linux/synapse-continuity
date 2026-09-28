@@ -5,12 +5,14 @@
 
 #include <synapse/core.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #define CLI_MIME_DEFAULT "text/plain;charset=utf-8"
 
@@ -66,6 +68,22 @@ static bool token_ok(const char *token) {
     return strncmp(token, "transfer-", 9) == 0;
 }
 
+/* A message token is its own namespace. The transfer validator above is not
+ * widened: a dismissal token must never reach a transfer apply or save path,
+ * so the two prefixes are checked by separate rules and the only shared part
+ * is the character filter. */
+static bool message_token_ok(const char *token) {
+    if (!token || !*token) return false;
+    size_t len = strnlen(token, 64);
+    if (len == 0 || len >= 64) return false;
+    for (size_t i = 0; i < len; i++) {
+        char ch = token[i];
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.')) return false;
+        if (ch == '.' && (i == 0 || token[i - 1] == '.' || (i + 1 < len && token[i + 1] == '.'))) return false;
+    }
+    return strncmp(token, "message-", 8) == 0;
+}
+
 static bool mime_ok(const char *mime) {
     /* One validator for both ends: what the CLI refuses, the peer transport
      * refuses too. */
@@ -77,6 +95,127 @@ static int load_payload(const char *path, int *fd_out, uint64_t *len_out) {
     if (stat(path, &info) != 0 || !S_ISREG(info.st_mode)) return -1;
     if (info.st_size == 0) return -1;
     return continuity_clipboard_load_file(path, fd_out, len_out);
+}
+
+/* Build a message document from a bounded body. The body never comes from
+ * argv: a command-line argument is visible in /proc/<pid>/cmdline to any local
+ * process and lands in the user's persistent shell history, which is exactly
+ * the leak class the payload rule exists for. The caller names a file or
+ * stdin, the same discipline as a file transfer. The title is a short
+ * presentation label, not the payload, so it may be typed. */
+static int message_body_read(const char *file, char *body, size_t cap, size_t *len_out) {
+    if (!file || !body || !len_out || cap == 0) return -1;
+    body[0] = '\0';
+    int fd = 0;
+    int close_fd = 0;
+    if (strcmp(file, "-") == 0) {
+        fd = STDIN_FILENO;
+    } else {
+        fd = open(file, O_RDONLY);
+        if (fd < 0) return -1;
+        close_fd = 1;
+    }
+    size_t len = 0;
+    while (len < cap) {
+        ssize_t n = read(fd, body + len, cap - len);
+        if (n == 0) break;
+        if (n < 0) {
+            if (close_fd) close(fd);
+            return -1;
+        }
+        len += (size_t)n;
+    }
+    if (close_fd) close(fd);
+    if (len == 0 || len >= cap) return -1; /* empty or oversized: not a message */
+    body[len] = '\0';
+    /* Reject a body that cannot survive one line of presentation without
+     * becoming a second record: NUL is impossible after the read bound, and
+     * control characters other than tab and newline are hostile. */
+    for (size_t i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)body[i];
+        if (ch == 0 || (ch < 0x20u && ch != '\n' && ch != '\t')) return -1;
+    }
+    *len_out = len;
+    return 0;
+}
+
+/* Write a document to a private spool and return its path. The transport reads
+ * a path, so anything that starts in memory has to land in a file first; it is
+ * created with mode 0600 in the caller's runtime directory and removed by the
+ * caller once the send is done. */
+static int spool_write(const char *contents, char *path, size_t path_cap) {
+    const char *dir = getenv("XDG_RUNTIME_DIR");
+    if (!dir || !*dir) dir = "/tmp";
+    char tmpl[SYNAPSE_PATH_MAX];
+    if (snprintf(tmpl, sizeof(tmpl), "%s/synapse-continuity-spool-XXXXXX", dir) >=
+        (int)sizeof(tmpl))
+        return -1;
+    int fd = mkstemp(tmpl);
+    if (fd < 0) return -1;
+    if (fchmod(fd, 0600) != 0) {
+        close(fd);
+        unlink(tmpl);
+        return -1;
+    }
+    FILE *stream = fdopen(fd, "w");
+    if (!stream) {
+        close(fd);
+        unlink(tmpl);
+        return -1;
+    }
+    /* Written as two statements on purpose: a || would short-circuit and skip
+     * fclose when fputs failed, leaking the stream exactly when the error
+     * path matters. */
+    int write_failed = (fputs(contents, stream) == EOF);
+    int close_failed = (fclose(stream) != 0);
+    int rc = (write_failed || close_failed) ? -1 : 0;
+    if (rc != 0) unlink(tmpl);
+    if (path && path_cap) {
+        if (snprintf(path, path_cap, "%s", tmpl) >= (int)path_cap) return -1;
+    }
+    return rc;
+}
+
+/* Write the message document to a private spool and return its path. The file
+ * is created in the caller's runtime directory with mode 0600 and removed by
+ * the caller after the send, because the transport reads a path. */
+static int message_spool_write(const char *kind, const char *title, const char *body, char *path,
+                               size_t path_cap) {
+    const char *dir = getenv("XDG_RUNTIME_DIR");
+    if (!dir || !*dir) dir = "/tmp";
+    char tmpl[SYNAPSE_PATH_MAX];
+    if (snprintf(tmpl, sizeof(tmpl), "%s/synapse-continuity-msg-XXXXXX", dir) >= (int)sizeof(tmpl))
+        return -1;
+    int fd = mkstemp(tmpl);
+    if (fd < 0) return -1;
+    if (fchmod(fd, 0600) != 0) {
+        close(fd);
+        unlink(tmpl);
+        return -1;
+    }
+    FILE *stream = fdopen(fd, "w");
+    if (!stream) {
+        close(fd);
+        unlink(tmpl);
+        return -1;
+    }
+    /* synapse_json_string writes the surrounding quotes itself, so a field is
+     * emitted as key, colon, value with no quoting of our own: an extra quote
+     * here made every body and title start with a stray character. */
+    fputs("{\"kind\":\"", stream);
+    fputs(kind, stream);
+    fputs("\",\"title\":", stream);
+    synapse_json_string(stream, title ? title : "");
+    fputs(",\"body\":", stream);
+    synapse_json_string(stream, body);
+    fputs("}\n", stream);
+    int close_failed = (fclose(stream) != 0);
+    int rc = close_failed ? -1 : 0;
+    if (rc != 0) unlink(tmpl);
+    if (path && path_cap) {
+        if (snprintf(path, path_cap, "%s", tmpl) >= (int)path_cap) return -1;
+    }
+    return rc;
 }
 
 int main(int argc, char **argv) {
@@ -117,7 +256,16 @@ int main(int argc, char **argv) {
             fputs("synapse-continuity: out of memory\n", stderr);
             return 2;
         }
-        if (continuity_client_request(path, argv[2], response, 1U * 1024U * 1024U) != 0) {
+        /* A command may carry its parameters as a versioned envelope body:
+         * `daemon <command> <params-json>`. Parameters are machine fields
+         * (identifiers, consent, ports), never payload content, so passing
+         * them here does not put payload bytes in argv. Without this form the
+         * apply commands would be reachable only from the CLI's own paths. */
+        const char *params = (argc >= 4) ? argv[3] : NULL;
+        int rc = params ? continuity_client_message(path, argv[2], params, -1, response,
+                                                     1U * 1024U * 1024U)
+                        : continuity_client_request(path, argv[2], response, 1U * 1024U * 1024U);
+        if (rc != 0) {
             free(response);
             fputs("synapse-continuity: daemon unavailable\n", stderr);
             return 2;
@@ -223,6 +371,176 @@ int main(int argc, char **argv) {
         }
         (void)seconds;
         return continuity_print_native_advertise(&report, format_after(argc, argv, 2));
+    }
+    if (strcmp(argv[1], "messages") == 0 && argc >= 2) {
+        char state_path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+            fputs("synapse-continuity: messages failed\n", stderr);
+            return 2;
+        }
+        continuity_state state;
+        if (continuity_state_load_or_init(&state, state_path) != 0) {
+            fputs("synapse-continuity: messages failed\n", stderr);
+            return 2;
+        }
+        output_format format = format_after(argc, argv, 2);
+        if (format == OUTPUT_TEXT) {
+            printf("messages: %zu\n", state.message_count);
+            for (size_t i = 0; i < state.message_count; i++) {
+                /* The body is printed as received data on one line; a newline
+                 * inside it would look like a new record to a human reader, so
+                 * text output folds it. JSON keeps the exact string escaped. */
+                printf("  %s %s %s", state.messages[i].id, state.messages[i].peer,
+                       state.messages[i].kind);
+                if (state.messages[i].title[0]) printf(" \"%s\"", state.messages[i].title);
+                printf(" %llu bytes", (unsigned long long)state.messages[i].bytes);
+                if (state.messages[i].notified_at)
+                    printf(" notified %u", (unsigned)state.messages[i].notify_id);
+                fputc('\n', stdout);
+                for (const char *c = state.messages[i].body; *c; c++) {
+                    if (*c == '\n') fputc(' ', stdout);
+                    else fputc(*c, stdout);
+                }
+                fputc('\n', stdout);
+            }
+            return 0;
+        }
+        printf("{\"schema\":\"synapse.continuity.messages/v1\",\"count\":%zu,\"messages\":[",
+               state.message_count);
+        for (size_t i = 0; i < state.message_count; i++) {
+            if (i) fputc(',', stdout);
+            fputc('{', stdout);
+            synapse_json_string(stdout, "id");
+            fputc(':', stdout);
+            synapse_json_string(stdout, state.messages[i].id);
+            fputc(',', stdout);
+            /* The remote peer identifier is untrusted display data. */
+            synapse_json_string(stdout, "peer");
+            fputc(':', stdout);
+            synapse_json_string(stdout, state.messages[i].peer);
+            fputc(',', stdout);
+            synapse_json_string(stdout, "kind");
+            fputc(':', stdout);
+            synapse_json_string(stdout, state.messages[i].kind);
+            fputc(',', stdout);
+            synapse_json_string(stdout, "title");
+            fputc(':', stdout);
+            synapse_json_string(stdout, state.messages[i].title);
+            fputc(',', stdout);
+            synapse_json_string(stdout, "body");
+            fputc(':', stdout);
+            synapse_json_string(stdout, state.messages[i].body);
+            printf(",\"bytes\":%llu,", (unsigned long long)state.messages[i].bytes);
+            printf("\"originProven\":%s,", state.messages[i].origin_proven ? "true" : "false");
+            synapse_json_string(stdout, "trust");
+            fputc(':', stdout);
+            synapse_json_string(stdout, state.messages[i].trust[0] ? state.messages[i].trust : "unattested");
+            printf(",\"notifiedAt\":%llu,\"notifyId\":%u",
+                   (unsigned long long)state.messages[i].notified_at,
+                   (unsigned)state.messages[i].notify_id);
+            fputc('}', stdout);
+        }
+        printf("]}\n");
+        return 0;
+    }
+    if (strcmp(argv[1], "message") == 0 && argc >= 4 && strcmp(argv[2], "dismiss") == 0) {
+        const char *token = argv[3];
+        if (!message_token_ok(token)) {
+            fputs("synapse-continuity: invalid message token\n", stderr);
+            return 2;
+        }
+        char state_path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+            fputs("synapse-continuity: message dismiss failed\n", stderr);
+            return 2;
+        }
+        continuity_state state;
+        if (continuity_state_load_or_init(&state, state_path) != 0) {
+            fputs("synapse-continuity: message dismiss load failed\n", stderr);
+            return 2;
+        }
+        continuity_message msg;
+        if (continuity_state_find_message(&state, token, &msg) != 0) {
+            fprintf(stderr, "synapse-continuity: unknown message %s\n", token);
+            return 2;
+        }
+        /* Dismissing destroys an inbox item the user may still want to read, so
+         * it is consented like an apply. The body is shown, not summarised: an
+         * operator cannot confirm the removal of something they cannot see. */
+        fprintf(stderr,
+                "synapse-continuity: dismiss %s message %s from %s (trust %s, origin proven %s)? [y/N]: ",
+                msg.kind, token, msg.peer, msg.trust[0] ? msg.trust : "unattested",
+                msg.origin_proven ? "yes" : "no");
+        if (msg.body[0]) fprintf(stderr, "synapse-continuity: body: %s\n", msg.body);
+        char answer[8];
+        if (fgets(answer, sizeof(answer), stdin) == NULL) {
+            fputs("synapse-continuity: consent unavailable\n", stderr);
+            return 2;
+        }
+        if (answer[0] != 'y' && answer[0] != 'Y') {
+            fputs("synapse-continuity: declined\n", stderr);
+            return 2;
+        }
+        /* Same discipline as transfer accept: the broker owns the state
+         * document, so a live broker that refuses is final and the direct path
+         * is only for a session without a broker. */
+        char sock_path[SYNAPSE_PATH_MAX];
+        if (continuity_socket_path(sock_path, sizeof(sock_path)) == 0 &&
+            continuity_socket_live(sock_path)) {
+            char params[192];
+            snprintf(params, sizeof(params), "{\"id\":\"%s\",\"consent\":\"confirmed\"}", token);
+            char *resp = malloc(1U * 1024U * 1024U);
+            if (!resp) {
+                fputs("synapse-continuity: out of memory\n", stderr);
+                return 2;
+            }
+            if (continuity_client_message(sock_path, "message.dismiss", params, -1, resp,
+                                         1U * 1024U * 1024U) != 0) {
+                free(resp);
+                fputs("synapse-continuity: broker unavailable for message dismiss\n", stderr);
+                return 2;
+            }
+            char dismissed_by[32];
+            int ok = continuity_msg_string((const uint8_t *)resp, strlen(resp), "dismissedBy",
+                                           dismissed_by, sizeof(dismissed_by)) == 0 &&
+                     strcmp(dismissed_by, "broker") == 0;
+            if (!ok) {
+                char err[64];
+                err[0] = '\0';
+                if (continuity_msg_string((const uint8_t *)resp, strlen(resp), "code", err,
+                                         sizeof(err)) == 0 && err[0])
+                    fprintf(stderr, "synapse-continuity: broker refused message dismiss: %s\n", err);
+                else
+                    fputs("synapse-continuity: broker refused message dismiss\n", stderr);
+                free(resp);
+                return 2;
+            }
+            output_format fmt_broker = OUTPUT_JSON;
+            for (int k = 4; k < argc; k++)
+                if (strcmp(argv[k], "--format") == 0 && k + 1 < argc && strcmp(argv[k + 1], "text") == 0)
+                    fmt_broker = OUTPUT_TEXT;
+            if (fmt_broker == OUTPUT_TEXT) printf("message %s dismissed by broker\n", token);
+            else printf("{\"schema\":\"synapse.continuity.message-dismiss/v1\",\"id\":\"%s\","
+                        "\"dismissed\":true,\"dismissedBy\":\"broker\"}\n", token);
+            free(resp);
+            return 0;
+        }
+        if (continuity_state_remove_message(&state, token) != 0) {
+            fputs("synapse-continuity: message dismiss remove failed\n", stderr);
+            return 2;
+        }
+        if (continuity_state_save(&state, state_path) != 0) {
+            fputs("synapse-continuity: message dismiss save failed\n", stderr);
+            return 2;
+        }
+        output_format fmt_direct = OUTPUT_JSON;
+        for (int k = 4; k < argc; k++)
+            if (strcmp(argv[k], "--format") == 0 && k + 1 < argc && strcmp(argv[k + 1], "text") == 0)
+                fmt_direct = OUTPUT_TEXT;
+        if (fmt_direct == OUTPUT_TEXT) printf("message %s dismissed\n", token);
+        else printf("{\"schema\":\"synapse.continuity.message-dismiss/v1\",\"id\":\"%s\","
+                    "\"dismissed\":true,\"dismissedBy\":\"direct\"}\n", token);
+        return 0;
     }
     if (strcmp(argv[1], "transfer") == 0 && argc >= 3 && strcmp(argv[2], "pending") == 0) {
         char state_path[SYNAPSE_PATH_MAX];
@@ -600,7 +918,223 @@ int main(int argc, char **argv) {
         printf(",\"bytes\":%llu}\n", (unsigned long long)len);
         return 0;
     }
-    if (strcmp(argv[1], "ntransport") == 0 && argc >= 5 && strcmp(argv[2], "send") == 0) {
+    if (strcmp(argv[1], "ntransport") == 0 && argc >= 3 && strcmp(argv[2], "send") == 0) {
+        /* Dial-by-peer form: name the peer, not the host and port. */
+        const char *peer = route_arg(argc, argv, 3, "--peer");
+            /* Device status form: this machine's read-only report, sent under
+             * its own MIME. It is a document, not a payload of user content,
+             * so it is built in memory and spooled the same way. */
+            int is_device = 0;
+            for (int k = 3; k < argc; k++)
+                if (strcmp(argv[k], "--device") == 0) is_device = 1;
+            if (is_device) {
+                const char *msg_host = "";
+                uint16_t msg_port = 0;
+                if (!peer) {
+                    if (argc < 5) {
+                        fputs("synapse-continuity: --device needs --peer <id> or <host> <port>\n",
+                              stderr);
+                        return 2;
+                    }
+                    msg_host = argv[3];
+                    unsigned long raw_port = strtoul(argv[4], NULL, 10);
+                    if (raw_port == 0 || raw_port > 65535 || argv[4][0] == '0') {
+                        fputs("synapse-continuity: port is invalid\n", stderr);
+                        return 2;
+                    }
+                    msg_port = (uint16_t)raw_port;
+                }
+                continuity_device device;
+                if (continuity_device_probe(&device) != 0) {
+                    fputs("synapse-continuity: device probe failed\n", stderr);
+                    return 2;
+                }
+                char doc[CONTINUITY_DEVICE_DOC_MAX + 1];
+                if (continuity_device_report_write(&device, doc, sizeof(doc)) != 0) {
+                    fputs("synapse-continuity: device report too large\n", stderr);
+                    return 2;
+                }
+                char spool[SYNAPSE_PATH_MAX];
+                if (spool_write(doc, spool, sizeof(spool)) != 0) {
+                    fputs("synapse-continuity: device spool failed\n", stderr);
+                    return 2;
+                }
+                char target[CONTINUITY_ADDR_LEN] = "";
+                uint16_t dialed_port = msg_port;
+                char reason[64];
+                int rc;
+                if (peer)
+                    rc = continuity_native_send_to_peer(peer, spool, CONTINUITY_DEVICE_MIME, target,
+                                                       sizeof(target), &dialed_port, reason,
+                                                       sizeof(reason));
+                else
+                    rc = continuity_native_client_send(msg_host, msg_port, NULL, spool,
+                                                       CONTINUITY_DEVICE_MIME);
+                int spool_errno = errno;
+                if (unlink(spool) != 0)
+                    fprintf(stderr, "synapse-continuity: device spool unlink failed errno=%d (%s)\n",
+                            errno, strerror(errno));
+                if (rc != 0) {
+                    const char *stage = peer ? (reason[0] ? reason : "send-failed")
+                                             : (continuity_native_peer_last_reason() &&
+                                                *continuity_native_peer_last_reason()
+                                                ? continuity_native_peer_last_reason() : "send-failed");
+                    fprintf(stderr, "synapse-continuity: ntransport send failed reason=%s errno=%d (%s)\n",
+                            stage, spool_errno, strerror(spool_errno));
+                    return 2;
+                }
+                printf("{\"schema\":\"synapse.continuity.peer-send/v1\",\"sent\":true,\"peer\":");
+                if (peer) synapse_json_string(stdout, peer);
+                else {
+                    char addr[CONTINUITY_ADDR_LEN + 16];
+                    snprintf(addr, sizeof(addr), "%s:%u", msg_host, (unsigned)msg_port);
+                    synapse_json_string(stdout, addr);
+                }
+                printf(",\"address\":");
+                if (peer && target[0]) synapse_json_string(stdout, target);
+                else {
+                    char addr[CONTINUITY_ADDR_LEN + 16];
+                    snprintf(addr, sizeof(addr), "%s:%u", msg_host, (unsigned)msg_port);
+                    synapse_json_string(stdout, addr);
+                }
+                printf(",\"port\":%u,\"mime\":", (unsigned)dialed_port);
+                synapse_json_string(stdout, CONTINUITY_DEVICE_MIME);
+                printf(",\"bytes\":%zu}\n", strlen(doc));
+                return 0;
+            }
+            /* Message form: an inbox item, not a file. It dials either by peer
+             * identifier or by the positional host and port form, because a
+             * fixture and a lab rig need the same capability. */
+            int is_message = 0;
+            for (int k = 3; k < argc; k++)
+                if (strcmp(argv[k], "--message") == 0) is_message = 1;
+            if (is_message) {
+                /* Never NULL: the peer form has no positional host, and a
+                 * printf %s argument must not be a null pointer. */
+                const char *msg_host = "";
+                uint16_t msg_port = 0;
+                if (!peer) {
+                    if (argc < 6) {
+                        fputs("synapse-continuity: --message needs --peer <id> or <host> <port>\n", stderr);
+                        return 2;
+                    }
+                    msg_host = argv[3];
+                    unsigned long raw_port = strtoul(argv[4], NULL, 10);
+                    if (raw_port == 0 || raw_port > 65535 || argv[4][0] == '0') {
+                        fputs("synapse-continuity: port is invalid\n", stderr);
+                        return 2;
+                    }
+                    msg_port = (uint16_t)raw_port;
+                }
+                const char *in = route_arg(argc, argv, 3, "--in");
+                int use_stdin = 0;
+                for (int k = 3; k < argc; k++)
+                    if (strcmp(argv[k], "--stdin") == 0) use_stdin = 1;
+                const char *title = route_arg(argc, argv, 3, "--title");
+                int url_kind = 0;
+                for (int k = 3; k < argc; k++)
+                    if (strcmp(argv[k], "--url") == 0) url_kind = 1;
+                if (!in && !use_stdin) {
+                    fputs("synapse-continuity: --message requires --in <file> or --stdin\n", stderr);
+                    return 2;
+                }
+                if (in && use_stdin) {
+                    fputs("synapse-continuity: --in and --stdin are mutually exclusive\n", stderr);
+                    return 2;
+                }
+                if (title && strnlen(title, CONTINUITY_MESSAGE_TITLE_LEN) >= CONTINUITY_MESSAGE_TITLE_LEN) {
+                    fputs("synapse-continuity: --title is too long\n", stderr);
+                    return 2;
+                }
+                char body[CONTINUITY_MESSAGE_BODY_MAX + 1];
+                size_t body_len = 0;
+                if (message_body_read(in ? in : "-", body, sizeof(body), &body_len) != 0) {
+                    fputs("synapse-continuity: message body is invalid, empty or too large"
+                          " (max 4096 bytes, use a file transfer for more)\n", stderr);
+                    return 2;
+                }
+                if (url_kind && strstr(body, "://") == NULL) {
+                    fputs("synapse-continuity: --url body is not a URL\n", stderr);
+                    return 2;
+                }
+                char spool[SYNAPSE_PATH_MAX];
+                if (message_spool_write(url_kind ? "url" : "text", title, body, spool,
+                                       sizeof(spool)) != 0) {
+                    fputs("synapse-continuity: message spool failed\n", stderr);
+                    return 2;
+                }
+                char target[CONTINUITY_ADDR_LEN] = "";
+                uint16_t dialed_port = msg_port;
+                char reason[64];
+                int rc;
+                if (peer)
+                    rc = continuity_native_send_to_peer(peer, spool, CONTINUITY_MESSAGE_MIME, target,
+                                                       sizeof(target), &dialed_port, reason,
+                                                       sizeof(reason));
+                else
+                    rc = continuity_native_client_send(msg_host, msg_port, NULL, spool,
+                                                       CONTINUITY_MESSAGE_MIME);
+                int spool_errno = errno;
+                if (unlink(spool) != 0) fprintf(stderr, "synapse-continuity: message spool unlink failed errno=%d (%s)\n",
+                                                errno, strerror(errno));
+                if (rc != 0) {
+                    const char *stage = peer ? (reason[0] ? reason : "send-failed")
+                                             : (continuity_native_peer_last_reason() &&
+                                                *continuity_native_peer_last_reason()
+                                                ? continuity_native_peer_last_reason() : "send-failed");
+                    fprintf(stderr, "synapse-continuity: ntransport send failed reason=%s errno=%d (%s)\n",
+                            stage, spool_errno, strerror(spool_errno));
+                    return 2;
+                }
+                printf("{\"schema\":\"synapse.continuity.peer-send/v1\",\"sent\":true,\"peer\":");
+                if (peer) synapse_json_string(stdout, peer);
+                else {
+                    char addr[CONTINUITY_ADDR_LEN + 8];
+                    snprintf(addr, sizeof(addr), "%s:%u", msg_host, (unsigned)msg_port);
+                    synapse_json_string(stdout, addr);
+                }
+                printf(",\"address\":");
+                if (peer && target[0]) synapse_json_string(stdout, target);
+                else {
+                    char addr[CONTINUITY_ADDR_LEN + 8];
+                    snprintf(addr, sizeof(addr), "%s:%u", msg_host, (unsigned)msg_port);
+                    synapse_json_string(stdout, addr);
+                }
+                printf(",\"port\":%u,\"mime\":", (unsigned)dialed_port);
+                synapse_json_string(stdout, CONTINUITY_MESSAGE_MIME);
+                printf(",\"kind\":\"%s\",\"bytes\":%zu}\n", url_kind ? "url" : "text", body_len);
+                return 0;
+            }
+        if (peer) {
+            const char *file = route_arg(argc, argv, 3, "--file");
+            const char *pmime = route_arg(argc, argv, 3, "--mime");
+            if (!pmime) pmime = CLI_MIME_DEFAULT;
+            if (!file) {
+                fputs("synapse-continuity: ntransport send --peer requires --file <path>\n", stderr);
+                return 2;
+            }
+            if (!mime_ok(pmime)) {
+                fputs("synapse-continuity: --mime is invalid\n", stderr);
+                return 2;
+            }
+            char target[CONTINUITY_ADDR_LEN];
+            uint16_t dialed_port = 0;
+            char reason[64];
+            if (continuity_native_send_to_peer(peer, file, pmime, target, sizeof(target),
+                                              &dialed_port, reason, sizeof(reason)) != 0) {
+                fprintf(stderr, "synapse-continuity: ntransport send --peer failed reason=%s errno=%d (%s)\n",
+                        reason[0] ? reason : "send-failed", errno, strerror(errno));
+                return 2;
+            }
+            printf("{\"schema\":\"synapse.continuity.peer-send/v1\",\"sent\":true,\"peer\":");
+            synapse_json_string(stdout, peer);
+            printf(",\"address\":");
+            synapse_json_string(stdout, target);
+            printf(",\"port\":%u,\"mime\":", (unsigned)dialed_port);
+            synapse_json_string(stdout, pmime);
+            printf("}\n");
+            return 0;
+        }
         const char *mime = route_arg(argc, argv, 6, "--mime");
         if (!mime) mime = CLI_MIME_DEFAULT;
         if (!mime_ok(mime)) {
@@ -732,6 +1266,139 @@ int main(int argc, char **argv) {
         return continuity_print_clipboard(&status, OUTPUT_JSON);
     }
 
+    if (strcmp(argv[1], "message") == 0 && argc >= 4 && strcmp(argv[2], "notify") == 0) {
+        const char *token = argv[3];
+        if (!message_token_ok(token)) {
+            fputs("synapse-continuity: invalid message token\n", stderr);
+            return 2;
+        }
+        char state_path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+            fputs("synapse-continuity: message notify failed\n", stderr);
+            return 2;
+        }
+        continuity_state state;
+        if (continuity_state_load_or_init(&state, state_path) != 0) {
+            fputs("synapse-continuity: message notify load failed\n", stderr);
+            return 2;
+        }
+        continuity_message msg;
+        if (continuity_state_find_message(&state, token, &msg) != 0) {
+            fprintf(stderr, "synapse-continuity: unknown message %s\n", token);
+            return 2;
+        }
+        /* Presenting is a desktop-session mutation, so it happens here in the
+         * session helper and never inside the broker, which owns state but
+         * must not open a session bus. Asking the daemon to show something the
+         * operator named is the consent for this path. */
+        char summary[CONTINUITY_MESSAGE_TITLE_LEN + CONTINUITY_PEER_ID_LEN + 16];
+        if (msg.title[0])
+            snprintf(summary, sizeof(summary), "%s", msg.title);
+        else
+            snprintf(summary, sizeof(summary), "Message from %s", msg.peer);
+        char reason[64];
+        uint32_t notify_id = 0;
+        if (continuity_notify_present(SYNAPSE_NOTIFY_APP, "", summary, msg.body, &notify_id,
+                                     reason, sizeof(reason)) != 0) {
+            fprintf(stderr, "synapse-continuity: message notify failed: %s\n",
+                    reason[0] ? reason : "notify-refused");
+            return 2;
+        }
+        /* The notification daemon accepted the presentation; the broker records
+         * the fact when it is running, and the direct path writes the same
+         * field itself when there is no broker. */
+        char sock_path[SYNAPSE_PATH_MAX];
+        if (continuity_socket_path(sock_path, sizeof(sock_path)) == 0 &&
+            continuity_socket_live(sock_path)) {
+            char params[256];
+            snprintf(params, sizeof(params), "{\"id\":\"%s\",\"notifyId\":%u}", token,
+                     (unsigned)notify_id);
+            char *resp = malloc(1U * 1024U * 1024U);
+            if (!resp) {
+                fputs("synapse-continuity: out of memory\n", stderr);
+                return 2;
+            }
+            if (continuity_client_message(sock_path, "message.notify", params, -1, resp,
+                                         1U * 1024U * 1024U) != 0) {
+                free(resp);
+                /* The notification is already on screen: a broker that cannot
+                 * be reached is reported as a bookkeeping failure, not as a
+                 * failed presentation. */
+                fputs("synapse-continuity: notification shown, broker unavailable to record it\n",
+                      stderr);
+                return 2;
+            }
+            /* notifiedBy describes who presented ("session"); recordedBy
+             * describes who stored the fact. Checking the first for "broker"
+             * would make a successful recording look like a refusal. */
+            char ok[32];
+            int accepted = continuity_msg_string((const uint8_t *)resp, strlen(resp), "recordedBy",
+                                                ok, sizeof(ok)) == 0 &&
+                           strcmp(ok, "broker") == 0;
+            if (!accepted) {
+                char err[64];
+                err[0] = '\0';
+                if (continuity_msg_string((const uint8_t *)resp, strlen(resp), "code", err,
+                                         sizeof(err)) == 0 && err[0])
+                    fprintf(stderr, "synapse-continuity: notification shown, broker refused to "
+                                    "record it: %s\n", err);
+                else
+                    fputs("synapse-continuity: notification shown, broker refused to record it\n",
+                          stderr);
+                free(resp);
+                return 2;
+            }
+            output_format fmt_b = OUTPUT_JSON;
+            for (int k = 4; k < argc; k++)
+                if (strcmp(argv[k], "--format") == 0 && k + 1 < argc && strcmp(argv[k + 1], "text") == 0)
+                    fmt_b = OUTPUT_TEXT;
+            if (fmt_b == OUTPUT_TEXT)
+                printf("message %s notified by the desktop session (id %u), recorded by broker\n",
+                       token, (unsigned)notify_id);
+            else
+            printf("{\"schema\":\"synapse.continuity.message-notify/v1\",\"id\":\"%s\","
+                   "\"notified\":true,\"notifyId\":%u,\"notifiedBy\":\"session\","
+                   "\"recordedBy\":\"broker\"}\n", token, (unsigned)notify_id);
+            free(resp);
+            return 0;
+        }
+        if (continuity_state_mark_notified(&state, token, (uint64_t)time(NULL), notify_id) != 0) {
+            fputs("synapse-continuity: notification shown, state update failed\n", stderr);
+            return 2;
+        }
+        if (continuity_state_save(&state, state_path) != 0) {
+            fputs("synapse-continuity: notification shown, state save failed\n", stderr);
+            return 2;
+        }
+        output_format fmt_d = OUTPUT_JSON;
+        for (int k = 4; k < argc; k++)
+            if (strcmp(argv[k], "--format") == 0 && k + 1 < argc && strcmp(argv[k + 1], "text") == 0)
+                fmt_d = OUTPUT_TEXT;
+        if (fmt_d == OUTPUT_TEXT)
+            printf("message %s notified by the desktop session (id %u)\n", token,
+                   (unsigned)notify_id);
+        else
+            printf("{\"schema\":\"synapse.continuity.message-notify/v1\",\"id\":\"%s\","
+                   "\"notified\":true,\"notifyId\":%u,\"notifiedBy\":\"session\","
+                   "\"recordedBy\":\"direct\"}\n", token, (unsigned)notify_id);
+        return 0;
+    }
+    if (strcmp(argv[1], "peers") == 0 && argc >= 3 && strcmp(argv[2], "status") == 0) {
+        /* The peer-chosen status documents we received, keyed by the peer
+         * identifier rather than by the hostname the peer claims. */
+        char path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(path, sizeof(path)) != 0) {
+            fputs("synapse-continuity: peers status failed\n", stderr);
+            return 2;
+        }
+        continuity_state state;
+        if (continuity_state_load_or_init(&state, path) != 0) {
+            fputs("synapse-continuity: peers status load failed\n", stderr);
+            return 2;
+        }
+        return continuity_print_peer_status(&state, format_after(argc, argv, 3));
+    }
+
     output_format format;
     if (continuity_parse_format(argc, argv, 2, &format) != 0) {
         fputs("synapse-continuity: invalid arguments or output format\n", stderr);
@@ -739,6 +1406,16 @@ int main(int argc, char **argv) {
         return 2;
     }
 
+    if (strcmp(argv[1], "device") == 0) {
+        /* Read-only inventory of this machine: nothing here mutates, contacts
+         * a peer or opens a session bus. */
+        continuity_device device;
+        if (continuity_device_probe(&device) != 0) {
+            fputs("synapse-continuity: device probe failed\n", stderr);
+            return 2;
+        }
+        return continuity_print_device(&device, format);
+    }
     if (strcmp(argv[1], "status") == 0 || strcmp(argv[1], "providers") == 0) {
         continuity_inventory inventory;
         continuity_inventory_probe(&inventory);
