@@ -56,6 +56,22 @@ static int wait_fd(int fd, short events, int timeout_ms) {
     return 0;
 }
 
+/* Wait for a socket to become writable, tolerating POLLERR. A non-blocking
+ * connect that failed reports POLLOUT together with POLLERR, and the real
+ * answer is then carried by SO_ERROR, not by poll. Rejecting POLLERR here
+* turned every refused peer connection into a reported timeout and discarded
+ * the error that named the refusal. */
+static int wait_fd_writable(int fd, int timeout_ms) {
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLOUT;
+    int r = poll(&pfd, 1, timeout_ms);
+    if (r <= 0) return -1;
+    if (pfd.revents & POLLNVAL) return -1;
+    if (pfd.revents & (POLLOUT | POLLERR)) return 0;
+    return -1;
+}
+
 /* Which stage of a peer exchange failed last. A remote peer drives these
  * stages, so a CLI or daemon caller must be able to say what happened instead
  * of reporting a bare "accept failed". */
@@ -71,25 +87,37 @@ const char *continuity_native_peer_last_reason(void) {
 
 static int connect_bounded(int fd, const struct sockaddr *addr, socklen_t alen, int timeout_ms) {
     int flags = fcntl(fd, F_GETFL, 0);
-    if (flags < 0) return -1;
-    if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) return -1;
+    if (flags < 0) { peer_reason("connect-fcntl"); return -1; }
+    if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) { peer_reason("connect-fcntl"); return -1; }
     int rc = connect(fd, addr, alen);
     if (rc == 0) {
         (void)fcntl(fd, F_SETFL, flags);
+        /* The same reason applies to success: a later stage that fails without
+         * touching errno must not inherit EINPROGRESS from this connect. */
+        errno = 0;
         return 0;
     }
     if (errno != EINPROGRESS) {
+        /* An immediate refusal is a complete answer: the peer's port is closed
+         * or the route is dead. errno already carries the real error, so it
+         * stays as it is; the stage just gets a name. */
         (void)fcntl(fd, F_SETFL, flags);
+        peer_reason("connect-error");
         return -1;
     }
-    if (wait_fd(fd, POLLOUT, timeout_ms) != 0) {
+    if (wait_fd_writable(fd, timeout_ms) != 0) {
         (void)fcntl(fd, F_SETFL, flags);
+        /* No errno belongs to a poll timeout. Leaving EINPROGRESS behind would
+         * blame a later stage for a wait that simply expired. */
+        errno = ETIMEDOUT;
+        peer_reason("connect-timeout");
         return -1;
     }
     int err = 0;
     socklen_t elen = sizeof(err);
     if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0) {
         (void)fcntl(fd, F_SETFL, flags);
+        peer_reason("connect-sockopt");
         return -1;
     }
     (void)fcntl(fd, F_SETFL, flags);
@@ -777,6 +805,11 @@ int continuity_native_client_send(const char *host, uint16_t port, const char *p
                                   const char *mime) {
     /* peer_id may be NULL: the caller then declares this machine's identity. */
     if (!host || !in_path || !mime || !*mime) return -1;
+    /* The reason is a global because a remote peer drives these stages, so it
+     * must be reset here rather than inherited from the last operation: a
+     * stale "connection-refused" from an earlier send would otherwise be
+     * reported against a failure that never reached the network. */
+    peer_reason("none");
     /* A discovered peer may advertise an IPv6 literal, including a link-local
      * one, so both families are dialled. The caller names an address, never a
      * hostname: a name would be a second, unauthenticated resolution step. */
@@ -795,18 +828,27 @@ int continuity_native_client_send(const char *host, uint16_t port, const char *p
         addr.v6.sin6_port = htons(port);
         addr_len = sizeof(addr.v6);
     } else {
+        peer_reason("invalid-address");
         return -1;
     }
+    if (port == 0) { peer_reason("invalid-port"); return -1; }
+
+    /* Snapshot the baseline so a stage named by connect_bounded is not
+     * relabelled as a generic connect failure. */
+    char reason_before[24];
+    snprintf(reason_before, sizeof(reason_before), "%s", continuity_native_peer_last_reason());
 
     int input_fd = open(in_path, O_RDONLY);
-    if (input_fd < 0) return -1;
+    if (input_fd < 0) { peer_reason("input-unreadable"); return -1; }
     struct stat info;
     if (fstat(input_fd, &info) != 0 || !S_ISREG(info.st_mode)) {
         close(input_fd);
+        peer_reason("input-not-regular");
         return -1;
     }
     if (info.st_size == 0 || (uint64_t)info.st_size > CONTINUITY_NATIVE_MAX_TRANSFER) {
         close(input_fd);
+        peer_reason("input-size-invalid");
         return -1;
     }
     uint64_t total = (uint64_t)info.st_size;
@@ -814,11 +856,17 @@ int continuity_native_client_send(const char *host, uint16_t port, const char *p
     int c = socket(AF_INET, SOCK_STREAM, 0);
     if (c < 0) {
         close(input_fd);
+        peer_reason("socket-failed");
         return -1;
     }
     if (connect_bounded(c, (struct sockaddr *)&addr, addr_len, CONTINUITY_IO_TIMEOUT_MS) != 0) {
         close(input_fd);
         close(c);
+        /* connect_bounded already names the stage it failed at. Only set a
+         * reason here if it did not, so a refused connection is not relabelled
+         * as a generic failure. */
+        if (strcmp(continuity_native_peer_last_reason(), reason_before) == 0)
+            peer_reason("connect-failed");
         return -1;
     }
     set_io_timeouts(c, CONTINUITY_IO_TIMEOUT_MS);

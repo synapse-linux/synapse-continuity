@@ -685,7 +685,7 @@ static int record_peer_status(uint64_t len, const char *peer_id, const char *pen
     return 0;
 }
 
-static int handle_native_peer(int peer, uint8_t *buf, size_t cap) {
+static int handle_native_peer(int peer, const char *source_addr, uint8_t *buf, size_t cap) {
     (void)buf;
     (void)cap;
     char peer_id[CONTINUITY_PEER_ID_LEN];
@@ -705,6 +705,15 @@ static int handle_native_peer(int peer, uint8_t *buf, size_t cap) {
     unsigned seed = ((unsigned)time(NULL) << 1) ^ (unsigned)getpid() ^ (unsigned)len;
     char id[64];
     snprintf(id, sizeof(id), "transfer-%llu-%04x", (unsigned long long)time(NULL), seed & 0xFFFFu);
+
+    /* The declared identity is display data, and the source address is the only
+     * independent observation of where the bytes arrived from. The broker
+     * reports both and claims no correlation: the persisted peer record carries
+     * no address by design, so a match would require either persisting
+     * reachability data or making the broker run discovery on a timer, and
+     * neither is a decision this slice takes silently. */
+    fprintf(stderr, "synapse-continuityd: payload arrived id=%s declared-peer=%s observed-source=%s\n",
+            id, peer_id[0] ? peer_id : "(none)", (source_addr && source_addr[0]) ? source_addr : "unknown");
 
     char pending[SYNAPSE_PATH_MAX];
     if (continuity_pending_path(pending, sizeof(pending), id) != 0) {
@@ -983,6 +992,21 @@ int main(int argc, char **argv) {
      * one-shot window. */
     if (tcp_listener >= 0 && mdns_enabled) (void)continuity_native_advertise_start(&adv_handle, tcp_port);
 
+    /* The log follows changes, so the startup state is the baseline it compares
+     * against. Reporting it once at startup would duplicate the banner. */
+    bool adv_reported_committed = adv_handle.committed;
+    char adv_reported_reason[64] = "none";
+    {
+        bool ignored_committed = false;
+        uint32_t ignored_attempts = 0;
+        if (continuity_native_advertise_handle_state(&adv_handle, &ignored_committed,
+                                                    &ignored_attempts, adv_reported_reason,
+                                                    sizeof(adv_reported_reason)))
+            (void)ignored_committed;
+        else
+            memset(adv_reported_reason, 0, sizeof(adv_reported_reason));
+    }
+
     /* The broker always announces readiness on stdout, whether or not a peer
      * listener exists. A caller that blocks waiting for this line must never
      * wait for a process that is already running. */
@@ -1021,12 +1045,39 @@ int main(int argc, char **argv) {
             n++;
         }
         int r = poll(pfds, n, 1000);
+        /* Capture the poll result before anything else runs. The advertisement
+         * block below calls into libc, and libc may set errno on success as
+         * well as failure; reading errno after it would make the EINTR test
+         * report somebody else's error. */
+        const int poll_errno = (r < 0) ? errno : 0;
         /* Non-blocking service of the mDNS client on every pass, so a
          * long-lived advertisement keeps reacting to avahi-daemon events. */
         (void)continuity_native_advertise_iterate(&adv_handle);
+        if (tcp_listener >= 0 && mdns_enabled) {
+            /* A withdrawal or a failed re-establishment is reported once per
+             * change, not once per pass: an operator needs to learn that a peer
+             * stopped being able to find this broker, and the reason, without
+             * the log turning into a loop counter. */
+            bool now_committed = false;
+            uint32_t attempts = 0;
+            char adv_reason_buf[64] = "none";
+            if (continuity_native_advertise_handle_state(&adv_handle, &now_committed, &attempts,
+                                                        adv_reason_buf, sizeof(adv_reason_buf))) {
+                if (now_committed != adv_reported_committed ||
+                    strcmp(adv_reason_buf, adv_reported_reason) != 0) {
+                    adv_reported_committed = now_committed;
+                    snprintf(adv_reported_reason, sizeof(adv_reported_reason), "%s", adv_reason_buf);
+                    fprintf(stderr,
+                            "synapse-continuityd: advertisement state changed committed=%s "
+                            "reason=%s attempts=%u\n",
+                            now_committed ? "true" : "false", adv_reason_buf, (unsigned)attempts);
+                    fflush(stderr);
+                }
+            }
+        }
         if (daemon_stop) break;
         if (r < 0) {
-            if (errno == EINTR) continue;
+            if (poll_errno == EINTR) continue;
             break;
         }
         for (nfds_t i = 0; i < n; i++) {
@@ -1047,9 +1098,26 @@ int main(int argc, char **argv) {
                 }
                 handle_connection(conn, request_buf, DAEMON_RESPONSE_LIMIT);
             } else if (tcp_listener >= 0 && pfds[i].fd == tcp_listener) {
-                int peer = accept(tcp_listener, NULL, NULL);
+                /* The source address of a peer connection is reachability data,
+                 * and it is the only independent observation of where the bytes
+                 * actually came from. Discarding it meant a broker could report
+                 * a declared identity without ever noticing that the same
+                 * identity was discovered somewhere else. */
+                struct sockaddr_storage ss;
+                socklen_t ss_len = sizeof(ss);
+                int peer = accept(tcp_listener, (struct sockaddr *)&ss, &ss_len);
                 if (peer < 0) continue;
-                (void)handle_native_peer(peer, request_buf, DAEMON_RESPONSE_LIMIT);
+                char source[CONTINUITY_ADDR_LEN] = "unknown";
+                if (ss.ss_family == AF_INET) {
+                    struct sockaddr_in *v4 = (struct sockaddr_in *)(void *)&ss;
+                    if (inet_ntop(AF_INET, &v4->sin_addr, source, sizeof(source)))
+                        source[CONTINUITY_ADDR_LEN - 1] = '\0';
+                } else if (ss.ss_family == AF_INET6) {
+                    struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)(void *)&ss;
+                    if (inet_ntop(AF_INET6, &v6->sin6_addr, source, sizeof(source)))
+                        source[CONTINUITY_ADDR_LEN - 1] = '\0';
+                }
+                (void)handle_native_peer(peer, source, request_buf, DAEMON_RESPONSE_LIMIT);
             }
         }
     }

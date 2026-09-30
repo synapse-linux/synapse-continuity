@@ -41,17 +41,108 @@ const char *continuity_native_advertise_last_reason(void) {
 #define NADVERTISE_POLL_STEP_MS 100
 #define NADVERTISE_MIN_WINDOW_SEC 1
 #define NADVERTISE_MAX_WINDOW_SEC 60
+/* A withdrawn or failed publication is re-established on a bounded interval.
+ * Retrying faster than this would turn a name conflict into a busy loop, and
+ * retrying never at all was the gap this closes: a committed group that the
+ * server later withdrew used to leave a broker reporting advertised:true while
+ * nothing was reachable on the network interface. */
+#define NADVERTISE_REPUBLISH_INTERVAL_SEC 3
 
 typedef struct {
     bool committed;
     bool failed;
+    /* The live handle carries what it takes to re-establish the publication.
+     * The one-shot window probe leaves these empty and never republishes. */
+    AvahiSimplePoll *sp;
+    AvahiClient *client;
+    AvahiEntryGroup *group;
+    uint16_t port;
+    char identity[CONTINUITY_PEER_ID_LEN];
+    bool client_dead;
+    bool need_republish;
+    bool have_attempt;
+    uint32_t attempts;
+    struct timespec next_attempt;
+    char reason[64];
 } adv_ctx;
+
+static void adv_ctx_reason(adv_ctx *ctx, const char *reason) {
+    if (!ctx) return;
+    snprintf(ctx->reason, sizeof(ctx->reason), "%s", reason ? reason : "none");
+}
+
+static void adv_ctx_reason_avahi(AvahiClient *client, adv_ctx *ctx) {
+    int err = client ? avahi_client_errno(client) : 0;
+    const char *text = client ? avahi_strerror(err) : "no-client";
+    /* Keep the stable code plus a short prefix so the reason stays a machine
+     * identifier rather than a sentence. */
+    char buf[64];
+    snprintf(buf, sizeof(buf), "avahi-err-%d-%.40s", err < 0 ? -err : err, text ? text : "unknown");
+    adv_ctx_reason(ctx, buf);
+}
 
 static void group_cb(AvahiEntryGroup *g, AvahiEntryGroupState state, void *userdata) {
     (void)g;
     adv_ctx *ctx = (adv_ctx *)userdata;
-    if (state == AVAHI_ENTRY_GROUP_ESTABLISHED) ctx->committed = true;
-    else if (state == AVAHI_ENTRY_GROUP_FAILURE) ctx->failed = true;
+    if (state == AVAHI_ENTRY_GROUP_ESTABLISHED) {
+        ctx->committed = true;
+        ctx->failed = false;
+        ctx->need_republish = false;
+        adv_ctx_reason(ctx, "advertised");
+    } else if (state == AVAHI_ENTRY_GROUP_FAILURE) {
+        /* A failure is not a note on a previous success: the publication is
+         * gone, so the reported state must go with it. */
+        ctx->failed = true;
+        ctx->committed = false;
+        ctx->need_republish = true;
+        adv_ctx_reason(ctx, "group-failed");
+    } else if (state == AVAHI_ENTRY_GROUP_COLLISION) {
+        /* The entries have been withdrawn by a name conflict. This is not a
+         * note on a previous success: the publication is gone, so the reported
+         * state must go with it and the group must be rebuilt. */
+        ctx->committed = false;
+        ctx->need_republish = true;
+        adv_ctx_reason(ctx, "entry-collision");
+    } else if (state == AVAHI_ENTRY_GROUP_REGISTERING && ctx->committed) {
+        /* A live group that is re-registering after an avahi-daemon event has
+         * not proved the publication yet. Treat it as unpublished until the
+         * established callback says otherwise. */
+        ctx->committed = false;
+        ctx->need_republish = true;
+        adv_ctx_reason(ctx, "re-registering");
+    }
+}
+
+/* The client callback is where an avahi-daemon restart and a name conflict
+ * become visible. avahi requires the entry group to be released in these
+ * states and re-created once the client is running again, so the publication
+ * can survive the event instead of being reported as permanently committed. */
+static void client_cb(AvahiClient *client, AvahiClientState state, void *userdata) {
+    adv_ctx *ctx = (adv_ctx *)userdata;
+    switch (state) {
+    case AVAHI_CLIENT_S_COLLISION:
+    case AVAHI_CLIENT_S_REGISTERING:
+        if (ctx->group) {
+            avahi_entry_group_free(ctx->group);
+            ctx->group = NULL;
+        }
+        ctx->committed = false;
+        ctx->need_republish = true;
+        adv_ctx_reason(ctx, (state == AVAHI_CLIENT_S_COLLISION) ? "name-collision" : "re-registering");
+        break;
+    case AVAHI_CLIENT_S_RUNNING:
+        if (!ctx->group) ctx->need_republish = true;
+        break;
+    case AVAHI_CLIENT_FAILURE:
+        ctx->client_dead = true;
+        ctx->committed = false;
+        ctx->failed = true;
+        ctx->need_republish = true;
+        adv_ctx_reason_avahi(client, ctx);
+        break;
+    default:
+        break;
+    }
 }
 
 static int publish_group(AvahiEntryGroup *group, uint16_t port, const char *identity) {
@@ -83,7 +174,7 @@ int continuity_native_advertise_window(continuity_native_advertise_report *out, 
         return 0;
     }
 
-    adv_ctx ctx = {false, false};
+    adv_ctx ctx = {false, false, NULL, NULL, NULL, 0, {0}, false, false, false, 0, {0}, {0}};
     AvahiSimplePoll *sp = avahi_simple_poll_new();
     if (!sp) return 0;
     AvahiClient *client = avahi_client_new(avahi_simple_poll_get(sp), 0, NULL, NULL, NULL);
@@ -147,15 +238,20 @@ int continuity_native_advertise_start(continuity_native_advertise_handle *h, uin
 
     adv_ctx *ctx = calloc(1, sizeof(*ctx));
     if (!ctx) { adv_reason("no-memory"); return -1; }
+    ctx->port = port;
+    snprintf(ctx->identity, sizeof(ctx->identity), "%s", identity);
+    adv_ctx_reason(ctx, "pending");
     AvahiSimplePoll *sp = avahi_simple_poll_new();
     if (!sp) { adv_reason("no-poll"); free(ctx); return -1; }
-    AvahiClient *client = avahi_client_new(avahi_simple_poll_get(sp), 0, NULL, NULL, NULL);
+    ctx->sp = sp;
+    AvahiClient *client = avahi_client_new(avahi_simple_poll_get(sp), 0, client_cb, ctx, NULL);
     if (!client) {
         adv_reason("no-client");
         avahi_simple_poll_free(sp);
         free(ctx);
         return -1;
     }
+    ctx->client = client;
     AvahiEntryGroup *group = avahi_entry_group_new(client, group_cb, ctx);
     if (!group) {
         adv_reason("no-group");
@@ -164,35 +260,46 @@ int continuity_native_advertise_start(continuity_native_advertise_handle *h, uin
         free(ctx);
         return -1;
     }
+    ctx->group = group;
+    /* A publish or commit failure at startup is not a reason to give up on the
+     * advertisement forever. The common cause is a local name collision - a
+     * previous broker whose registration the server has not forgotten, or a
+     * second broker on this machine - and that condition disappears on its
+     * own. Tear down only the group, which is what the failed attempt
+     * invalidated, and keep the client and the poll alive so the daemon loop
+     * can retry on a bounded interval. The startup report still says
+     * advertised:false with the reason, because it is not published yet. */
+    bool startup_attempt_ok = true;
     if (publish_group(group, port, identity) < 0) {
         adv_reason_avahi(client);
+        adv_ctx_reason_avahi(client, ctx);
         avahi_entry_group_free(group);
-        avahi_client_free(client);
-        avahi_simple_poll_free(sp);
-        free(ctx);
-        return -1;
-    }
-    if (avahi_entry_group_commit(group) < 0) {
+        ctx->group = NULL;
+        ctx->need_republish = true;
+        startup_attempt_ok = false;
+    } else if (avahi_entry_group_commit(group) < 0) {
         adv_reason_avahi(client);
+        adv_ctx_reason_avahi(client, ctx);
         avahi_entry_group_free(group);
-        avahi_client_free(client);
-        avahi_simple_poll_free(sp);
-        free(ctx);
-        return -1;
+        ctx->group = NULL;
+        ctx->need_republish = true;
+        startup_attempt_ok = false;
     }
 
-    /* The commit resolves asynchronously over the avahi client socket. Give the
-     * startup report a bounded, honest chance to observe it, then keep the
-     * handle alive so the daemon loop can follow later state changes such as a
-     * group failure or an avahi-daemon restart. */
-    for (int waited = 0; waited < NADVERTISE_STARTUP_WAIT_MS; waited += NADVERTISE_POLL_STEP_MS) {
-        (void)avahi_simple_poll_iterate(sp, NADVERTISE_POLL_STEP_MS);
-        if (ctx->committed || ctx->failed) break;
+    if (startup_attempt_ok) {
+        /* The commit resolves asynchronously over the avahi client socket. Give
+         * the startup report a bounded, honest chance to observe it, then keep
+         * the handle alive so the daemon loop can follow later state changes
+         * such as a group failure or an avahi-daemon restart. */
+        for (int waited = 0; waited < NADVERTISE_STARTUP_WAIT_MS; waited += NADVERTISE_POLL_STEP_MS) {
+            (void)avahi_simple_poll_iterate(sp, NADVERTISE_POLL_STEP_MS);
+            if (ctx->committed || ctx->failed) break;
+        }
     }
 
     h->sp = sp;
     h->client = client;
-    h->group = group;
+    h->group = ctx->group;
     h->ctx = ctx;
     h->committed = ctx->committed;
     if (!ctx->committed) {
@@ -202,16 +309,105 @@ int continuity_native_advertise_start(continuity_native_advertise_handle *h, uin
     return 0;
 }
 
+/* Re-establish a publication the server withdrew or failed. The entry group is
+ * rebuilt on the same client while the client is still usable, and the client
+ * itself is rebuilt when avahi reported a failure, which is what an
+ * avahi-daemon restart looks like from a client. A new group commits
+ * asynchronously, so this only starts the attempt; the established callback is
+ * what puts the state back. */
+static void adv_reestablish(adv_ctx *ctx) {
+    if (!ctx || !ctx->sp) return;
+
+    if (ctx->client_dead || !ctx->client) {
+        if (ctx->group) {
+            avahi_entry_group_free(ctx->group);
+            ctx->group = NULL;
+        }
+        if (ctx->client) {
+            avahi_client_free(ctx->client);
+            ctx->client = NULL;
+        }
+        int error = 0;
+        ctx->client = avahi_client_new(avahi_simple_poll_get(ctx->sp), 0, client_cb, ctx, &error);
+        ctx->client_dead = false;
+        if (!ctx->client) {
+            char buf[64];
+            const char *text = avahi_strerror(error);
+            snprintf(buf, sizeof(buf), "avahi-err-%d-%.40s", error < 0 ? -error : error,
+                     text ? text : "unknown");
+            adv_ctx_reason(ctx, buf);
+            return;
+        }
+    }
+
+    if (!ctx->group) {
+        ctx->group = avahi_entry_group_new(ctx->client, group_cb, ctx);
+        if (!ctx->group) {
+            adv_ctx_reason(ctx, "no-group");
+            return;
+        }
+    }
+    if (publish_group(ctx->group, ctx->port, ctx->identity) < 0) {
+        adv_ctx_reason_avahi(ctx->client, ctx);
+        avahi_entry_group_free(ctx->group);
+        ctx->group = NULL;
+        return;
+    }
+    if (avahi_entry_group_commit(ctx->group) < 0) {
+        adv_ctx_reason_avahi(ctx->client, ctx);
+        avahi_entry_group_free(ctx->group);
+        ctx->group = NULL;
+        return;
+    }
+    adv_ctx_reason(ctx, "republishing");
+}
+
+static bool adv_time_reached(const struct timespec *deadline, const struct timespec *now) {
+    if (deadline->tv_sec == 0) return true;
+    if (now->tv_sec < deadline->tv_sec) return false;
+    if (now->tv_sec > deadline->tv_sec) return true;
+    return now->tv_nsec >= deadline->tv_nsec;
+}
+
+static void adv_schedule_next(adv_ctx *ctx, const struct timespec *now) {
+    ctx->next_attempt = *now;
+    ctx->next_attempt.tv_sec += NADVERTISE_REPUBLISH_INTERVAL_SEC;
+    ctx->have_attempt = true;
+    ctx->attempts++;
+}
+
+bool continuity_native_advertise_handle_state(const continuity_native_advertise_handle *h,
+                                             bool *committed_out, uint32_t *attempts_out,
+                                             char *reason, size_t reason_cap) {
+    if (!h || !h->ctx || !committed_out || !reason || reason_cap == 0) return false;
+    const adv_ctx *ctx = (const adv_ctx *)h->ctx;
+    *committed_out = ctx->committed && !ctx->failed;
+    if (attempts_out) *attempts_out = ctx->attempts;
+    snprintf(reason, reason_cap, "%s", ctx->reason[0] ? ctx->reason : "none");
+    return true;
+}
+
 int continuity_native_advertise_iterate(continuity_native_advertise_handle *h) {
     if (!h || !h->sp) return -1;
     /* Serve the client connection without ever blocking the daemon loop. The
      * advertisement must observe group failures and an avahi-daemon restart,
      * which only happens while this socket is drained. */
     int rc = avahi_simple_poll_iterate((AvahiSimplePoll *)h->sp, 0);
-    if (h->ctx) {
+    adv_ctx *ctx = (adv_ctx *)h->ctx;
+    if (ctx) {
+        if (!ctx->committed && ctx->port) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            if (!ctx->have_attempt || adv_time_reached(&ctx->next_attempt, &now)) {
+                if (ctx->need_republish || ctx->failed || ctx->client_dead || !ctx->group) {
+                    ctx->need_republish = false;
+                    adv_reestablish(ctx);
+                }
+                adv_schedule_next(ctx, &now);
+            }
+        }
         /* Keep the reported state live: a later group failure or an
          * avahi-daemon restart must be visible to the daemon. */
-        adv_ctx *ctx = (adv_ctx *)h->ctx;
         h->committed = ctx->committed && !ctx->failed;
     }
     return rc;
@@ -220,11 +416,22 @@ int continuity_native_advertise_iterate(continuity_native_advertise_handle *h) {
 
 void continuity_native_advertise_stop(continuity_native_advertise_handle *h) {
     if (!h) return;
-    /* Free in callback-safe order: the group refers to the client, and the
-     * callback keeps a pointer to the context until both are gone. */
-    if (h->group) avahi_entry_group_free((AvahiEntryGroup *)h->group);
-    if (h->client) avahi_client_free((AvahiClient *)h->client);
-    if (h->sp) avahi_simple_poll_free((AvahiSimplePoll *)h->sp);
+    /* The context holds the authoritative resources, because a re-establishment
+     * replaces the client and the entry group while the handle is alive. Free
+     * in callback-safe order: the group refers to the client, and the callback
+     * keeps a pointer to the context until both are gone. */
+    adv_ctx *ctx = (adv_ctx *)h->ctx;
+    void *group = ctx ? (void *)ctx->group : h->group;
+    void *client = ctx ? (void *)ctx->client : h->client;
+    void *sp = ctx ? (void *)ctx->sp : h->sp;
+    if (ctx) {
+        ctx->group = NULL;
+        ctx->client = NULL;
+        ctx->sp = NULL;
+    }
+    if (group) avahi_entry_group_free((AvahiEntryGroup *)group);
+    if (client) avahi_client_free((AvahiClient *)client);
+    if (sp) avahi_simple_poll_free((AvahiSimplePoll *)sp);
     if (h->ctx) free(h->ctx);
     memset(h, 0, sizeof(*h));
 }

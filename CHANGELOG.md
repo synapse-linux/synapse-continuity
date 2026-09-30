@@ -20,6 +20,59 @@
 - Make the daemon mDNS advertisement persistent (avahi handle kept alive) so the
   peer service stays discoverable beyond the startup window.
 
+### Advertisement recovery and attributable send refusals (2026-09-29, `feature/ops-loop-4`)
+
+- Re-establish a withdrawn mDNS publication. A committed entry group used to
+  stay reported as published forever: when the server withdrew it (a name
+  conflict, or an avahi-daemon event) the broker kept announcing `advertised:true`
+  while nothing answered on the network. The handle now follows the client and
+  group states, releases the group on a collision or re-registration as avahi
+  requires, rebuilds it, and rebuilds the client itself when avahi reports a
+  failure. Retries are bounded to one per three seconds so a conflict is not a
+  busy loop.
+- A failed publication at startup no longer tears the client down. The common
+  cause is a local name collision whose owner disappears on its own, so the
+  group alone is invalidated and the daemon loop retries. The startup report
+  still says `advertised:false` with the reason, because it is not published
+  yet.
+- Report advertisement state changes once per change, not once per poll pass:
+  `advertisement state changed committed=<bool> reason=<stage> attempts=<n>`.
+  The baseline is the startup state, so the banner is not duplicated.
+- Fix `wait_fd` rejecting `POLLERR`. A non-blocking connect that fails reports
+  `POLLOUT|POLLERR` and the real error is carried by `SO_ERROR`. Rejecting
+  `POLLERR` turned every refused peer connection into a reported `timeout` and
+  discarded the error that named the refusal; the peer send path now reports
+  `connection-refused` with the errno that belongs to it.
+- Add `wait_fd_writable` for the connect completion, which tolerates `POLLERR`
+  and reads `SO_ERROR`, and name the stages `connect-error`, `connect-timeout`,
+  `connect-sockopt` and `connect-failed` instead of leaving a bare `-1`.
+  `errno` is no longer left at `EINPROGRESS` after a poll timeout.
+- Name the local input failures too: `input-unreadable`, `input-not-regular`,
+  `input-size-invalid`, `socket-failed`, `invalid-address`, `invalid-port`.
+  A peer send that never reached the network used to report `reason=none`.
+- Reset the peer reason at the start of a send. It is a global because a remote
+  peer drives these stages, and a stale `connection-refused` from an earlier
+  operation was being reported against a failure that never reached the socket.
+- Capture the source address of an inbound peer connection. `accept()` was
+  called with `NULL, NULL`, so the only independent observation of where the
+  bytes arrived from was discarded. The broker now logs it beside the declared
+  identity at arrival. It claims no correlation and persists nothing: the
+  persisted peer record carries no address by design (see the Slice 3a decision
+  that reachability data is not stored), so a match would require either
+  persisting that data or making the broker run discovery on a timer, and
+  neither is a decision this slice takes silently.
+- Fix the daemon loop reading `errno` after the advertisement block. The block
+  calls into libc, and libc may set `errno` on success as well as failure, so
+  the `EINTR` test could report somebody else's error. The poll `errno` is
+  captured immediately after `poll()`.
+- Proven on hardware, not in the suite: an mDNS fixture would publish on the
+  test host's real network as a side effect of running tests, so the
+  advertisement recovery is recorded as rig evidence instead. A broker started
+  against a name held by another broker reports `advertiseReason:
+  avahi-err-8-Local name collision`, and after the holder exits the same broker
+  re-establishes itself (`reason=republishing` then `reason=advertised`) without
+  being restarted.
+
 ### Operational peer loop (2026-09-23, `feature/ops-loop-1`)
 
 - Fix retention honesty: `clipboard write` reports `retained: false` with
