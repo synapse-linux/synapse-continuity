@@ -92,13 +92,16 @@ when a peer resolves on both families.
 
 ## mDNS mechanics and application policy
 
-The private [`mdns.h/.c` substrate](mdns-internal.md) owns Avahi browsing,
-publication, bounded diagnostics and resource/retry lifetime. Service type,
-instance and TXT are caller data: it has no Continuity identity, self filter,
-peer policy, state or GUI authority. Native `ndiscovery.c` and `nadvertise.c`
-retain those application decisions and the existing facades; KDE Connect's
-session D-Bus provider and aggregate contracts are unchanged. This is internal
-reuse preparation, not a new shared ABI, package, daemon or AI implementation.
+The independent [libsynapse-mdns boundary](mdns-internal.md), API/ABI major 1,
+owns Avahi browsing, publication, bounded diagnostics and resource/retry lifetime.
+Continuity links its installed/staged SDK instead of a private source copy.
+Service type, instance and TXT are caller data: the library has no Continuity
+identity, self filter, peer policy, state or GUI authority. `ndiscovery.c` and
+`nadvertise.c` retain those decisions and existing facades; KDE Connect's session
+D-Bus provider and aggregate contracts are unchanged. SDK/runtime incompatibility
+is an explicit refusal before mutation, not an alternative-provider fallback.
+This authorized source extraction is not packaging, deployment, a new registry,
+new daemon or an implemented AI consumer.
 
 ## Advertisement lifecycle
 

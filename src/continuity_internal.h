@@ -6,7 +6,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
-#include "mdns.h"
+#include <synapse/mdns.h>
+
+_Static_assert(SYNAPSE_MDNS_API_MAJOR == 1U, "unsupported libsynapse-mdns API header");
 
 #ifndef SYNAPSE_PATH_MAX
 #define SYNAPSE_PATH_MAX 4096

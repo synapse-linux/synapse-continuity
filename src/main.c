@@ -219,6 +219,12 @@ static int message_spool_write(const char *kind, const char *title, const char *
 }
 
 int main(int argc, char **argv) {
+    uint32_t mdns_major = synapse_mdns_api_major();
+    if (mdns_major != SYNAPSE_MDNS_API_MAJOR) {
+        fprintf(stderr, "synapse-continuity: unsupported libsynapse-mdns API major=%u (expected=1)\n",
+                (unsigned)mdns_major);
+        return 2;
+    }
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
         printf("synapse-continuity %s\n", SYNAPSE_CONTINUITY_VERSION);
         return 0;

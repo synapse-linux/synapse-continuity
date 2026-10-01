@@ -820,6 +820,12 @@ static int parse_flagged(int argc, char **argv, const char *key, const char **va
 }
 
 int main(int argc, char **argv) {
+    uint32_t mdns_major = synapse_mdns_api_major();
+    if (mdns_major != SYNAPSE_MDNS_API_MAJOR) {
+        fprintf(stderr, "synapse-continuityd: unsupported libsynapse-mdns API major=%u (expected=1)\n",
+                (unsigned)mdns_major);
+        return 2;
+    }
     const char *socket_arg = NULL;
     const char *tcp_port_arg = NULL;
     const char *bind_arg = NULL;

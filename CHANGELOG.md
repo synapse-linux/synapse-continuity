@@ -21,6 +21,20 @@
 - Make the daemon mDNS advertisement persistent (avahi handle kept alive) so the
   peer service stays discoverable beyond the startup window.
 
+### Independent libsynapse-mdns consumer (`feature/ops-loop-4`, unreleased)
+
+- Extract the policy-free implementation and mechanical fixtures to the
+  owner-authorized MIT C17 libsynapse-mdns repository, preserving source hashes
+  and the original copyright notice. No authoritative copy remains here.
+- Consume pkg-config `synapse-mdns >= 0.1.0-alpha.1`, header
+  `<synapse/mdns.h>`, API/ABI major 1 and SONAME `libsynapse-mdns.so.1`.
+  No sibling source build/copy or direct Avahi dependency remains in Continuity.
+- Reject absent/old SDK, unsupported header and unsupported runtime major;
+  runtime refusal precedes canonical state/socket creation and readiness.
+  Add explicit negative dependency tests with a library-owned faulty producer.
+- Retain Continuity policy/facades, KDE aggregation and feature contracts.
+  This is source/isolated SDK work only, not packaging, deployment or AI source.
+
 ### Internal mDNS separation (`feature/ops-loop-4`, unreleased)
 
 - Move Avahi browse/publish/retry ownership into `mdns.h/.c`, independent of
