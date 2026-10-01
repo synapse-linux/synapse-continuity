@@ -44,14 +44,14 @@ GENERATED_HEADERS = $(patsubst protocols/%.xml,$(BUILD_DIR)/gen/%-protocol.h,$(P
 GENERATED_CODE = $(patsubst protocols/%.xml,$(BUILD_DIR)/gen/%-protocol.c,$(PROTOCOLS))
 GEN_OBJECTS = $(patsubst $(BUILD_DIR)/gen/%.c,$(BUILD_DIR)/gen/%.o,$(GENERATED_CODE))
 
-SOURCES = src/main.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/client.c src/device.c src/notify.c
-DAEMON_SOURCES = src/daemon.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/device.c
+SOURCES = src/main.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/mdns.c src/ntransport.c src/client.c src/device.c src/notify.c
+DAEMON_SOURCES = src/daemon.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/mdns.c src/ntransport.c src/device.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 DAEMON_OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(DAEMON_SOURCES))
 TARGET = $(BUILD_DIR)/synapse-continuity
 DAEMON_TARGET = $(BUILD_DIR)/synapse-continuityd
 
-.PHONY: all clean test install isa-check gate
+.PHONY: all clean test mdns-test install isa-check gate
 all: $(TARGET) $(DAEMON_TARGET)
 
 $(BUILD_DIR):
@@ -69,7 +69,7 @@ $(BUILD_DIR)/gen/%-protocol.c: protocols/%.xml | $(BUILD_DIR)/gen
 $(BUILD_DIR)/gen/%.o: $(BUILD_DIR)/gen/%.c $(BUILD_DIR)/gen/%-protocol.h
 	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(PKG_CFLAGS) -c -o "$@" "$<"
 
-$(BUILD_DIR)/%.o: src/%.c src/continuity_internal.h $(GENERATED_HEADERS) | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: src/%.c src/continuity_internal.h src/mdns.h $(GENERATED_HEADERS) | $(BUILD_DIR)
 	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(CORE_CFLAGS) $(PKG_CFLAGS) -c -o "$@" "$<"
 
 $(TARGET): $(OBJECTS) $(GEN_OBJECTS)
@@ -78,7 +78,25 @@ $(TARGET): $(OBJECTS) $(GEN_OBJECTS)
 $(DAEMON_TARGET): $(DAEMON_OBJECTS) $(GEN_OBJECTS)
 	$(CC) -o "$@" $(DAEMON_OBJECTS) $(GEN_OBJECTS) $(BASE_LDFLAGS) $(LDFLAGS) $(CORE_LIBS) $(PKG_LIBS) $(LDLIBS)
 
-test: $(TARGET) $(DAEMON_TARGET)
+# Deterministic mDNS fixture substitutes only Avahi's client and poll. It links
+# avahi-common for TXT/address helpers, never avahi-client, so tests cannot
+# advertise on the host network. The substrate compiles without core headers.
+$(BUILD_DIR)/mdns-test.o: src/mdns.c src/mdns.h | $(BUILD_DIR)
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) -Dclock_gettime=synapse_mdns_test_clock $(shell $(PKG_CONFIG) --cflags avahi-client) -c -o "$@" "$<"
+
+$(BUILD_DIR)/mdns-fixture: tests/mdns-fixture.c src/mdns.h $(BUILD_DIR)/mdns-test.o
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) -Isrc -o "$@" tests/mdns-fixture.c $(BUILD_DIR)/mdns-test.o $(BASE_LDFLAGS) $(LDFLAGS) -lavahi-common
+
+$(BUILD_DIR)/mdns-policy: tests/mdns-policy.c src/continuity_internal.h src/mdns.h $(BUILD_DIR)/ndiscovery.o $(BUILD_DIR)/nadvertise.o $(BUILD_DIR)/identity.o
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(CORE_CFLAGS) -Isrc -o "$@" tests/mdns-policy.c $(BUILD_DIR)/ndiscovery.o $(BUILD_DIR)/nadvertise.o $(BUILD_DIR)/identity.o $(BASE_LDFLAGS) $(LDFLAGS) $(CORE_LIBS) $(shell $(PKG_CONFIG) --libs libsystemd)
+
+mdns-test: $(BUILD_DIR)/mdns-fixture $(BUILD_DIR)/mdns-policy
+	"$(BUILD_DIR)/mdns-fixture"
+	$(TEST_ENV) "$(BUILD_DIR)/mdns-policy"
+
+test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-fixture $(BUILD_DIR)/mdns-policy
+	"$(BUILD_DIR)/mdns-fixture"
+	$(TEST_ENV) "$(BUILD_DIR)/mdns-policy"
 	$(TEST_ENV) ./tests/run.sh "$(abspath $(TARGET))" "$(abspath $(DAEMON_TARGET))"
 
 install: $(TARGET)

@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 # Changelog
 
 ## 0.1.0-alpha.1 — unreleased
@@ -19,6 +20,28 @@
   auto-applies).
 - Make the daemon mDNS advertisement persistent (avahi handle kept alive) so the
   peer service stays discoverable beyond the startup window.
+
+### Internal mDNS separation (`feature/ops-loop-4`, unreleased)
+
+- Move Avahi browse/publish/retry ownership into `mdns.h/.c`, independent of
+  Continuity and libsynapse-core. Arbitrary service type, instance and opaque
+  TXT are caller data; no identity, trust, session presentation or application
+  state moves into the substrate. No shared product, package or daemon added.
+- Keep native identity/fallback/self filtering, IPv4 projection, peer cap,
+  KDE Connect session D-Bus aggregation and existing CLI/daemon facades.
+- Retain complete protocol-bounded TXT observations on the heap, not just the
+  first N keys; preserve binary values, flags, emptiness and first-match keys.
+  Cancel pending resolutions explicitly and report generic bounds/failures.
+- Rebuild collided groups and dead clients through one opaque owner, outside
+  callback dispatch. Space recovery attempts at least three seconds apart.
+- Add network-free generic and Continuity-policy fixtures, plus an opt-in
+  independently linked, launcher-shaped rig consumer (not an AI integration).
+- Fix requested-port reporting on failed `advertise/v1` publication, and reject
+  embedded-NUL TXT identities rather than accepting their prefix. Other native
+  schemas and valid identity projection remain unchanged.
+- Correct README's pre-existing bind description: an explicit `--tcp-port`
+  listener binds the LAN unless `--bind 127.0.0.1` is supplied. Binding code is
+  unchanged by this refactor.
 
 ### Advertisement recovery and attributable send refusals (2026-09-29, `feature/ops-loop-4`)
 

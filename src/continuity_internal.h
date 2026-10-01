@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "mdns.h"
 
 #ifndef SYNAPSE_PATH_MAX
 #define SYNAPSE_PATH_MAX 4096
@@ -325,13 +326,8 @@ typedef struct {
 } continuity_native_advertise_report;
 
 typedef struct {
-    void *sp;
-    void *client;
-    void *group;
-    /* Heap callback context. The entry-group callback keeps a pointer to it for
-     * the whole lifetime of the advertisement, so it must outlive the function
-     * that started it. */
-    void *ctx;
+    /* The neutral substrate owns Avahi resources and copied TXT metadata. */
+    synapse_mdns_publisher *publisher;
     bool committed;
 } continuity_native_advertise_handle;
 

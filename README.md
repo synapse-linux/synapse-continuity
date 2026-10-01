@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 # Synapse Continuity
 
 First-party C17 Continuity capability broker for Synapse. Synapse owns the
@@ -18,8 +19,9 @@ revocation are not implemented, so no live interoperability claim is made. A
 peer that declares this machine's own identity is suppressed (`reason=self-loop`),
 and discovery drops a service advertised by this machine; that is loop
 suppression by identifier, not authenticated origin. A remote peer surface exists only when it is explicitly
-requested (`synapse-continuityd --tcp-port <n>`), the default bind is loopback,
-and every remote-origin payload is reported as `trust: "unattested"` with
+requested (`synapse-continuityd --tcp-port <n>`); that explicit listener binds
+the LAN unless `--bind 127.0.0.1` is supplied. Every remote-origin payload is
+reported as `trust: "unattested"` with
 `originProven: false`. The only write is its own canonical state file; no
 external state is touched.
 
@@ -110,6 +112,11 @@ is never taken from argv.
 identity, so `--peer` can dial a machine by identifier instead of by host and
 port. The address is reachability data: it is never identity and it is never
 persisted, because an address follows DHCP while the identifier does not.
+
+Avahi mechanics now live in a [policy-free internal mDNS substrate](docs/mdns-internal.md).
+Continuity still owns its service type, TXT identity, peer filtering and CLI
+contracts. This prepares reuse without adding a shared package, daemon or AI
+consumer. The default tests use fake Avahi clients and never publish on the LAN.
 
 Peer identity is the machine identifier, carried in the mDNS TXT record as
 `id=peer-<machineid>` and answered in the handshake. A hostname is display

@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 # Architecture
 
 ## Ownership
@@ -89,6 +90,16 @@ dials the advertised target, and a peer without one is reported as
 reachability data: it is never identity, it is never persisted, and IPv4 wins
 when a peer resolves on both families.
 
+## mDNS mechanics and application policy
+
+The private [`mdns.h/.c` substrate](mdns-internal.md) owns Avahi browsing,
+publication, bounded diagnostics and resource/retry lifetime. Service type,
+instance and TXT are caller data: it has no Continuity identity, self filter,
+peer policy, state or GUI authority. Native `ndiscovery.c` and `nadvertise.c`
+retain those application decisions and the existing facades; KDE Connect's
+session D-Bus provider and aggregate contracts are unchanged. This is internal
+reuse preparation, not a new shared ABI, package, daemon or AI implementation.
+
 ## Advertisement lifecycle
 
 A published mDNS service is not a permanent fact. The server can withdraw it - a
@@ -96,8 +107,10 @@ name conflict, or an avahi-daemon event - and a client that reported success onc
 would otherwise keep reporting it. The broker therefore follows the client and
 entry-group states instead of caching the first answer: a collision or a
 re-registration releases the group (which is what avahi requires in those
-states), a group failure or withdrawal marks the publication gone, and a client
-failure rebuilds the client itself. Re-establishment is bounded to one attempt
+states), a group collision/failure marks the publication gone, and a client
+failure rebuilds the client itself. Replacement happens outside callback
+dispatch, and the opaque handle owns all current resources. Re-establishment is
+bounded to one attempt
 per three seconds, so a conflict costs a retry occasionally rather than becoming
 a busy loop, and each state change is logged once:
 
@@ -109,9 +122,10 @@ synapse-continuityd: advertisement state changed committed=true reason=advertise
 A publication that fails at startup does not end the advertisement. The usual
 cause is a local name collision whose owner disappears on its own, so only the
 group is invalidated and the loop retries while the startup report keeps saying
-`advertised:false` with the reason. This is proven on hardware rather than by a
-fixture, because an mDNS fixture would publish on the test host's real network
-as a side effect of running tests.
+`advertised:false` with the reason. Name-owner collision recovery is captured
+on hardware. Deterministic fixtures additionally substitute Avahi client/poll
+calls, so normal tests do not publish on the host's network. A committed group
+is Avahi acknowledgement, not proof of every interface or remote reachability.
 
 ## Arrival diagnostics
 
