@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 # Architecture
 
 ## Ownership
@@ -88,6 +89,64 @@ dials the advertised target, and a peer without one is reported as
 `peer-unaddressable` instead of dialed at a guess. The dial target is
 reachability data: it is never identity, it is never persisted, and IPv4 wins
 when a peer resolves on both families.
+
+## mDNS mechanics and application policy
+
+The independent [libsynapse-mdns boundary](mdns-internal.md), API/ABI major 1,
+owns Avahi browsing, publication, bounded diagnostics and resource/retry lifetime.
+Continuity links its installed/staged SDK instead of a private source copy.
+Service type, instance and TXT are caller data: the library has no Continuity
+identity, self filter, peer policy, state or GUI authority. `ndiscovery.c` and
+`nadvertise.c` retain those decisions and existing facades; KDE Connect's session
+D-Bus provider and aggregate contracts are unchanged. SDK/runtime incompatibility
+is an explicit refusal before mutation, not an alternative-provider fallback.
+This authorized source extraction is not packaging, deployment, a new registry,
+new daemon or an implemented AI consumer.
+
+## Advertisement lifecycle
+
+A published mDNS service is not a permanent fact. The server can withdraw it - a
+name conflict, or an avahi-daemon event - and a client that reported success once
+would otherwise keep reporting it. The broker therefore follows the client and
+entry-group states instead of caching the first answer: a collision or a
+re-registration releases the group (which is what avahi requires in those
+states), a group collision/failure marks the publication gone, and a client
+failure rebuilds the client itself. Replacement happens outside callback
+dispatch, and the opaque handle owns all current resources. Re-establishment is
+bounded to one attempt
+per three seconds, so a conflict costs a retry occasionally rather than becoming
+a busy loop, and each state change is logged once:
+
+```text
+synapse-continuityd: advertisement state changed committed=false reason=republishing attempts=2
+synapse-continuityd: advertisement state changed committed=true reason=advertised attempts=2
+```
+
+A publication that fails at startup does not end the advertisement. The usual
+cause is a local name collision whose owner disappears on its own, so only the
+group is invalidated and the loop retries while the startup report keeps saying
+`advertised:false` with the reason. Name-owner collision recovery is captured
+on hardware. Deterministic fixtures additionally substitute Avahi client/poll
+calls, so normal tests do not publish on the host's network. A committed group
+is Avahi acknowledgement, not proof of every interface or remote reachability.
+
+## Arrival diagnostics
+
+An inbound peer connection carries the declared identity and the source address,
+and they are not the same kind of fact. The identity is display data that the
+sender chose, and the source address is the only independent observation of where
+the bytes arrived from, so the broker records both at arrival:
+
+```text
+synapse-continuityd: payload arrived id=transfer-1790713273-38e3 declared-peer=peer-0808af4aefae4fa8 observed-source=192.168.5.155
+```
+
+The broker claims no correlation between them and persists neither. The persisted
+peer record carries no address by design, so a match would require either
+storing reachability data - which the peer-addressing decision above explicitly
+refuses - or making the broker run discovery on a timer. Either is an
+open decision for the operator, not something this implementation settles by
+silence.
 
 ## Device status
 

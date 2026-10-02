@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 # Synapse Continuity
 
 First-party C17 Continuity capability broker for Synapse. Synapse owns the
@@ -18,16 +19,19 @@ revocation are not implemented, so no live interoperability claim is made. A
 peer that declares this machine's own identity is suppressed (`reason=self-loop`),
 and discovery drops a service advertised by this machine; that is loop
 suppression by identifier, not authenticated origin. A remote peer surface exists only when it is explicitly
-requested (`synapse-continuityd --tcp-port <n>`), the default bind is loopback,
-and every remote-origin payload is reported as `trust: "unattested"` with
+requested (`synapse-continuityd --tcp-port <n>`); that explicit listener binds
+the LAN unless `--bind 127.0.0.1` is supplied. Every remote-origin payload is
+reported as `trust: "unattested"` with
 `originProven: false`. The only write is its own canonical state file; no
 external state is touched.
 
 ## Build and portability gate
 
-Build requires `libsynapse-core` (staged or installed), `libwayland-client`,
-`wayland-scanner`, `avahi-client`, `libsystemd` and `pkg-config`. Protocol
-bindings are generated at build time from the vendored `protocols/*.xml`.
+Build requires released `libsynapse-core` and the installed/staged
+`libsynapse-mdns` SDK (`synapse-mdns >= 0.1.0-alpha.1`, API/ABI major 1),
+`libwayland-client`, `wayland-scanner`, `libsystemd` and `pkg-config`. Avahi
+client/common are the mDNS library's runtime dependencies, not Continuity
+source dependencies. Protocol bindings are generated from `protocols/*.xml`.
 
 `make isa-check` asserts that the final binaries declare
 `x86-64-baseline` in their `.note.x86-64.iso.level` section. The requirement
@@ -39,7 +43,8 @@ artifacts for lower-ISA targets on the target image (or in a neutral
 container); `isa-check` is the gate that says so.
 
 ```bash
-make CORE_ROOT=/path/to/staged-libsynapse-core clean all test
+make CORE_ROOT=/path/to/staged-libsynapse-core \
+  MDNS_ROOT=/path/to/staged-libsynapse-mdns clean all test
 make isa-check            # per-artifact ISA baseline gate
 build/synapse-continuity --version
 ```
@@ -110,6 +115,14 @@ is never taken from argv.
 identity, so `--peer` can dial a machine by identifier instead of by host and
 port. The address is reachability data: it is never identity and it is never
 persisted, because an address follows DHCP while the identifier does not.
+
+Avahi mechanics live in the independent **libsynapse-mdns** source repository
+and its [versioned library boundary](docs/mdns-internal.md), not a copied
+Continuity module. Continuity owns its service type, TXT identity, peer filtering
+and CLI contracts. The SDK is required explicitly and runtime API-major mismatch
+is refused before state/socket creation. No source/provider fallback, new daemon,
+package deployment or implemented AI consumer is implied. Normal tests never
+publish on the LAN.
 
 Peer identity is the machine identifier, carried in the mDNS TXT record as
 `id=peer-<machineid>` and answered in the handshake. A hostname is display

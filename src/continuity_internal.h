@@ -6,6 +6,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <synapse/mdns.h>
+
+_Static_assert(SYNAPSE_MDNS_API_MAJOR == 1U, "unsupported libsynapse-mdns API header");
 
 #ifndef SYNAPSE_PATH_MAX
 #define SYNAPSE_PATH_MAX 4096
@@ -325,13 +328,8 @@ typedef struct {
 } continuity_native_advertise_report;
 
 typedef struct {
-    void *sp;
-    void *client;
-    void *group;
-    /* Heap callback context. The entry-group callback keeps a pointer to it for
-     * the whole lifetime of the advertisement, so it must outlive the function
-     * that started it. */
-    void *ctx;
+    /* The neutral substrate owns Avahi resources and copied TXT metadata. */
+    synapse_mdns_publisher *publisher;
     bool committed;
 } continuity_native_advertise_handle;
 
@@ -367,6 +365,14 @@ int continuity_native_advertise_start(continuity_native_advertise_handle *h, uin
 /* Which advertisement stage failed last, for explicit broker diagnostics. */
 const char *continuity_native_advertise_last_reason(void);
 int continuity_native_advertise_iterate(continuity_native_advertise_handle *h);
+/* Live state of a persistent advertisement: whether the publication is
+ * currently established, how many re-establishment attempts have run, and the
+ * last stage reason. A committed group that the server later withdrew must be
+ * reportable, otherwise a broker keeps claiming advertised:true after the
+ * network stopped answering. */
+bool continuity_native_advertise_handle_state(const continuity_native_advertise_handle *h,
+                                             bool *committed_out, uint32_t *attempts_out,
+                                             char *reason, size_t reason_cap);
 void continuity_native_advertise_stop(continuity_native_advertise_handle *h);
 int continuity_print_native_advertise(const continuity_native_advertise_report *out, output_format format);
 int continuity_native_transport_loopback(continuity_native_transport_loopback_report *report);

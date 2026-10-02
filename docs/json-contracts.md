@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 # JSON contracts
 
 Every command supports `--format text|json`. An unrecognised `--format` value is
@@ -320,6 +321,11 @@ stage failure (`no-client`, `no-group`, `avahi-<errno>`, `group-failed`, …) wi
 {"schema":"synapse.continuity.advertise/v1","committed":true,"port":45919,
  "reason":"advertised"}
 ```
+
+`port` is the requested port, including on a failed publication; an early
+failure no longer changes it to zero. Zero means no port was supplied.
+`committed` is Avahi group acknowledgement, not per-interface reachability or
+application readiness.
 
 `committed: false` is a failed command (exit code 1). `reason` is `no-port`
 when no port was given, `no-identity` when the machine identity cannot be
