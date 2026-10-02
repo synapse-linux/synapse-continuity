@@ -79,7 +79,7 @@ $(BUILD_DIR)/gen/%-protocol.h: protocols/%.xml | $(BUILD_DIR)/gen
 $(BUILD_DIR)/gen/%-protocol.c: protocols/%.xml | $(BUILD_DIR)/gen
 	$(WAYLAND_SCANNER) private-code "$<" "$@"
 
-$(BUILD_DIR)/gen/%.o: $(BUILD_DIR)/gen/%.c $(BUILD_DIR)/gen/%-protocol.h
+$(BUILD_DIR)/gen/%.o: $(BUILD_DIR)/gen/%.c $(BUILD_DIR)/gen/%.h
 	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(PKG_CFLAGS) -c -o "$@" "$<"
 
 $(BUILD_DIR)/%.o: src/%.c src/continuity_internal.h $(MDNS_HEADER) $(GENERATED_HEADERS) | $(BUILD_DIR) check-mdns

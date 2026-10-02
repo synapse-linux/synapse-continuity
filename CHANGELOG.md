@@ -21,6 +21,15 @@
 - Make the daemon mDNS advertisement persistent (avahi handle kept alive) so the
   peer service stays discoverable beyond the startup window.
 
+### Baseline build qualification (`feature/ops-loop-4`, unreleased)
+
+- Correct the generated Wayland object's header prerequisite: the previous
+  duplicated `-protocol` suffix selected GNU Make's implicit compile recipe,
+  dropping strict/hardening/baseline flags. A clean `make -rR` now exercises the
+  owned recipe for both bindings. No transport, state, capability or ABI change.
+- Qualify isolated neutral-SDK consumer artifacts and bounded baseline-CPU
+  execution separately from physical target, packaging and live deployment.
+
 ### Independent libsynapse-mdns consumer (`feature/ops-loop-4`, unreleased)
 
 - Extract the policy-free implementation and mechanical fixtures to the
