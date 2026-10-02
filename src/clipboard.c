@@ -14,8 +14,8 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
-#include "../build/gen/ext-data-control-v1-protocol.h"
-#include "../build/gen/wlr-data-control-unstable-v1-protocol.h"
+#include "ext-data-control-v1-protocol.h"
+#include "wlr-data-control-unstable-v1-protocol.h"
 
 #define DISPLAY_NAME_LIMIT 128U
 #define CLIPBOARD_MIME_LIMIT 64U

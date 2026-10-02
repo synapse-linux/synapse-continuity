@@ -61,7 +61,7 @@ DAEMON_OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(DAEMON_SOURCES))
 TARGET = $(BUILD_DIR)/synapse-continuity
 DAEMON_TARGET = $(BUILD_DIR)/synapse-continuityd
 
-.PHONY: all clean test mdns-test check-mdns install isa-check gate
+.PHONY: all clean test mdns-test build-directory-test check-mdns install isa-check gate
 all: $(TARGET) $(DAEMON_TARGET) | check-mdns
 
 check-mdns:
@@ -83,7 +83,7 @@ $(BUILD_DIR)/gen/%.o: $(BUILD_DIR)/gen/%.c $(BUILD_DIR)/gen/%.h
 	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(PKG_CFLAGS) -c -o "$@" "$<"
 
 $(BUILD_DIR)/%.o: src/%.c src/continuity_internal.h $(MDNS_HEADER) $(GENERATED_HEADERS) | $(BUILD_DIR) check-mdns
-	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(CORE_CFLAGS) $(MDNS_CFLAGS) $(PKG_CFLAGS) -c -o "$@" "$<"
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(CORE_CFLAGS) $(MDNS_CFLAGS) $(PKG_CFLAGS) -I"$(BUILD_DIR)/gen" -c -o "$@" "$<"
 
 $(TARGET): $(OBJECTS) $(GEN_OBJECTS)
 	$(CC) -o "$@" $(OBJECTS) $(GEN_OBJECTS) $(BASE_LDFLAGS) $(LDFLAGS) $(CORE_LIBS) $(MDNS_LIBS) $(PKG_LIBS) $(LDLIBS)
@@ -99,7 +99,11 @@ $(BUILD_DIR)/mdns-policy: tests/mdns-policy.c src/continuity_internal.h $(MDNS_H
 mdns-test: $(BUILD_DIR)/mdns-policy
 	$(TEST_ENV) "$(BUILD_DIR)/mdns-policy"
 
-test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-policy | check-mdns
+# Copy only source inputs into an owned temporary directory, never lib sources.
+build-directory-test: | check-mdns
+	CORE_ROOT="$(CORE_ROOT)" MDNS_ROOT="$(MDNS_ROOT)" CC="$(CC)" CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS)" LDFLAGS="$(LDFLAGS)" $(TEST_ENV) python3 -I -B tests/build-directory.py
+
+test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-policy build-directory-test | check-mdns
 	$(TEST_ENV) "$(BUILD_DIR)/mdns-policy"
 	$(TEST_ENV) ./tests/run.sh "$(abspath $(TARGET))" "$(abspath $(DAEMON_TARGET))"
 

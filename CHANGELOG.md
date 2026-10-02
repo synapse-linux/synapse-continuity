@@ -27,6 +27,9 @@
   duplicated `-protocol` suffix selected GNU Make's implicit compile recipe,
   dropping strict/hardening/baseline flags. A clean `make -rR` now exercises the
   owned recipe for both bindings. No transport, state, capability or ABI change.
+- Resolve clipboard protocol headers from the selected `BUILD_DIR/gen`, not a
+  hard-coded ignored `build/gen`. Fresh-source and poisoned-default-header
+  regressions prevent stale developer output from hiding a clean build failure.
 - Qualify isolated neutral-SDK consumer artifacts and bounded baseline-CPU
   execution separately from physical target, packaging and live deployment.
 
