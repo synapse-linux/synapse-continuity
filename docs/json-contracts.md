@@ -17,6 +17,47 @@ Inventory and readiness. `providers[].ready` is capability readiness, not
 executable presence. `clipboard-wayland` reports `ready: true` only when the
 session socket is present and the data-control manager can be reached.
 
+## `synapse.continuity.media-players/v1`
+
+`media players` is a local read-only snapshot using the MPRIS D-Bus interfaces.
+It connects only to the user session bus and queries well-known service names
+with the exact `org.mpris.MediaPlayer2.` prefix. It never calls a player-control
+method, contacts a peer, or stores media metadata in Continuity state.
+
+```json
+{"schema":"synapse.continuity.media-players/v1","available":true,
+ "reason":"players-found","count":1,"truncated":false,"omitted":0,
+ "skipped":0,"players":[{"service":"org.mpris.MediaPlayer2.example",
+ "desktopEntry":"example-player","playbackStatus":"Playing",
+ "title":"Example track","artists":["Example artist"],
+ "canControl":true,"canPlay":true,"canPause":true,"canGoNext":false,
+ "canGoPrevious":true,"metadataTruncated":false}]}
+```
+
+- `available` reports whether session-bus enumeration succeeded. `reason` is
+  `session-bus-unavailable`, `enumeration-failed`, `players-found`,
+  `players-unavailable` or `no-players`; no alternate bus or executable
+  discovery fallback is attempted.
+- Results are sorted by service name and capped at 16 players; discovery stores
+  at most 256 valid MPRIS names. Each D-Bus method call has a 150 ms timeout and
+  the property-query pass has a 5 s total deadline. Top-level `truncated` and
+  `omitted` report names not returned because of the player cap, discovery
+  buffer or total query deadline. `skipped` counts listed MPRIS names whose
+  required string-valued `PlaybackStatus` could not be read.
+- Missing or invalid optional properties are `null`, and missing artists are an
+  empty array. Each player reports only its service name, desktop entry,
+  playback status, title, artists and read-only capability booleans. A null
+  boolean means the property was unavailable or invalid, not false.
+- At most eight artists are returned. Display strings are bounded to 127 bytes
+  for desktop entry and each artist, 23 bytes for playback status and 511 bytes
+  for title; truncation never returns a partial UTF-8 code point.
+  `metadataTruncated` is true if a returned property value was cut. Text output
+  labels unavailable capabilities `unknown`, reports skipped names and
+  inventory truncation, and explicitly marks cut metadata.
+- This snapshot does not implement `media-control/v1`: visibility, metadata or
+  `Can*` properties are not authority to mutate a player or to control it
+  remotely.
+
 ## `synapse.continuity.peers/v1`
 
 ```json

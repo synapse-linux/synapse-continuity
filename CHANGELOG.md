@@ -8,6 +8,9 @@
   Wayland session socket and the planned macOS built-in adapter.
 - Add text and `synapse.continuity.*/v1` JSON output for status, providers,
   capabilities, peers and routes.
+- Add a bounded, read-only MPRIS session inventory (`media players`) with a
+  versioned JSON contract; player control and remote media actions remain
+  unimplemented.
 - Declare the full first-party capability suite while keeping every transfer,
   peer-discovery and mutation path disabled.
 - Add deterministic hostile-environment CLI tests.

@@ -20,6 +20,14 @@ _Static_assert(SYNAPSE_MDNS_API_MAJOR == 1U, "unsupported libsynapse-mdns API he
 
 #define CONTINUITY_PROVIDER_COUNT 4U
 #define CONTINUITY_CAPABILITY_COUNT 8U
+#define CONTINUITY_MEDIA_MAX_PLAYERS 16U
+#define CONTINUITY_MEDIA_MAX_DISCOVERED 256U
+#define CONTINUITY_MEDIA_SERVICE_LEN 256U
+#define CONTINUITY_MEDIA_DESKTOP_LEN 128U
+#define CONTINUITY_MEDIA_STATUS_LEN 24U
+#define CONTINUITY_MEDIA_TITLE_LEN 512U
+#define CONTINUITY_MEDIA_ARTIST_COUNT 8U
+#define CONTINUITY_MEDIA_ARTIST_LEN 128U
 
 typedef enum {
     OUTPUT_TEXT = 0,
@@ -46,6 +54,31 @@ typedef struct {
 } continuity_capability;
 
 extern const continuity_capability continuity_capabilities[CONTINUITY_CAPABILITY_COUNT];
+
+typedef struct {
+    char service[CONTINUITY_MEDIA_SERVICE_LEN];
+    char desktop_entry[CONTINUITY_MEDIA_DESKTOP_LEN];
+    char playback_status[CONTINUITY_MEDIA_STATUS_LEN];
+    char title[CONTINUITY_MEDIA_TITLE_LEN];
+    char artists[CONTINUITY_MEDIA_ARTIST_COUNT][CONTINUITY_MEDIA_ARTIST_LEN];
+    size_t artist_count;
+    int can_control;
+    int can_play;
+    int can_pause;
+    int can_go_next;
+    int can_go_previous;
+    bool metadata_truncated;
+} continuity_media_player;
+
+typedef struct {
+    bool available;
+    bool truncated;
+    char reason[32];
+    size_t count;
+    size_t omitted;
+    size_t skipped;
+    continuity_media_player players[CONTINUITY_MEDIA_MAX_PLAYERS];
+} continuity_media_inventory;
 
 #define CONTINUITY_STATE_MAX_PEERS 16U
 #define CONTINUITY_STATE_MAX_LEASES 32U
@@ -351,8 +384,10 @@ typedef struct {
 } continuity_native_peer_loopback_report;
 
 void continuity_inventory_probe(continuity_inventory *inventory);
+int continuity_media_probe(continuity_media_inventory *inventory);
 int continuity_parse_format(int argc, char **argv, int start, output_format *format);
 int continuity_print_status(const continuity_inventory *inventory, output_format format);
+int continuity_print_media_inventory(const continuity_media_inventory *inventory, output_format format);
 int continuity_print_providers(const continuity_inventory *inventory, output_format format);
 int continuity_print_capabilities(output_format format);
 int continuity_peer_discover(continuity_peer_discovery *out);

@@ -54,14 +54,14 @@ PROTOCOLS = protocols/ext-data-control-v1.xml protocols/wlr-data-control-unstabl
 GENERATED_HEADERS = $(patsubst protocols/%.xml,$(BUILD_DIR)/gen/%-protocol.h,$(PROTOCOLS))
 GENERATED_CODE = $(patsubst protocols/%.xml,$(BUILD_DIR)/gen/%-protocol.c,$(PROTOCOLS))
 GEN_OBJECTS = $(patsubst $(BUILD_DIR)/gen/%.c,$(BUILD_DIR)/gen/%.o,$(GENERATED_CODE))
-SOURCES = src/main.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/client.c src/device.c src/notify.c
+SOURCES = src/main.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/client.c src/device.c src/notify.c src/media.c
 DAEMON_SOURCES = src/daemon.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/device.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 DAEMON_OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(DAEMON_SOURCES))
 TARGET = $(BUILD_DIR)/synapse-continuity
 DAEMON_TARGET = $(BUILD_DIR)/synapse-continuityd
 
-.PHONY: all clean test mdns-test build-directory-test check-mdns install isa-check gate
+.PHONY: all clean test mdns-test media-test build-directory-test check-mdns install isa-check gate
 all: $(TARGET) $(DAEMON_TARGET) | check-mdns
 
 check-mdns:
@@ -99,11 +99,17 @@ $(BUILD_DIR)/mdns-policy: tests/mdns-policy.c src/continuity_internal.h $(MDNS_H
 mdns-test: $(BUILD_DIR)/mdns-policy
 	$(TEST_ENV) "$(BUILD_DIR)/mdns-policy"
 
+$(BUILD_DIR)/mpris-fixture: tests/mpris-fixture.c | $(BUILD_DIR)
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(shell $(PKG_CONFIG) --cflags libsystemd) -o "$@" "$<" $(BASE_LDFLAGS) $(LDFLAGS) $(shell $(PKG_CONFIG) --libs libsystemd)
+
+media-test: $(TARGET) $(BUILD_DIR)/mpris-fixture | check-mdns
+	$(TEST_ENV) bash tests/media-inventory.sh "$(abspath $(TARGET))" "$(abspath $(BUILD_DIR)/mpris-fixture)"
+
 # Copy only source inputs into an owned temporary directory, never lib sources.
 build-directory-test: | check-mdns
 	CORE_ROOT="$(CORE_ROOT)" MDNS_ROOT="$(MDNS_ROOT)" CC="$(CC)" CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS)" LDFLAGS="$(LDFLAGS)" $(TEST_ENV) python3 -I -B tests/build-directory.py
 
-test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-policy build-directory-test | check-mdns
+test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-policy build-directory-test media-test | check-mdns
 	$(TEST_ENV) "$(BUILD_DIR)/mdns-policy"
 	$(TEST_ENV) ./tests/run.sh "$(abspath $(TARGET))" "$(abspath $(DAEMON_TARGET))"
 

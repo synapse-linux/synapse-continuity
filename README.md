@@ -29,9 +29,12 @@ external state is touched.
 
 Build requires released `libsynapse-core` and the installed/staged
 `libsynapse-mdns` SDK (`synapse-mdns >= 0.1.0-alpha.1`, API/ABI major 1),
-`libwayland-client`, `wayland-scanner`, `libsystemd` and `pkg-config`. Avahi
-client/common are the mDNS library's runtime dependencies, not Continuity
-source dependencies. Protocol bindings are generated from `protocols/*.xml`.
+`libwayland-client`, `wayland-scanner`, `libsystemd` and `pkg-config`. Running
+the test suite additionally requires `dbus-run-session` from `dbus`; the MPRIS
+fixture uses a private bus and never queries the user's real player session.
+Avahi client/common are the mDNS library's runtime dependencies, not
+Continuity source dependencies. Protocol bindings are generated from
+`protocols/*.xml`.
 
 `make isa-check` asserts that the final binaries declare
 `x86-64-baseline` in their `.note.x86-64.iso.level` section. The requirement
@@ -57,6 +60,7 @@ usage error.
 ```bash
 build/synapse-continuity status --format json
 build/synapse-continuity providers --format text
+build/synapse-continuity media players --format json
 build/synapse-continuity capabilities --format json
 build/synapse-continuity peers --format json
 build/synapse-continuity state --format json
@@ -77,6 +81,11 @@ build/synapse-continuity transfer save <token> --out <file>
 build/synapse-continuity daemon <command>
 build/synapse-continuityd --socket <path> [--tcp-port <n>] [--bind 127.0.0.1] [--mdns on|off]
 ```
+
+`media players` is a read-only snapshot of local MPRIS sessions through the
+user session bus. It does not call player-control methods, persist media state,
+contact peers or change the readiness claim for the broader `media-control/v1`
+capability.
 
 Retention is the acceptance criterion for a payload write. `clipboard write`
 succeeds only when the compositor actually pulled the payload

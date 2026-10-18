@@ -1404,6 +1404,25 @@ int main(int argc, char **argv) {
         }
         return continuity_print_peer_status(&state, format_after(argc, argv, 3));
     }
+    if (strcmp(argv[1], "media") == 0) {
+        if (argc < 3 || strcmp(argv[2], "players") != 0) {
+            fputs("synapse-continuity: media requires the players command\n", stderr);
+            continuity_usage(stderr);
+            return 2;
+        }
+        output_format media_format;
+        if (continuity_parse_format(argc, argv, 3, &media_format) != 0) {
+            fputs("synapse-continuity: invalid media output format\n", stderr);
+            continuity_usage(stderr);
+            return 2;
+        }
+        continuity_media_inventory inventory;
+        if (continuity_media_probe(&inventory) != 0) {
+            fputs("synapse-continuity: media inventory failed\n", stderr);
+            return 2;
+        }
+        return continuity_print_media_inventory(&inventory, media_format);
+    }
 
     output_format format;
     if (continuity_parse_format(argc, argv, 2, &format) != 0) {
