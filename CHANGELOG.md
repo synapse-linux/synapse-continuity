@@ -3,6 +3,9 @@
 
 ## 0.1.0-alpha.1 — unreleased
 
+- Reconcile Continuity architecture and Phase 1 documentation with the implemented
+  native peer transport and broker descriptor intake; explicitly retain the
+  unauthenticated trust boundary and mark the older Phase 1 text as historical.
 - Establish independent MIT C17 project.
 - Add read-only Phase 0 provider inventory for KDE Connect, Deskflow, the local
   Wayland session socket and the planned macOS built-in adapter.
