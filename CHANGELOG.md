@@ -3,6 +3,9 @@
 
 ## 0.1.0-alpha.1 — unreleased
 
+- Retry interrupted and short clipboard payload file/descriptor I/O. A failed
+  copy to a compositor-provided descriptor reports `send-failed` rather than
+  false success.
 - Establish independent MIT C17 project.
 - Add read-only Phase 0 provider inventory for KDE Connect, Deskflow, the local
   Wayland session socket and the planned macOS built-in adapter.

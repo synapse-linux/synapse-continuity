@@ -6,6 +6,7 @@
 #include <linux/memfd.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/syscall.h>
@@ -66,6 +67,26 @@ static int memfd_seal(int fd) {
     return fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK);
 }
 
+static ssize_t clipboard_read_retry(int fd, void *buffer, size_t capacity) {
+    for (;;) {
+        ssize_t received = read(fd, buffer, capacity);
+        if (received < 0 && errno == EINTR) continue;
+        return received;
+    }
+}
+
+static int clipboard_write_all(int fd, const void *buffer, size_t length) {
+    const uint8_t *bytes = (const uint8_t *)buffer;
+    size_t offset = 0;
+    while (offset < length) {
+        ssize_t written = write(fd, bytes + offset, length - offset);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) return -1;
+        offset += (size_t)written;
+    }
+    return 0;
+}
+
 int continuity_clipboard_load_file(const char *path, int *fd_out, uint64_t *len_out) {
     if (!path || !fd_out || !len_out) return -1;
     int fd = memfd_create_unsealed();
@@ -78,7 +99,7 @@ int continuity_clipboard_load_file(const char *path, int *fd_out, uint64_t *len_
     uint64_t total = 0;
     char buf[4096];
     for (;;) {
-        ssize_t r = read(in, buf, sizeof(buf));
+        ssize_t r = clipboard_read_retry(in, buf, sizeof(buf));
         if (r < 0) {
             close(in);
             close(fd);
@@ -90,7 +111,7 @@ int continuity_clipboard_load_file(const char *path, int *fd_out, uint64_t *len_
             close(fd);
             return -1;
         }
-        if (write(fd, buf, (size_t)r) != r) {
+        if (clipboard_write_all(fd, buf, (size_t)r) != 0) {
             close(in);
             close(fd);
             return -1;
@@ -113,10 +134,9 @@ int continuity_clipboard_copy(int src, uint64_t len, int dst) {
     if (lseek(src, 0, SEEK_SET) < 0) return -1;
     while (remaining > 0) {
         size_t chunk = (remaining < sizeof(buf)) ? (size_t)remaining : sizeof(buf);
-        ssize_t r = read(src, buf, chunk);
+        ssize_t r = clipboard_read_retry(src, buf, chunk);
         if (r <= 0) return -1;
-        ssize_t w = write(dst, buf, (size_t)r);
-        if (w != r) return -1;
+        if (clipboard_write_all(dst, buf, (size_t)r) != 0) return -1;
         remaining -= (uint64_t)r;
     }
     return 0;
@@ -170,6 +190,7 @@ typedef struct {
     int source_fd;
     uint64_t payload_len;
     bool send_seen;
+    bool send_failed;
     bool cancelled;
     offer_lifecycle offers;
 } write_ctx;
@@ -179,7 +200,8 @@ static void source_send_handler(void *data, struct ext_data_control_source_v1 *s
     (void)source;
     (void)mime_type;
     write_ctx *ctx = (write_ctx *)data;
-    (void)continuity_clipboard_copy(ctx->source_fd, ctx->payload_len, fd);
+    if (continuity_clipboard_copy(ctx->source_fd, ctx->payload_len, fd) != 0)
+        ctx->send_failed = true;
     close(fd);
     ctx->send_seen = true;
 }
@@ -513,7 +535,8 @@ int continuity_clipboard_write(const char *mime, int payload_fd, uint64_t payloa
     ext_data_control_source_v1_offer(source, mime);
 
     write_ctx ctx = {.source_fd = payload_fd, .payload_len = payload_len, .send_seen = false,
-                     .cancelled = false, .offers = {NULL, NULL, NULL}};
+                     .send_failed = false, .cancelled = false,
+                     .offers = {NULL, NULL, NULL}};
     (void)ext_data_control_device_v1_add_listener(device, &write_device_listener, &ctx);
     (void)ext_data_control_source_v1_add_listener(source, &source_listener, &ctx);
     ext_data_control_device_v1_set_selection(device, source);
@@ -522,6 +545,15 @@ int continuity_clipboard_write(const char *mime, int payload_fd, uint64_t payloa
     int fd = wl_display_get_fd(wl);
     bounded_dispatch(wl, fd, write_done, &ctx, 5);
 
+    if (ctx.send_failed) {
+        offers_release(&ctx.offers);
+        ext_data_control_source_v1_destroy(source);
+        disconnect_all(wl, manager, device);
+        out->ready = false;
+        out->retained = false;
+        snprintf(out->reason, sizeof(out->reason), "%s", "send-failed");
+        return -1;
+    }
     if (ctx.send_seen) {
         offers_release(&ctx.offers);
         ext_data_control_source_v1_destroy(source);

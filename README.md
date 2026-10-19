@@ -79,10 +79,11 @@ build/synapse-continuityd --socket <path> [--tcp-port <n>] [--bind 127.0.0.1] [-
 ```
 
 Retention is the acceptance criterion for a payload write. `clipboard write`
-succeeds only when the compositor actually pulled the payload
-(`retained: true`, `reason: "written"`); an offer nobody pulled is a failed
-command (`reason: "not-retained"`), not a success. `transfer accept` keeps the
-pending payload, its record and its `0600` file when the compositor does not
+succeeds only when the compositor actually pulled the complete payload
+(`retained: true`, `reason: "written"`). A failed copy to the compositor's
+provided descriptor returns `reason: "send-failed"`; an offer nobody pulled is
+`reason: "not-retained"`. Both are failed commands, not success. `transfer accept` keeps the pending
+payload, its record and its `0600` file when the compositor does not
 retain it, so a rejected transfer is never silently consumed.
 
 When the broker is running, `transfer accept` and `transfer save` are applied

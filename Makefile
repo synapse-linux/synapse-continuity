@@ -9,10 +9,21 @@ BUILD_DIR ?= build
 VERSION := 0.1.0-alpha.1
 
 BASE_CPPFLAGS = -D_FORTIFY_SOURCE=3 -DSYNAPSE_CONTINUITY_VERSION='"$(VERSION)"'
-BASE_CFLAGS = -O2 -g -std=c17 -Wall -Wextra -Wpedantic -Werror -fstack-protector-strong -fPIE -march=x86-64 -mtune=generic $(BASE_ASFLAGS)
+COMPILER_TARGET := $(shell $(CC) -dumpmachine 2>/dev/null)
+ifneq ($(filter x86_64%,$(COMPILER_TARGET)),)
+TARGET_ARCH := x86_64
+TARGET_CFLAGS := -march=x86-64 -mtune=generic
+TARGET_ASFLAGS := $(shell $(CC) -c -x c -Wa,-mx86-used-note=yes -o /dev/null /dev/null 2>/dev/null && echo -Wa,-mx86-used-note=yes)
+else ifneq ($(filter aarch64%,$(COMPILER_TARGET)),)
+TARGET_ARCH := aarch64
+TARGET_CFLAGS := -march=armv8-a -mtune=generic
+TARGET_ASFLAGS :=
+else
+$(error Unsupported compiler target '$(COMPILER_TARGET)'; supported targets are x86-64 and AArch64)
+endif
+BASE_CFLAGS = -O2 -g -std=c17 -Wall -Wextra -Wpedantic -Werror -fstack-protector-strong -fPIE $(TARGET_CFLAGS) $(BASE_ASFLAGS)
 BASE_LDFLAGS = -Wl,-z,relro,-z,now -pie
-ISA_NOTE := $(shell $(CC) -c -x c -Wa,-mx86-used-note=yes -o /dev/null /dev/null 2>/dev/null && echo -Wa,-mx86-used-note=yes)
-BASE_ASFLAGS = $(ISA_NOTE)
+BASE_ASFLAGS = $(TARGET_ASFLAGS)
 
 CORE_ROOT ?=
 TEST_LIBRARY_DIRS :=
@@ -61,7 +72,7 @@ DAEMON_OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(DAEMON_SOURCES))
 TARGET = $(BUILD_DIR)/synapse-continuity
 DAEMON_TARGET = $(BUILD_DIR)/synapse-continuityd
 
-.PHONY: all clean test mdns-test build-directory-test check-mdns install isa-check gate
+.PHONY: all clean test mdns-test clipboard-io-test build-directory-test check-mdns install isa-check gate
 all: $(TARGET) $(DAEMON_TARGET) | check-mdns
 
 check-mdns:
@@ -99,12 +110,21 @@ $(BUILD_DIR)/mdns-policy: tests/mdns-policy.c src/continuity_internal.h $(MDNS_H
 mdns-test: $(BUILD_DIR)/mdns-policy
 	$(TEST_ENV) "$(BUILD_DIR)/mdns-policy"
 
+# Link only the retained clipboard I/O helpers; discarded sections keep the
+# unit test independent of the core and mDNS runtime APIs.
+$(BUILD_DIR)/clipboard-io-test: tests/clipboard-io.c src/clipboard.c src/continuity_internal.h $(MDNS_HEADER) $(GENERATED_HEADERS) $(GEN_OBJECTS) | $(BUILD_DIR) check-mdns
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections $(MDNS_CFLAGS) $(PKG_CFLAGS) -Isrc -I"$(BUILD_DIR)/gen" -o "$@" tests/clipboard-io.c src/clipboard.c $(GEN_OBJECTS) $(BASE_LDFLAGS) $(LDFLAGS) -Wl,--gc-sections -Wl,--wrap=read -Wl,--wrap=write -Wl,--wrap=__read_chk -Wl,--wrap=__write_chk $(PKG_LIBS) $(LDLIBS)
+
+clipboard-io-test: $(BUILD_DIR)/clipboard-io-test
+	$(TEST_ENV) "$(BUILD_DIR)/clipboard-io-test"
+
 # Copy only source inputs into an owned temporary directory, never lib sources.
 build-directory-test: | check-mdns
-	CORE_ROOT="$(CORE_ROOT)" MDNS_ROOT="$(MDNS_ROOT)" CC="$(CC)" CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS)" LDFLAGS="$(LDFLAGS)" $(TEST_ENV) python3 -I -B tests/build-directory.py
+	CORE_ROOT="$(CORE_ROOT)" MDNS_ROOT="$(MDNS_ROOT)" CC="$(CC)" BASE_CFLAGS="$(BASE_CFLAGS)" BASE_ASFLAGS="$(BASE_ASFLAGS)" BASE_LDFLAGS="$(BASE_LDFLAGS)" CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS)" LDFLAGS="$(LDFLAGS)" $(TEST_ENV) python3 -I -B tests/build-directory.py
 
-test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-policy build-directory-test | check-mdns
+test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-policy $(BUILD_DIR)/clipboard-io-test build-directory-test | check-mdns
 	$(TEST_ENV) "$(BUILD_DIR)/mdns-policy"
+	$(TEST_ENV) "$(BUILD_DIR)/clipboard-io-test"
 	$(TEST_ENV) ./tests/run.sh "$(abspath $(TARGET))" "$(abspath $(DAEMON_TARGET))"
 
 install: $(TARGET) $(DAEMON_TARGET)
@@ -122,12 +142,22 @@ clean:
 gate: isa-check
 
 isa-check: all
-	@for target in "$(TARGET)" "$(DAEMON_TARGET)"; do \
-	  note=$$(readelf -n "$$target" 2>/dev/null | sed -n 's/.*x86 ISA needed: //p' | head -1); \
-	  if [ "$$note" != "x86-64-baseline" ]; then \
-	    echo "ISA gate failed for $$target: x86 ISA needed=$$note" >&2; \
-	    echo 'build this artifact on the target image or in a neutral container' >&2; \
-	    exit 1; \
+	@set -eu; for target in "$(TARGET)" "$(DAEMON_TARGET)"; do \
+	  if [ "$(TARGET_ARCH)" = x86_64 ]; then \
+	    note=$$(readelf -n "$$target" 2>/dev/null | sed -n 's/.*x86 ISA needed: //p' | head -1); \
+	    if [ "$$note" != x86-64-baseline ]; then \
+	      echo "ISA gate failed for $$target: x86 ISA needed=$$note" >&2; \
+	      echo 'build this artifact on the target image or in a neutral container' >&2; \
+	      exit 1; \
+	    fi; \
+	    echo "ISA gate: $$target is x86-64-baseline"; \
+	  else \
+	    header=$$(LC_ALL=C readelf -hW "$$target"); \
+	    printf '%s\n' "$$header" | grep -Eq 'Class:[[:space:]]+ELF64' || { echo "target gate failed: $$target is not ELF64" >&2; exit 1; }; \
+	    printf '%s\n' "$$header" | grep -Fq 'little endian' || { echo "target gate failed: $$target is not little-endian" >&2; exit 1; }; \
+	    printf '%s\n' "$$header" | grep -Eq 'Machine:[[:space:]]+AArch64' || { echo "target gate failed: $$target is not AArch64" >&2; exit 1; }; \
+	    case ' $(BASE_CFLAGS) ' in *' -march=armv8-a '*) ;; *) echo "target gate failed: $$target lacks armv8-a compiler flags" >&2; exit 1;; esac; \
+	    case ' $(BASE_CFLAGS) ' in *' -mtune=generic '*) ;; *) echo "target gate failed: $$target lacks generic tune flags" >&2; exit 1;; esac; \
+	    echo "target gate: $$target is ELF64 little-endian AArch64; requested armv8-a/generic flags (not exhaustive ISA proof)"; \
 	  fi; \
-	  echo "ISA gate: $$target is x86-64-baseline"; \
 	done

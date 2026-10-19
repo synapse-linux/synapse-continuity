@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix="continuity-build-directory-") as name:
     build = root / "output"
     command = ["make", "-rR", "-j2", "BUILD_DIR=" + str(build), "all", "mdns-test"]
     # Environment carries caller-selected installed/staged SDK and toolchain.
-    for variable in ("CORE_ROOT", "MDNS_ROOT", "CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "LDLIBS"):
+    for variable in ("CORE_ROOT", "MDNS_ROOT", "CC", "BASE_CFLAGS", "BASE_ASFLAGS", "BASE_LDFLAGS", "CFLAGS", "CPPFLAGS", "LDFLAGS", "LDLIBS"):
         if variable in env:
             command.append(variable + "=" + env[variable])
     assert not (project / "build").exists()
