@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: MIT -->
+<RCC>
+  <qresource prefix="/gui">
+    <file>TouchHostWindow.qml</file>
+    <file>TouchSurface.qml</file>
+    <file>plugin.json</file>
+  </qresource>
+</RCC>

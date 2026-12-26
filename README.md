@@ -11,14 +11,15 @@ contracts, policy boundaries, and safety invariants; KDE Connect, Deskflow,
 restricted built-in macOS SSH/HTTPS, and the native peer transport are
 interoperable transport adapters.
 
-> **Security posture (`0.1.0-alpha.1`):** Pairing, authenticated cryptography,
-> peer trust, and revocation are not implemented yet (planned for Phase 4).
-> Remote peer listening is **opt-in** (`synapse-continuityd --tcp-port <n>`),
-> runs over **plaintext TCP** (LAN-bound unless `--bind 127.0.0.1` is passed),
-> and marks every remote payload `trust: "unattested"` with
-> `originProven: false`. Automatic trusted routing is disabled, mDNS discovery
-> (`libsynapse-mdns`) is reachability data and never trust, and no external
-> provider state is mutated.
+> **Security posture (`0.1.0-alpha.1`):** Phase 4A/4B authenticated peer
+> cryptography (`Ed25519` identity + `0600` trust/revocation store + ephemeral
+> `X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305` AEAD) is available via
+> `synapse-continuityd --crypto required`, propagating `trust: "verified"` and
+> `originProven: true` only for non-revoked trusted peers. Remote peer
+> listening remains **opt-in** (`--tcp-port <n>`). Legacy `--crypto off` mode
+> retains the explicit ADR-0005 `trust: "unattested"` / `originProven: false`
+> boundary. mDNS discovery (`libsynapse-mdns`) is reachability data and never
+> trust, and no external provider state is mutated.
 
 ## Key Features
 
@@ -46,6 +47,16 @@ interoperable transport adapters.
 - **Versioned mDNS boundary** — consumes released `libsynapse-mdns` API major 1
   (`_synapse-continuity._tcp`, machine-ID `id=peer-...` TXT records) with no
   private Avahi fallback.
+- **Authenticated peer trust & encrypted transport (Phase 4A/4B)** —
+  per-node `Ed25519` identity (`0600`), symmetric SAS verification, atomic
+  trust/revocation store, ephemeral `X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`
+  AEAD peer channel (`--crypto required`), and Activity Handoff (`handoff`).
+- **Cross-platform touch auxiliary display & companion dashboards (TD0–TD2)** —
+  portable C17 policy core (`touch-display`), touch-only default with opt-in
+  time-bounded input leases, independent power/screen states, thin Linux /
+  Windows / macOS adapters (`touch-adapter`), anti-cheat-safe local companion
+  dashboards (`touch-dashboard`), and a non-activating Qt6 Touch Surface host
+  (`synapse-continuity-touch` via `make gui-all` / `gui/CMakeLists.txt`).
 - **Strict baseline portability** — `make isa-check` verifies `x86-64-baseline`
   per artifact on `x86_64`, with `armv8-a` targeted for `aarch64` hosts such as
   NVIDIA DGX Spark.

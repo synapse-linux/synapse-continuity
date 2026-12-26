@@ -1,12 +1,20 @@
 # SPDX-License-Identifier: MIT
 CC ?= cc
+CXX ?= c++
 PKG_CONFIG ?= pkg-config
 PREFIX ?= /usr
 BINDIR ?= $(PREFIX)/bin
 DATADIR ?= $(PREFIX)/share
 LIBDIR ?= $(PREFIX)/lib
 BUILD_DIR ?= build
+BUILD_GUI ?= 0
 VERSION := 0.1.0-alpha.1
+MOC6 ?= /usr/lib/qt6/moc
+RCC6 ?= /usr/lib/qt6/rcc
+QMLLINT ?= /usr/lib/qt6/bin/qmllint
+TOUCH_GUI_PKGS = Qt6Core Qt6Gui Qt6Qml Qt6Quick Qt6QuickControls2
+TOUCH_GUI_TARGET = $(BUILD_DIR)/synapse-continuity-touch
+TOUCH_GUI_TEST = $(BUILD_DIR)/test-touch-surface-adapter
 
 BASE_CPPFLAGS = -D_FORTIFY_SOURCE=3 -DSYNAPSE_CONTINUITY_VERSION='"$(VERSION)"'
 COMPILER_TARGET := $(shell $(CC) -dumpmachine 2>/dev/null)
@@ -72,7 +80,7 @@ DAEMON_OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(DAEMON_SOURCES))
 TARGET = $(BUILD_DIR)/synapse-continuity
 DAEMON_TARGET = $(BUILD_DIR)/synapse-continuityd
 
-.PHONY: all clean test mdns-test trust-test display-test input-lease-test clipboard-io-test build-directory-test check-mdns install isa-check gate
+.PHONY: all gui-all clean test mdns-test trust-test display-test input-lease-test clipboard-io-test gui-test build-directory-test check-mdns install isa-check gate
 all: $(TARGET) $(DAEMON_TARGET) | check-mdns
 
 check-mdns:
@@ -130,6 +138,33 @@ $(BUILD_DIR)/clipboard-io-test: tests/clipboard-io.c src/clipboard.c src/continu
 clipboard-io-test: $(BUILD_DIR)/clipboard-io-test
 	$(TEST_ENV) "$(BUILD_DIR)/clipboard-io-test"
 
+$(BUILD_DIR)/moc_touch_surface_adapter.cpp: gui/touch_surface_adapter.h | $(BUILD_DIR)
+	"$(MOC6)" gui/touch_surface_adapter.h -o "$@"
+
+$(BUILD_DIR)/qrc_touch_surface.cpp: gui/touch_surface.qrc gui/TouchHostWindow.qml gui/TouchSurface.qml gui/plugin.json | $(BUILD_DIR)
+	"$(RCC6)" -name touch_surface gui/touch_surface.qrc -o "$@"
+
+$(TOUCH_GUI_TARGET): gui/main.cpp gui/touch_surface_adapter.cpp gui/touch_surface_adapter.h $(BUILD_DIR)/moc_touch_surface_adapter.cpp $(BUILD_DIR)/qrc_touch_surface.cpp | $(BUILD_DIR)
+	$(CXX) -D_FORTIFY_SOURCE=3 -O2 -g -std=c++20 -Wall -Wextra -Wpedantic -Werror -fstack-protector-strong -fPIC $(TARGET_CFLAGS) -Igui $$($(PKG_CONFIG) --cflags $(TOUCH_GUI_PKGS)) \
+		-o "$@" gui/main.cpp gui/touch_surface_adapter.cpp "$(BUILD_DIR)/moc_touch_surface_adapter.cpp" "$(BUILD_DIR)/qrc_touch_surface.cpp" \
+		$(BASE_LDFLAGS) $(LDFLAGS) $$($(PKG_CONFIG) --libs $(TOUCH_GUI_PKGS)) $(LDLIBS)
+
+gui-all: $(TOUCH_GUI_TARGET)
+
+$(BUILD_DIR)/test_touch_surface_adapter.moc: tests/test_touch_surface_adapter.cpp | $(BUILD_DIR)
+	"$(MOC6)" tests/test_touch_surface_adapter.cpp -o "$@"
+
+$(TOUCH_GUI_TEST): tests/test_touch_surface_adapter.cpp gui/touch_surface_adapter.cpp gui/touch_surface_adapter.h $(BUILD_DIR)/moc_touch_surface_adapter.cpp $(BUILD_DIR)/test_touch_surface_adapter.moc | $(BUILD_DIR)
+	$(CXX) -D_FORTIFY_SOURCE=3 -O2 -g -std=c++20 -Wall -Wextra -Werror -fstack-protector-strong -fPIC $(TARGET_CFLAGS) -Igui -I"$(BUILD_DIR)" $$($(PKG_CONFIG) --cflags Qt6Core Qt6Test) \
+		-o "$@" gui/touch_surface_adapter.cpp "$(BUILD_DIR)/moc_touch_surface_adapter.cpp" tests/test_touch_surface_adapter.cpp \
+		$(BASE_LDFLAGS) $(LDFLAGS) $$($(PKG_CONFIG) --libs Qt6Core Qt6Test) $(LDLIBS)
+
+gui-test: $(TARGET) $(DAEMON_TARGET) $(TOUCH_GUI_TARGET) $(TOUCH_GUI_TEST)
+	"$(QMLLINT)" --max-warnings 0 gui/TouchSurface.qml gui/TouchHostWindow.qml
+	python3 -I -B -c "import json; d=json.load(open('gui/plugin.json')); assert d['schema']=='synapse.graphics.plugin-manifest/v1' and d['id']=='org.synapse.continuity.touch-surface'"
+	$(TEST_ENV) QT_QPA_PLATFORM=offscreen SYNAPSE_TEST_CLI_BIN="$(abspath $(TARGET))" SYNAPSE_TEST_DAEMON_BIN="$(abspath $(DAEMON_TARGET))" SYNAPSE_TEST_EXAMPLE_PROFILE="$(abspath examples/dashboards/mmorpg-companion.json)" "$(TOUCH_GUI_TEST)"
+	$(TEST_ENV) QT_QPA_PLATFORM=offscreen "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --smoke-exit
+
 # Copy only source inputs into an owned temporary directory, never lib sources.
 build-directory-test: | check-mdns
 	CORE_ROOT="$(CORE_ROOT)" MDNS_ROOT="$(MDNS_ROOT)" CC="$(CC)" BASE_CFLAGS="$(BASE_CFLAGS)" BASE_ASFLAGS="$(BASE_ASFLAGS)" BASE_LDFLAGS="$(BASE_LDFLAGS)" CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS)" LDFLAGS="$(LDFLAGS)" $(TEST_ENV) python3 -I -B tests/build-directory.py
@@ -139,9 +174,13 @@ test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-policy $(BUILD_DIR)/clipboard
 	$(TEST_ENV) "$(BUILD_DIR)/clipboard-io-test"
 	$(TEST_ENV) ./tests/run.sh "$(abspath $(TARGET))" "$(abspath $(DAEMON_TARGET))"
 
-install: $(TARGET) $(DAEMON_TARGET)
+install: $(TARGET) $(DAEMON_TARGET) $(if $(filter 1,$(BUILD_GUI)),$(TOUCH_GUI_TARGET))
 	install -D -m 0755 "$(TARGET)" "$(DESTDIR)$(BINDIR)/synapse-continuity"
 	install -D -m 0755 "$(DAEMON_TARGET)" "$(DESTDIR)$(BINDIR)/synapse-continuityd"
+ifeq ($(BUILD_GUI),1)
+	install -D -m 0755 "$(TOUCH_GUI_TARGET)" "$(DESTDIR)$(BINDIR)/synapse-continuity-touch"
+	install -D -m 0644 gui/plugin.json "$(DESTDIR)$(DATADIR)/synapse/plugins/synapse-continuity-touch/plugin.json"
+endif
 	install -D -m 0644 README.md "$(DESTDIR)$(DATADIR)/doc/synapse-continuity/README.md"
 	install -D -m 0644 CHANGELOG.md "$(DESTDIR)$(DATADIR)/doc/synapse-continuity/CHANGELOG.md"
 	install -D -m 0644 docs/architecture.md "$(DESTDIR)$(DATADIR)/doc/synapse-continuity/architecture.md"
