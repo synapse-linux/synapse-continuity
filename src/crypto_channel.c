@@ -12,6 +12,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <json-c/json.h>
 #include <netinet/in.h>
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
@@ -23,6 +24,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -689,4 +691,383 @@ cleanup:
     return (report->handshake_ok && report->trust_verified && report->encrypted_ok &&
             report->sealed_ok && report->content_ok && report->tamper_rejected &&
             report->unknown_rejected && report->revoked_rejected) ? 0 : -1;
+}
+
+/* ---- Phase 4B: End-to-end encrypted peer transfer over TCP ---- */
+
+static void copy_bounded_str(char *dst, size_t cap, const char *src) {
+    if (!dst || cap == 0U) return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t len = strnlen(src, cap - 1U);
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+}
+
+static void set_socket_io_timeout(int fd, int seconds) {
+    struct timeval tv;
+    tv.tv_sec = seconds;
+    tv.tv_usec = 0;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+
+int continuity_crypto_peer_receive(int peer_fd, const char *state_dir, bool require_trusted,
+                                   char *peer_id_out, size_t peer_cap,
+                                   char *mime_out, size_t mime_cap,
+                                   int *payload_fd, uint64_t *len_out,
+                                   char *fingerprint_out, size_t fp_cap,
+                                   bool *origin_proven_out,
+                                   char *trust_out, size_t trust_cap,
+                                   char *reason_out, size_t reason_cap) {
+    if (peer_id_out && peer_cap) peer_id_out[0] = '\0';
+    if (mime_out && mime_cap) mime_out[0] = '\0';
+    if (fingerprint_out && fp_cap) fingerprint_out[0] = '\0';
+    if (payload_fd) *payload_fd = -1;
+    if (len_out) *len_out = 0;
+    if (origin_proven_out) *origin_proven_out = false;
+    copy_bounded_str(trust_out, trust_cap, "unattested");
+
+    if (peer_fd < 0 || !state_dir || !peer_id_out || !mime_out || !payload_fd || !len_out) {
+        set_reason(reason_out, reason_cap, "invalid-arguments");
+        return -1;
+    }
+
+    set_socket_io_timeout(peer_fd, 5);
+
+    continuity_identity_key local_id;
+    continuity_trust_store store;
+    if (continuity_trust_load_or_create_identity(state_dir, &local_id) != 0) {
+        set_reason(reason_out, reason_cap, "identity-load");
+        return -1;
+    }
+    if (continuity_trust_store_load(state_dir, &store) != 0) {
+        continuity_trust_wipe_identity(&local_id);
+        set_reason(reason_out, reason_cap, "trust-store-load");
+        return -1;
+    }
+
+    continuity_crypto_session sess;
+    memset(&sess, 0, sizeof(sess));
+    if (continuity_crypto_handshake(peer_fd, false, &local_id, &store, require_trusted,
+                                    &sess, reason_out, reason_cap) != 0) {
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+    if (strcmp(sess.remote_peer_id, local_id.peer_id) == 0) {
+        set_reason(reason_out, reason_cap, "self-loop");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+
+    uint8_t meta_buf[1024];
+    size_t meta_len = 0;
+    if (continuity_crypto_recv_record(&sess, peer_fd, meta_buf, sizeof(meta_buf) - 1U, &meta_len) != 0) {
+        set_reason(reason_out, reason_cap, "meta-decrypt");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+    meta_buf[meta_len] = '\0';
+
+    struct json_tokener *tok = json_tokener_new();
+    json_object *meta = tok ? json_tokener_parse_ex(tok, (const char *)meta_buf, (int)meta_len) : NULL;
+    enum json_tokener_error jerr = tok ? json_tokener_get_error(tok) : json_tokener_error_parse_null;
+    if (tok) json_tokener_free(tok);
+    if (!meta || jerr != json_tokener_success || !json_object_is_type(meta, json_type_object)) {
+        if (meta) json_object_put(meta);
+        set_reason(reason_out, reason_cap, "meta-json");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+
+    json_object *j_mime = NULL, *j_bytes = NULL;
+    if (!json_object_object_get_ex(meta, "mime", &j_mime) ||
+        !json_object_is_type(j_mime, json_type_string) ||
+        !json_object_object_get_ex(meta, "bytes", &j_bytes) ||
+        !json_object_is_type(j_bytes, json_type_int)) {
+        json_object_put(meta);
+        set_reason(reason_out, reason_cap, "meta-fields");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+    const char *mime_str = json_object_get_string(j_mime);
+    int64_t declared_i64 = json_object_get_int64(j_bytes);
+    if (!continuity_mime_valid(mime_str) || declared_i64 <= 0 ||
+        (uint64_t)declared_i64 > CONTINUITY_NATIVE_MAX_TRANSFER) {
+        json_object_put(meta);
+        set_reason(reason_out, reason_cap, "meta-invalid");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+    uint64_t declared = (uint64_t)declared_i64;
+    copy_bounded_str(mime_out, mime_cap, mime_str);
+    json_object_put(meta);
+
+    int memfd = (int)syscall(SYS_memfd_create, "synapse-crypto-rx", MFD_ALLOW_SEALING);
+    if (memfd < 0) {
+        set_reason(reason_out, reason_cap, "memfd");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+
+    uint8_t *chunk = malloc(CONTINUITY_CRYPTO_MAX_RECORD);
+    if (!chunk) {
+        close(memfd);
+        set_reason(reason_out, reason_cap, "no-memory");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+
+    uint64_t received = 0;
+    while (received < declared) {
+        size_t got = 0;
+        if (continuity_crypto_recv_record(&sess, peer_fd, chunk, CONTINUITY_CRYPTO_MAX_RECORD, &got) != 0) {
+            free(chunk);
+            close(memfd);
+            set_reason(reason_out, reason_cap, "chunk-decrypt");
+            continuity_crypto_session_wipe(&sess);
+            continuity_trust_wipe_identity(&local_id);
+            return -1;
+        }
+        if (got == 0U || received + got > declared) {
+            free(chunk);
+            close(memfd);
+            set_reason(reason_out, reason_cap, "chunk-overflow");
+            continuity_crypto_session_wipe(&sess);
+            continuity_trust_wipe_identity(&local_id);
+            return -1;
+        }
+        size_t off = 0;
+        while (off < got) {
+            ssize_t w = write(memfd, chunk + off, got - off);
+            if (w <= 0) {
+                free(chunk);
+                close(memfd);
+                set_reason(reason_out, reason_cap, "memfd-write");
+                continuity_crypto_session_wipe(&sess);
+                continuity_trust_wipe_identity(&local_id);
+                return -1;
+            }
+            off += (size_t)w;
+        }
+        received += got;
+    }
+    free(chunk);
+
+    if (fcntl(memfd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK) != 0) {
+        close(memfd);
+        set_reason(reason_out, reason_cap, "sealing");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+
+    const char ack[] = "{\"ok\":true}";
+    (void)continuity_crypto_send_record(&sess, peer_fd, (const uint8_t *)ack, sizeof(ack) - 1U);
+
+    copy_bounded_str(peer_id_out, peer_cap, sess.remote_peer_id);
+    copy_bounded_str(fingerprint_out, fp_cap, sess.remote_fingerprint);
+    bool verified = (sess.trust_verdict == CONTINUITY_TRUST_VERIFIED);
+    if (origin_proven_out) *origin_proven_out = verified;
+    copy_bounded_str(trust_out, trust_cap, verified ? "verified" : "unattested");
+    *payload_fd = memfd;
+    *len_out = received;
+    set_reason(reason_out, reason_cap, "ok");
+
+    continuity_crypto_session_wipe(&sess);
+    continuity_trust_wipe_identity(&local_id);
+    return 0;
+}
+
+int continuity_crypto_client_send(const char *host, uint16_t port, const char *state_dir,
+                                  const char *in_path, const char *mime, bool require_trusted,
+                                  char *remote_peer_out, size_t rpeer_cap,
+                                  char *remote_fp_out, size_t rfp_cap,
+                                  uint64_t *bytes_out,
+                                  char *reason_out, size_t reason_cap) {
+    if (remote_peer_out && rpeer_cap) remote_peer_out[0] = '\0';
+    if (remote_fp_out && rfp_cap) remote_fp_out[0] = '\0';
+    if (bytes_out) *bytes_out = 0;
+
+    if (!host || port == 0U || !state_dir || !in_path || !continuity_mime_valid(mime)) {
+        set_reason(reason_out, reason_cap, "invalid-arguments");
+        return -1;
+    }
+
+    int in_fd = open(in_path, O_RDONLY | O_CLOEXEC);
+    if (in_fd < 0) {
+        set_reason(reason_out, reason_cap, "input-open");
+        return -1;
+    }
+    struct stat st;
+    if (fstat(in_fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+        (uint64_t)st.st_size > CONTINUITY_NATIVE_MAX_TRANSFER) {
+        close(in_fd);
+        set_reason(reason_out, reason_cap, "input-invalid");
+        return -1;
+    }
+    uint64_t total = (uint64_t)st.st_size;
+
+    union {
+        struct sockaddr_in v4;
+        struct sockaddr_in6 v6;
+    } addr;
+    memset(&addr, 0, sizeof(addr));
+    int family = AF_INET;
+    socklen_t alen = 0;
+    if (inet_pton(AF_INET, host, &addr.v4.sin_addr) == 1) {
+        addr.v4.sin_family = AF_INET;
+        addr.v4.sin_port = htons(port);
+        alen = sizeof(addr.v4);
+        family = AF_INET;
+    } else if (inet_pton(AF_INET6, host, &addr.v6.sin6_addr) == 1) {
+        addr.v6.sin6_family = AF_INET6;
+        addr.v6.sin6_port = htons(port);
+        alen = sizeof(addr.v6);
+        family = AF_INET6;
+    } else {
+        close(in_fd);
+        set_reason(reason_out, reason_cap, "invalid-address");
+        return -1;
+    }
+
+    continuity_identity_key local_id;
+    continuity_trust_store store;
+    if (continuity_trust_load_or_create_identity(state_dir, &local_id) != 0 ||
+        continuity_trust_store_load(state_dir, &store) != 0) {
+        continuity_trust_wipe_identity(&local_id);
+        close(in_fd);
+        set_reason(reason_out, reason_cap, "identity-or-trust-load");
+        return -1;
+    }
+
+    int fd = socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        continuity_trust_wipe_identity(&local_id);
+        close(in_fd);
+        set_reason(reason_out, reason_cap, "socket");
+        return -1;
+    }
+    set_socket_io_timeout(fd, 5);
+    if (connect(fd, (struct sockaddr *)&addr, alen) != 0) {
+        close(fd);
+        continuity_trust_wipe_identity(&local_id);
+        close(in_fd);
+        set_reason(reason_out, reason_cap, "connect-failed");
+        return -1;
+    }
+
+    continuity_crypto_session sess;
+    memset(&sess, 0, sizeof(sess));
+    if (continuity_crypto_handshake(fd, true, &local_id, &store, require_trusted,
+                                    &sess, reason_out, reason_cap) != 0) {
+        continuity_crypto_session_wipe(&sess);
+        close(fd);
+        continuity_trust_wipe_identity(&local_id);
+        close(in_fd);
+        return -1;
+    }
+
+    json_object *meta = json_object_new_object();
+    json_object_object_add(meta, "mime", json_object_new_string(mime));
+    json_object_object_add(meta, "bytes", json_object_new_int64((int64_t)total));
+    const char *meta_str = json_object_to_json_string_ext(
+        meta, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE);
+    int mrc = meta_str ? continuity_crypto_send_record(&sess, fd, (const uint8_t *)meta_str,
+                                                       strlen(meta_str))
+                       : -1;
+    json_object_put(meta);
+    if (mrc != 0) {
+        set_reason(reason_out, reason_cap, "meta-send");
+        continuity_crypto_session_wipe(&sess);
+        close(fd);
+        continuity_trust_wipe_identity(&local_id);
+        close(in_fd);
+        return -1;
+    }
+
+    const size_t chunk_cap = 32768U;
+    uint8_t *buf = malloc(chunk_cap);
+    if (!buf) {
+        set_reason(reason_out, reason_cap, "no-memory");
+        continuity_crypto_session_wipe(&sess);
+        close(fd);
+        continuity_trust_wipe_identity(&local_id);
+        close(in_fd);
+        return -1;
+    }
+
+    uint64_t sent = 0;
+    while (sent < total) {
+        ssize_t n = read(in_fd, buf, chunk_cap);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            free(buf);
+            set_reason(reason_out, reason_cap, "input-read");
+            continuity_crypto_session_wipe(&sess);
+            close(fd);
+            continuity_trust_wipe_identity(&local_id);
+            close(in_fd);
+            return -1;
+        }
+        if (n == 0) break;
+        if (continuity_crypto_send_record(&sess, fd, buf, (size_t)n) != 0) {
+            free(buf);
+            set_reason(reason_out, reason_cap, "chunk-send");
+            continuity_crypto_session_wipe(&sess);
+            close(fd);
+            continuity_trust_wipe_identity(&local_id);
+            close(in_fd);
+            return -1;
+        }
+        sent += (uint64_t)n;
+    }
+    free(buf);
+    close(in_fd);
+
+    if (sent != total) {
+        set_reason(reason_out, reason_cap, "short-read");
+        continuity_crypto_session_wipe(&sess);
+        close(fd);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+
+    uint8_t ack_buf[128];
+    size_t ack_len = 0;
+    if (continuity_crypto_recv_record(&sess, fd, ack_buf, sizeof(ack_buf) - 1U, &ack_len) != 0) {
+        set_reason(reason_out, reason_cap, "ack-missing");
+        continuity_crypto_session_wipe(&sess);
+        close(fd);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+    ack_buf[ack_len] = '\0';
+    if (strstr((const char *)ack_buf, "\"ok\":true") == NULL) {
+        set_reason(reason_out, reason_cap, "ack-rejected");
+        continuity_crypto_session_wipe(&sess);
+        close(fd);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+
+    copy_bounded_str(remote_peer_out, rpeer_cap, sess.remote_peer_id);
+    copy_bounded_str(remote_fp_out, rfp_cap, sess.remote_fingerprint);
+    if (bytes_out) *bytes_out = sent;
+    set_reason(reason_out, reason_cap, "ok");
+
+    continuity_crypto_session_wipe(&sess);
+    close(fd);
+    continuity_trust_wipe_identity(&local_id);
+    return 0;
 }

@@ -2,6 +2,8 @@
 #define _GNU_SOURCE
 
 #include "continuity_internal.h"
+#include "trust.h"
+#include "crypto_channel.h"
 
 #include <synapse/core.h>
 
@@ -411,6 +413,21 @@ static int dispatch_message(const uint8_t *payload, size_t len, int fd) {
         }
         return continuity_print_device(&device, OUTPUT_JSON);
     }
+    if (strcmp(command, "identity") == 0) {
+        char sdir[SYNAPSE_PATH_MAX];
+        continuity_identity_key lid;
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            continuity_trust_load_or_create_identity(sdir, &lid) != 0) {
+            print_error(stdout, "identity-load");
+            return 0;
+        }
+        printf("{\"schema\":\"synapse.continuity.identity/v1\",\"peerId\":\"%s\","
+               "\"algorithm\":\"ed25519\",\"pubkeyHex\":\"%s\",\"fingerprint\":\"%s\"}\n",
+               lid.peer_id, lid.pub_hex, lid.fingerprint);
+        fflush(stdout);
+        continuity_trust_wipe_identity(&lid);
+        return 0;
+    }
     if (strcmp(command, "peers.status") == 0) {
         char state_path[SYNAPSE_PATH_MAX];
         if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
@@ -557,7 +574,8 @@ static int mkdir_p(const char *path) {
  * document rejected) and every field is bounded: a message body is data that
  * is never executed, opened or written into a clipboard by its arrival. */
 static int record_peer_message(uint64_t len, const char *peer_id, const char *pending,
-                               const char *state_path) {
+                               const char *state_path, bool origin_proven, const char *trust,
+                               bool encrypted) {
 #define MSG_FAIL(reason_text) do { \
         fprintf(stderr, "synapse-continuityd: message receive failed reason=%s\n", (reason_text)); \
         unlink(pending); \
@@ -616,8 +634,11 @@ static int record_peer_message(uint64_t len, const char *peer_id, const char *pe
      * the native transport reports unproven and unattested until pairing. */
     /* bytes is the message content, not the JSON document that carried it:
      * an operator reading an inbox wants to know how long the message is. */
-    if (continuity_state_add_message(&st, id, peer_id, kind, title, body, (uint64_t)strlen(body), false,
-                                     "unattested") != 0)
+    const char *trust_label = (origin_proven && trust && strcmp(trust, "verified") == 0)
+                                  ? "verified"
+                                  : "unattested";
+    if (continuity_state_add_message(&st, id, peer_id, kind, title, body, (uint64_t)strlen(body),
+                                     origin_proven, trust_label) != 0)
         MSG_FAIL("message-add");
     if (continuity_state_save(&st, state_path_copy) != 0) MSG_FAIL("state-save");
 
@@ -628,8 +649,9 @@ static int record_peer_message(uint64_t len, const char *peer_id, const char *pe
                                       errno, strerror(errno));
 
     printf("{\"schema\":\"synapse.continuity.message-receive/v1\",\"id\":\"%s\",\"peer\":\"%s\","
-           "\"kind\":\"%s\",\"bytes\":%llu,\"trust\":\"unattested\",\"originProven\":false}\n",
-           id, peer_id, kind, (unsigned long long)len);
+           "\"kind\":\"%s\",\"bytes\":%llu,\"trust\":\"%s\",\"originProven\":%s,\"encrypted\":%s}\n",
+           id, peer_id, kind, (unsigned long long)len, trust_label,
+           origin_proven ? "true" : "false", encrypted ? "true" : "false");
     fflush(stdout);
     return 0;
 }
@@ -640,7 +662,8 @@ static int record_peer_message(uint64_t len, const char *peer_id, const char *pe
  * keeping history would present stale values as current. Every field stays
  * untrusted display data, and origin honesty comes from the transport. */
 static int record_peer_status(uint64_t len, const char *peer_id, const char *pending,
-                              const char *state_path) {
+                              const char *state_path, bool origin_proven, const char *trust,
+                              bool encrypted) {
 #define STATUS_FAIL(reason_text) do { \
         fprintf(stderr, "synapse-continuityd: status receive failed reason=%s\n", (reason_text)); \
         unlink(pending); \
@@ -663,7 +686,12 @@ static int record_peer_status(uint64_t len, const char *peer_id, const char *pen
      * that names a stand-in on the handshake must not be refused for writing
      * its own machine identifier in the body. The document value stays
      * visible as data, and the parser has already bounded it. */
+    const char *trust_label = (origin_proven && trust && strcmp(trust, "verified") == 0)
+                                  ? "verified"
+                                  : "unattested";
     snprintf(report.peer, sizeof(report.peer), "%s", peer_id);
+    report.origin_proven = origin_proven;
+    snprintf(report.trust, sizeof(report.trust), "%s", trust_label);
 
     char path_copy[SYNAPSE_PATH_MAX];
     snprintf(path_copy, sizeof(path_copy), "%s", state_path);
@@ -679,24 +707,49 @@ static int record_peer_status(uint64_t len, const char *peer_id, const char *pen
                 strerror(errno));
 
     printf("{\"schema\":\"synapse.continuity.device-receive/v1\",\"peer\":\"%s\",\"bytes\":%llu,"
-           "\"hostname\":\"%s\",\"trust\":\"unattested\",\"originProven\":false}\n",
-           peer_id, (unsigned long long)len, report.hostname);
+           "\"hostname\":\"%s\",\"trust\":\"%s\",\"originProven\":%s,\"encrypted\":%s}\n",
+           peer_id, (unsigned long long)len, report.hostname, trust_label,
+           origin_proven ? "true" : "false", encrypted ? "true" : "false");
     fflush(stdout);
     return 0;
 }
 
-static int handle_native_peer(int peer, const char *source_addr, uint8_t *buf, size_t cap) {
+static int handle_native_peer(int peer, const char *source_addr, bool crypto_required,
+                              uint8_t *buf, size_t cap) {
     (void)buf;
     (void)cap;
     char peer_id[CONTINUITY_PEER_ID_LEN];
     char mime[CONTINUITY_MIME_LEN];
+    char fingerprint[CONTINUITY_FINGERPRINT_LEN] = "";
+    char trust[16] = "unattested";
+    char crypto_reason[64] = "";
+    bool origin_proven = false;
+    bool encrypted = false;
     int pfd = -1;
     uint64_t len = 0;
-    if (continuity_native_peer_receive(peer, peer_id, sizeof(peer_id), mime, sizeof(mime), &pfd, &len) != 0) {
-        fprintf(stderr, "synapse-continuityd: peer receive failed reason=%s errno=%d (%s)\n",
-                continuity_native_peer_last_reason(), errno, strerror(errno));
-        close(peer);
-        return -1;
+
+    if (crypto_required) {
+        char sdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            continuity_crypto_peer_receive(peer, sdir, true, peer_id, sizeof(peer_id),
+                                           mime, sizeof(mime), &pfd, &len,
+                                           fingerprint, sizeof(fingerprint),
+                                           &origin_proven, trust, sizeof(trust),
+                                           crypto_reason, sizeof(crypto_reason)) != 0) {
+            fprintf(stderr, "synapse-continuityd: encrypted peer rejected source=%s reason=%s\n",
+                    (source_addr && source_addr[0]) ? source_addr : "unknown",
+                    crypto_reason[0] ? crypto_reason : "handshake-failed");
+            close(peer);
+            return -1;
+        }
+        encrypted = true;
+    } else {
+        if (continuity_native_peer_receive(peer, peer_id, sizeof(peer_id), mime, sizeof(mime), &pfd, &len) != 0) {
+            fprintf(stderr, "synapse-continuityd: peer receive failed reason=%s errno=%d (%s)\n",
+                    continuity_native_peer_last_reason(), errno, strerror(errno));
+            close(peer);
+            return -1;
+        }
     }
     close(peer);
 
@@ -785,14 +838,14 @@ static int handle_native_peer(int peer, const char *source_addr, uint8_t *buf, s
     if (strcmp(mime, CONTINUITY_MESSAGE_MIME) == 0) {
         /* pfd is already closed by the spool copy; the branch works on the
          * spooled file only. */
-        return record_peer_message(len, peer_id, pending, state_path);
+        return record_peer_message(len, peer_id, pending, state_path, origin_proven, trust, encrypted);
     }
     if (strcmp(mime, CONTINUITY_DEVICE_MIME) == 0)
-        return record_peer_status(len, peer_id, pending, state_path);
+        return record_peer_status(len, peer_id, pending, state_path, origin_proven, trust, encrypted);
     /* The declared MIME is stored so consent can show what will be applied and
-     * so the apply path can validate it. A remote peer's own identifier is
-     * display data; origin remains unproven until pairing lands. */
-    if (continuity_state_add_transfer(&state, id, peer_id, mime[0] ? mime : "text/plain", len, pending) != 0) {
+     * so the apply path can validate it. Authenticated peers carry verified trust. */
+    if (continuity_state_add_transfer_attested(&state, id, peer_id, mime[0] ? mime : "text/plain",
+                                               len, pending, origin_proven, trust) != 0) {
         fprintf(stderr, "synapse-continuityd: transfer add failed errno=%d (%s)\n", errno, strerror(errno));
         unlink(pending);
         return -1;
@@ -803,8 +856,10 @@ static int handle_native_peer(int peer, const char *source_addr, uint8_t *buf, s
         return -1;
     }
 
-    printf("{\"schema\":\"synapse.continuity.peer-receive/v1\",\"id\":\"%s\",\"peer\":\"%s\",\"bytes\":%llu,\"pending\":\"%s\"}\n",
-           id, peer_id, (unsigned long long)len, pending);
+    printf("{\"schema\":\"synapse.continuity.peer-receive/v1\",\"id\":\"%s\",\"peer\":\"%s\","
+           "\"bytes\":%llu,\"pending\":\"%s\",\"trust\":\"%s\",\"originProven\":%s,\"encrypted\":%s}\n",
+           id, peer_id, (unsigned long long)len, pending, trust,
+           origin_proven ? "true" : "false", encrypted ? "true" : "false");
     fflush(stdout);
     return 0;
 }
@@ -830,6 +885,7 @@ int main(int argc, char **argv) {
     const char *tcp_port_arg = NULL;
     const char *bind_arg = NULL;
     const char *mdns_arg = NULL;
+    const char *crypto_arg = NULL;
 
     if (!parse_flagged(argc, argv, "--socket", &socket_arg)) {
         /* Backward compatible form: a bare first argument is the socket path.
@@ -840,18 +896,30 @@ int main(int argc, char **argv) {
     (void)parse_flagged(argc, argv, "--tcp-port", &tcp_port_arg);
     (void)parse_flagged(argc, argv, "--bind", &bind_arg);
     (void)parse_flagged(argc, argv, "--mdns", &mdns_arg);
+    (void)parse_flagged(argc, argv, "--crypto", &crypto_arg);
 
     /* Reject unknown flags before any mutation so a typo cannot silently
      * change the listening surface. */
     for (int i = 1; i < argc; i++) {
         if (argv[i][0] != '-') continue;
         if (strcmp(argv[i], "--socket") == 0 || strcmp(argv[i], "--tcp-port") == 0 ||
-            strcmp(argv[i], "--bind") == 0 || strcmp(argv[i], "--mdns") == 0) {
+            strcmp(argv[i], "--bind") == 0 || strcmp(argv[i], "--mdns") == 0 ||
+            strcmp(argv[i], "--crypto") == 0) {
             i++;
             continue;
         }
         fprintf(stderr, "synapse-continuityd: unknown flag %s\n", argv[i]);
         return 2;
+    }
+
+    bool crypto_required = false;
+    if (crypto_arg) {
+        if (strcmp(crypto_arg, "required") == 0) crypto_required = true;
+        else if (strcmp(crypto_arg, "legacy") == 0) crypto_required = false;
+        else {
+            fputs("synapse-continuityd: --crypto accepts required or legacy\n", stderr);
+            return 2;
+        }
     }
 
     char path[SYNAPSE_PATH_MAX];
@@ -1013,19 +1081,43 @@ int main(int argc, char **argv) {
             memset(adv_reported_reason, 0, sizeof(adv_reported_reason));
     }
 
+    char local_peer_id[64] = "";
+    char local_fp[CONTINUITY_FINGERPRINT_LEN] = "";
+    if (crypto_required) {
+        char sdir[SYNAPSE_PATH_MAX];
+        continuity_identity_key lid;
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            continuity_trust_load_or_create_identity(sdir, &lid) != 0) {
+            fputs("synapse-continuityd: failed to initialize Ed25519 identity for --crypto required\n", stderr);
+            continuity_native_advertise_stop(&adv_handle);
+            if (tcp_listener >= 0) close(tcp_listener);
+            close(listener);
+            unlink(path);
+            free(request_buf);
+            return 2;
+        }
+        snprintf(local_peer_id, sizeof(local_peer_id), "%s", lid.peer_id);
+        snprintf(local_fp, sizeof(local_fp), "%s", lid.fingerprint);
+        continuity_trust_wipe_identity(&lid);
+    }
+
     /* The broker always announces readiness on stdout, whether or not a peer
      * listener exists. A caller that blocks waiting for this line must never
      * wait for a process that is already running. */
     if (tcp_listener >= 0) {
-        printf("{\"schema\":\"synapse.continuity.daemon/v1\",\"tcpPort\":%u,\"advertised\":%s,\"mdns\":\"%s\",\"advertiseReason\":\"%s\"}\n",
+        printf("{\"schema\":\"synapse.continuity.daemon/v1\",\"tcpPort\":%u,\"advertised\":%s,\"mdns\":\"%s\",\"advertiseReason\":\"%s\",\"crypto\":\"%s\",\"peerId\":\"%s\",\"fingerprint\":\"%s\"}\n",
                (unsigned)tcp_port,
                (mdns_enabled && adv_handle.committed) ? "true" : "false",
                mdns_enabled ? "on" : "off",
-               continuity_native_advertise_last_reason());
+               continuity_native_advertise_last_reason(),
+               crypto_required ? "required" : "legacy",
+               local_peer_id,
+               local_fp);
         fflush(stdout);
     } else {
-        printf("{\"schema\":\"synapse.continuity.daemon/v1\",\"tcpPort\":null,\"advertised\":false,\"mdns\":\"%s\"}\n",
-               mdns_enabled ? "on" : "off");
+        printf("{\"schema\":\"synapse.continuity.daemon/v1\",\"tcpPort\":null,\"advertised\":false,\"mdns\":\"%s\",\"crypto\":\"%s\"}\n",
+               mdns_enabled ? "on" : "off",
+               crypto_required ? "required" : "legacy");
         fflush(stdout);
     }
 
@@ -1123,7 +1215,7 @@ int main(int argc, char **argv) {
                     if (inet_ntop(AF_INET6, &v6->sin6_addr, source, sizeof(source)))
                         source[CONTINUITY_ADDR_LEN - 1] = '\0';
                 }
-                (void)handle_native_peer(peer, source, request_buf, DAEMON_RESPONSE_LIMIT);
+                (void)handle_native_peer(peer, source, crypto_required, request_buf, DAEMON_RESPONSE_LIMIT);
             }
         }
     }

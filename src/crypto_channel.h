@@ -65,4 +65,25 @@ int continuity_crypto_recv_record(continuity_crypto_session *session, int fd,
 /* End-to-end localhost TCP encrypted loopback + tamper/unknown/revoked checks. */
 int continuity_crypto_loopback_run(continuity_crypto_loopback_report *report);
 
+/* Phase 4B: End-to-end authenticated encrypted peer transfer over TCP.
+ * Server side: authenticates peer against state_dir trust store, receives encrypted
+ * metadata + payload chunks into a write-sealed memfd, and sends encrypted ACK. */
+int continuity_crypto_peer_receive(int peer_fd, const char *state_dir, bool require_trusted,
+                                   char *peer_id_out, size_t peer_cap,
+                                   char *mime_out, size_t mime_cap,
+                                   int *payload_fd, uint64_t *len_out,
+                                   char *fingerprint_out, size_t fp_cap,
+                                   bool *origin_proven_out,
+                                   char *trust_out, size_t trust_cap,
+                                   char *reason_out, size_t reason_cap);
+
+/* Client side: connects over TCP, runs mutual X25519+Ed25519 handshake against
+ * state_dir trust store, streams encrypted metadata + file payload, and verifies ACK. */
+int continuity_crypto_client_send(const char *host, uint16_t port, const char *state_dir,
+                                  const char *in_path, const char *mime, bool require_trusted,
+                                  char *remote_peer_out, size_t rpeer_cap,
+                                  char *remote_fp_out, size_t rfp_cap,
+                                  uint64_t *bytes_out,
+                                  char *reason_out, size_t reason_cap);
+
 #endif

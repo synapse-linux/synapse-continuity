@@ -631,8 +631,21 @@ int continuity_state_add_transfer(continuity_state *state, const char *id, const
     snprintf(trx->mime, sizeof(trx->mime), "%s", mime ? mime : "");
     trx->bytes = bytes;
     snprintf(trx->path, sizeof(trx->path), "%s", path);
+    trx->origin_proven = false;
+    snprintf(trx->trust, sizeof(trx->trust), "%s", "unattested");
     state->transfer_count++;
     continuity_state_bump_revision(state);
+    return 0;
+}
+
+int continuity_state_add_transfer_attested(continuity_state *state, const char *id, const char *peer,
+                                           const char *mime, uint64_t bytes, const char *path,
+                                           bool origin_proven, const char *trust) {
+    if (continuity_state_add_transfer(state, id, peer, mime, bytes, path) != 0) return -1;
+    continuity_transfer *trx = &state->transfers[state->transfer_count - 1];
+    trx->origin_proven = origin_proven;
+    snprintf(trx->trust, sizeof(trx->trust), "%s",
+             (origin_proven && trust && strcmp(trust, "verified") == 0) ? "verified" : "unattested");
     return 0;
 }
 
@@ -711,18 +724,21 @@ int continuity_state_put_peer_status(continuity_state *state, const continuity_d
          * downgrade a stored report to nothing, and the operator would see an
          * empty machine where a current one was. */
         if (report->reported_at < state->peer_status[i].reported_at) return -1;
+        bool verified = report->origin_proven && strcmp(report->trust, "verified") == 0;
         state->peer_status[i] = *report;
-        state->peer_status[i].origin_proven = false;
+        state->peer_status[i].origin_proven = verified;
         snprintf(state->peer_status[i].trust, sizeof(state->peer_status[i].trust), "%s",
-                 "unattested");
+                 verified ? "verified" : "unattested");
         continuity_state_bump_revision(state);
         return 0;
     }
     if (state->peer_status_count >= CONTINUITY_STATE_MAX_PEER_STATUS) return -1;
+    bool verified = report->origin_proven && strcmp(report->trust, "verified") == 0;
     state->peer_status[state->peer_status_count++] = *report;
-    state->peer_status[state->peer_status_count - 1].origin_proven = false;
+    state->peer_status[state->peer_status_count - 1].origin_proven = verified;
     snprintf(state->peer_status[state->peer_status_count - 1].trust,
-             sizeof(state->peer_status[state->peer_status_count - 1].trust), "%s", "unattested");
+             sizeof(state->peer_status[state->peer_status_count - 1].trust), "%s",
+             verified ? "verified" : "unattested");
     continuity_state_bump_revision(state);
     return 0;
 }

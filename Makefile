@@ -99,8 +99,8 @@ $(BUILD_DIR)/mdns-policy: tests/mdns-policy.c src/continuity_internal.h $(MDNS_H
 mdns-test: $(BUILD_DIR)/mdns-policy
 	$(TEST_ENV) "$(BUILD_DIR)/mdns-policy"
 
-trust-test: $(TARGET)
-	$(TEST_ENV) python3 -B tests/trust-crypto-run.py --bin "$(abspath $(TARGET))" -v
+trust-test: $(TARGET) $(DAEMON_TARGET)
+	$(TEST_ENV) python3 -B tests/trust-crypto-run.py --bin "$(abspath $(TARGET))" --daemon "$(abspath $(DAEMON_TARGET))" -v
 
 display-test: $(TARGET)
 	$(TEST_ENV) python3 -B tests/touch-display-run.py --bin "$(abspath $(TARGET))" -v

@@ -1489,6 +1489,71 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (strcmp(argv[1], "ntransport") == 0 && argc >= 3 && strcmp(argv[2], "send") == 0) {
+        /* Phase 4B authenticated encrypted TCP send:
+         *   ntransport send --crypto <host> <port> --in <file> [--mime <mime>]
+         *   ntransport send --crypto <host> <port> --device */
+        if (argc >= 6 && strcmp(argv[3], "--crypto") == 0) {
+            const char *host = argv[4];
+            unsigned long raw_port = strtoul(argv[5], NULL, 10);
+            if (raw_port == 0 || raw_port > 65535 || argv[5][0] == '0') {
+                fputs("synapse-continuity: invalid port for --crypto send\n", stderr);
+                return 2;
+            }
+            const char *in_file = route_arg(argc, argv, 6, "--in");
+            const char *mime_arg = route_arg(argc, argv, 6, "--mime");
+            bool is_dev = route_flag(argc, argv, 6, "--device");
+            char spool[SYNAPSE_PATH_MAX] = "";
+            const char *send_path = in_file;
+            const char *send_mime = mime_arg ? mime_arg : CLI_MIME_DEFAULT;
+            if (is_dev) {
+                continuity_device dev;
+                char doc[CONTINUITY_DEVICE_DOC_MAX + 1];
+                if (continuity_device_probe(&dev) != 0 ||
+                    continuity_device_report_write(&dev, doc, sizeof(doc)) != 0 ||
+                    spool_write(doc, spool, sizeof(spool)) != 0) {
+                    fputs("synapse-continuity: crypto device report build failed\n", stderr);
+                    return 2;
+                }
+                send_path = spool;
+                send_mime = CONTINUITY_DEVICE_MIME;
+            }
+            if (!send_path || !mime_ok(send_mime)) {
+                if (spool[0]) unlink(spool);
+                fputs("synapse-continuity: --crypto send requires --in <file> or --device\n", stderr);
+                return 2;
+            }
+            char sdir[SYNAPSE_PATH_MAX];
+            char rpeer[64] = "";
+            char rfp[CONTINUITY_FINGERPRINT_LEN] = "";
+            char reason[64] = "";
+            uint64_t bytes = 0;
+            int rc = (continuity_trust_state_dir(sdir, sizeof(sdir)) == 0)
+                         ? continuity_crypto_client_send(host, (uint16_t)raw_port, sdir,
+                                                         send_path, send_mime, true,
+                                                         rpeer, sizeof(rpeer),
+                                                         rfp, sizeof(rfp), &bytes,
+                                                         reason, sizeof(reason))
+                         : -1;
+            if (spool[0]) unlink(spool);
+            if (rc != 0) {
+                fprintf(stderr, "synapse-continuity: encrypted send rejected reason=%s\n",
+                        reason[0] ? reason : "send-failed");
+                return 2;
+            }
+            output_format fmt = format_after(argc, argv, 6);
+            if (fmt == OUTPUT_TEXT) {
+                printf("encrypted send ok: peer=%s mime=%s bytes=%llu trust=verified\n",
+                       rpeer, send_mime, (unsigned long long)bytes);
+            } else {
+                printf("{\"schema\":\"synapse.continuity.crypto-send/v1\",\"sent\":true,"
+                       "\"encrypted\":true,\"trust\":\"verified\",\"originProven\":true,"
+                       "\"remotePeerId\":\"%s\",\"remoteFingerprint\":\"%s\",\"mime\":",
+                       rpeer, rfp);
+                synapse_json_string(stdout, send_mime);
+                printf(",\"bytes\":%llu}\n", (unsigned long long)bytes);
+            }
+            return 0;
+        }
         /* Dial-by-peer form: name the peer, not the host and port. */
         const char *peer = route_arg(argc, argv, 3, "--peer");
             /* Device status form: this machine's read-only report, sent under
