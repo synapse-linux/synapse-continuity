@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: MIT
+[[section-runtime-view]]
+== Runtime View
+
+This chapter documents the architecturally significant runtime interactions at
+`develop@7b04dba`. Everyday operator command workflows live in the
+link:../../usermanual/index.adoc[User Manual].
+
+=== Scenario 1: Startup & Mandatory SDK Major Gate
+
+Both `synapse-continuity` and `synapse-continuityd` invoke
+`synapse_mdns_api_major()` as the first runtime check in `main()`:
+
+1. If the loaded `libsynapse-mdns.so.1` reports any value other than
+   `SYNAPSE_MDNS_API_MAJOR` (`1`), the process prints an attributable error to
+   stderr and exits `2` **before** parsing subcommands, touching canonical
+   state, binding `continuity.sock`, or emitting readiness JSON.
+2. When `synapse-continuityd` passes the check, it creates its socket directory
+   (`0700`), probes any existing socket path with a 200 ms `connect()` timeout,
+   refuses to displace a live broker, binds `continuity.sock` (`0700`), opens
+   the opt-in TCP listener only if `--tcp-port <n>` was passed, starts
+   persistent mDNS publication if `--mdns on` (default with `--tcp-port`), and
+   emits `synapse.continuity.daemon/v1` readiness JSON on stdout.
+
+=== Scenario 2: Inbound Peer Transfer, 0600 Spooling, and Consented Apply/Save
+
+.Runtime Sequence (C4 Dynamic View) — inbound plaintext peer transfer through 0600 spool, operator consent, broker IPC, and Wayland retention gate
+image::../../c4/images/03-runtime-transfer.svg[Sequence diagram showing remote peer TCP handshake, chunked ingest into 0600 spool, MIME branching, operator consent prompt, AF_UNIX SO_PEERCRED transfer.accept, Wayland ext-data-control-v1 offer, and conditional removal on retention,width=760]
+
+1. **Handshake & Self-Loop Rejection:** On TCP `accept()`, `synapse-continuityd`
+   captures the peer's source IP (`observed-source`) and runs the bounded
+   `ntransport` handshake (`peer-<id>`). If the remote peer declares this host's
+   own machine ID, the broker rejects the exchange (`reason=self-loop`) before
+   reading or spooling any payload.
+2. **Bounded Chunk Ingest:** The peer sends one metadata envelope declaring MIME
+   (validated by `continuity_mime_valid`) and exact byte count (`<= 8 MiB`),
+   followed by `SC1\0` payload chunks (`<= 64 KiB`) up to the `FINAL` flag.
+   Truncated, oversized, or timed-out streams (5 s IO timeout) fail closed and
+   leave no spool file.
+3. **MIME Classification (Never Auto-Applied):**
+   * `application/x-synapse-message+v1`: validated (`kind` in `text|url`, body
+     `1..4096 B`, no hostile control chars), stored in `state.json` inbox
+     (`trust: "unattested"`, `originProven: false`), spool unlinked immediately.
+   * `application/x-synapse-device+v1`: parsed via `continuity_device_report_parse`,
+     keyed by the transport-declared peer ID (never the document's internal ID),
+     rejected if older than the stored timestamp (`status-stale`), stored in
+     `peer_status`, spool unlinked immediately.
+   * All other MIME types: spooled to a `mode 0600` file (`O_EXCL`) and recorded
+     in `state.json` as a pending `transfer-*` entry (`trust: "unattested"`,
+     `originProven: false`).
+4. **Broker-Owned Consented Apply or Save:**
+   * The operator inspects `transfer pending` and confirms `[y/N]` in
+     `synapse-continuity`.
+   * The CLI sends `synapse.continuity.message/v1` (`transfer.accept` or
+     `transfer.save` with `consent: "confirmed"`) over `AF_UNIX` (`SO_PEERCRED`).
+   * For `transfer.accept`, the broker offers the payload to Wayland via
+     `ext-data-control-v1` and removes the state record + spool **only** if the
+     compositor pulls the bytes (`retained: true`). On `not-retained` or any
+     broker refusal, the refusal is final and both record and spool remain intact.
+   * For `transfer.save`, the broker copies to `--out <file>` using
+     `O_CREAT | O_EXCL` (`mode 0600`), unlinking partial output on error and
+     keeping the pending record intact.
+
+=== Scenario 3: Local Clipboard Write via Broker (`--via-broker`)
+
+1. `synapse-continuity clipboard write --in <file> --mime <mime> --via-broker`
+   copies the file into a `memfd` (`MFD_ALLOW_SEALING`) and seals it with
+   `F_SEAL_WRITE | F_SEAL_SHRINK`.
+2. The CLI attaches the `memfd` via `SCM_RIGHTS` with frame flag `0x0001` on a
+   `clipboard.write` request to `synapse-continuityd`.
+3. The broker validates `F_GET_SEALS` (`F_SEAL_WRITE | F_SEAL_SHRINK`), regular
+   file status, and bounds (`1 B..8 MiB`); regular files, unsealed `memfd`s, or
+   flag/FD mismatches fail closed (`payload-invalid` or immediate disconnect).
+4. The broker offers the `memfd` to the Wayland compositor and returns
+   `synapse.continuity.clipboard/v1`; the CLI exits `0` only if `retained: true`.
+
+=== Scenario 4: Inbox Notification Presentation (CLI-Only Boundary)
+
+1. Inbound messages are stored passively and never trigger automatic desktop
+   popups.
+2. When the operator runs `synapse-continuity message notify <token>`, the CLI
+   (`src/notify.c`) calls `org.freedesktop.Notifications.Notify` directly on the
+   user session bus (5 s timeout).
+3. Only after receiving a non-zero `notifyId` does the CLI send `message.notify`
+   (with `id` and `notifyId`) to `synapse-continuityd` to record `notifiedAt`
+   and `notifyId` in `state.json`. If recording fails after on-screen delivery,
+   stderr explicitly reports a bookkeeping failure rather than a presentation
+   failure.
+
+=== Scenario 5: Persistent mDNS Advertisement Recovery
+
+On every `poll()` iteration (1 s cadence), `synapse-continuityd` drives
+`continuity_native_advertise_iterate()` through `libsynapse-mdns`:
+
+* If Avahi withdraws the entry group (e.g., local name collision) or resets the
+  client, `libsynapse-mdns` tears down and rebuilds the group/client outside
+  callback dispatch with a 3-second minimum retry interval.
+* The broker compares `(committed, reason)` against the last logged state and
+  emits exactly one stderr transition line per state change
+  (`advertisement state changed committed=<bool> reason=<stage> attempts=<n>`).

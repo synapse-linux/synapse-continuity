@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MIT
+[[section-appendices]]
+== Appendices
+
+Supporting architectural notes, historical design drafts, detailed schema
+references, changelogs, and agent/engineering rules that fall outside the 12
+core arc42 sections are indexed below.
+
+NOTE: Per the arc42 documentation workflow, the end-user / operator
+link:../../usermanual/index.adoc[User Manual] is linked directly from
+link:../../../README.md[README.md] alongside this arc42 architecture document
+rather than being buried only in the Appendices.
+
+[cols="1,3,5",options="header"]
+|===
+|Appendix |Document |Purpose
+
+|Appendix A
+|link:../../architecture.md[Historical Architecture Notes (`docs/architecture.md`)]
+|Original ownership narrative, capability suite, protocol notes (`ext-data-control-v1` vs `wlr-data-control-unstable-v1`), advertisement lifecycle, arrival diagnostics, and operational loop summary.
+
+|Appendix B
+|link:../../design-phase1.md[Phase 1 Broker Design Draft (`docs/design-phase1.md`)]
+|Retained historical Phase 1 design draft documenting the initial broker skeleton, IPC frame layout, state drafts, loop-prevention design, and early acceptance gates.
+
+|Appendix C
+|link:../../json-contracts.md[JSON Contracts Reference (`docs/json-contracts.md`)]
+|Detailed field-by-field reference for all `synapse.continuity.*/v1` schemas, error codes, `synapse.continuity.message/v1` broker commands, descriptor rules, and loop suppression semantics.
+
+|Appendix D
+|link:../../mdns-internal.md[mDNS Library Boundary (`docs/mdns-internal.md`)]
+|Extraction record and boundary specification for consuming the independent `libsynapse-mdns` API-major-1 SDK (`SONAME libsynapse-mdns.so.1`), consumer-owned policy, and negative dependency validation.
+
+|Appendix E
+|link:../../../CHANGELOG.md[Changelog (`CHANGELOG.md`)]
+|Chronological record of unreleased `0.1.0-alpha.1` slices, bug fixes, test additions, and lab-rig observations up to `develop@7b04dba`.
+
+|Appendix F
+|link:../../../AGENTS.md[Repository Agent & Engineering Contract (`AGENTS.md`)]
+|Binding repository-level safety invariants, capability scope, non-mutation guarantees, and compiler/sanitizer/ISA gates.
+
+|Appendix G
+|link:../../c4/workspace.dsl[Editable C4 Model (`docs/c4/workspace.dsl`)]
+|Structurizr DSL source describing the System Context, Container, Component, Dynamic, and Deployment views rendered as SVGs in §3, §5, §6, and §7.
+|===

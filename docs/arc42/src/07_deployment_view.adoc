@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: MIT
+[[section-deployment-view]]
+== Deployment View
+
+=== Runtime Topology
+
+Synapse Continuity deploys per user session on Linux hosts without requiring a
+privileged system daemon of its own. Cross-host operation pairs two user-session
+brokers over a local network using Avahi mDNS (via `libsynapse-mdns`) for
+transient reachability and an opt-in plaintext TCP port for payload framing.
+
+.Deployment View (C4 Level 4) — dual-host LAN topology across x86-64-baseline and aarch64 armv8-a (NVIDIA DGX Spark) targets
+image::../../c4/images/04-deployment.svg[Deployment diagram showing Node A Synapse Workstation on x86-64-baseline and Node B Peer Host or NVIDIA DGX Spark on x86-64-baseline or aarch64 armv8-a, connected via mDNS UDP 5353 and opt-in plaintext TCP,width=760]
+
+=== Node and Artifact Mapping
+
+[cols="2,2,4",options="header"]
+|===
+|Node / Environment |Deployed Artifacts |Runtime Responsibilities & Permissions
+
+|Synapse Workstation (`x86_64`, `x86-64-baseline`)
+|`synapse-continuity`, `synapse-continuityd` (`$PREFIX/bin`), `libsynapse-core.so`, `libsynapse-mdns.so.1`
+|Runs inside the desktop user session (`XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`). Owns `continuity.sock` (`0700`), `state.json` (`0600`), and `transfer-*` spools (`0600`). Uses system `avahi-daemon` indirectly via `libsynapse-mdns`.
+
+|Peer Host / Compute Node (`x86_64` `x86-64-baseline` or `aarch64` `armv8-a` e.g., NVIDIA DGX Spark)
+|`synapse-continuity`, `synapse-continuityd`, `libsynapse-core.so`, `libsynapse-mdns.so.1`
+|Runs either with a Wayland seat or headless (using `transfer save --out <file>` with `O_CREAT \| O_EXCL` `0600` when no clipboard compositor is present). Opens TCP listener only when explicitly launched with `--tcp-port <n>` (and `--bind 127.0.0.1` for local-only rigs).
+
+|Isolated Test Rig / Neutral Build Container
+|Same binaries built into isolated `BUILD_DIR` with `CORE_ROOT` / `MDNS_ROOT`
+|Overrides `SYNAPSE_CONTINUITY_STATE_DIR`, `SYNAPSE_CONTINUITY_SOCKET`, and `SYNAPSE_CONTINUITY_PEER_ID` so multi-process and hostile fixtures run without touching real user state or publishing on the LAN.
+|===
+
+=== Target Architecture & Build Portability
+
+* **`x86_64` Baseline Gate:** Rolling distribution hosts can link binaries
+  against `x86-64-v2/v3/v4` C runtimes even when `-march=x86-64` is passed.
+  `make isa-check` inspects `.note.x86-64.iso.level` via `readelf -n` on both
+  `synapse-continuity` and `synapse-continuityd` and fails unless both report
+  `x86-64-baseline`. Artifacts targeting baseline images must be compiled on the
+  target image or inside a neutral baseline container.
+* **`aarch64` (`armv8-a` / NVIDIA DGX Spark):** Portable `aarch64` target builds
+  target baseline `armv8-a` without host-native ISA extensions and apply the
+  same hardening flags (`-D_FORTIFY_SOURCE=3`, `-fstack-protector-strong`,
+  `-fPIE`, `-Wl,-z,relro,-z,now -pie`). At `develop@7b04dba`, `Makefile`
+  hardcodes `-march=x86-64` and the x86 `isa-check` probe; automatic `aarch64`
+  target selection in `Makefile` is tracked in §11 and
+  link:../../adr/0004-dual-arch-baseline-target-builds.md[ADR-0004].
+* **Install Layout (`make install`):** Installs `synapse-continuity` and
+  `synapse-continuityd` (`0755`) to `$(DESTDIR)$(BINDIR)`, docs to
+  `$(DESTDIR)$(DATADIR)/doc/synapse-continuity/`, and `LICENSE` to
+  `$(DESTDIR)$(DATADIR)/licenses/synapse-continuity/LICENSE`. Packaging and live
+  system deployment remain separate authorized release transitions.

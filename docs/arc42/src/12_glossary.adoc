@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: MIT
+[[section-glossary]]
+== Glossary
+
+[cols="2,5",options="header"]
+|===
+|Term |Definition
+
+|Broker (`synapse-continuityd`)
+|Long-lived per-user C17 daemon that owns `continuity.sock` (`0700`), canonical `state.json` (`0600`), pending transfer spools (`0600`), broker-side clipboard/transfer dispatch, and the opt-in TCP peer listener. Explicitly excludes `src/notify.c`.
+
+|Canonical State (`state.json`)
+|Single revisioned JSON document (`synapse.continuity.state/v1`, `mode 0600`, written atomically) storing merged peers, exclusive leases, route plans, pending transfers, inbox messages, and latest peer device status reports.
+
+|Compositor Retention (`retained`)
+|Acceptance proof for a Wayland clipboard write: `retained: true` means the compositor or clipboard manager actually pulled the offered payload within the bounded window. Unpulled offers fail (`reason: "not-retained"`).
+
+|Dial Target
+|Transient resolved IP address and TCP port (`address`, `port`) observed during mDNS discovery for a peer ID. Reachability data only — never persisted as identity and never proof of live availability.
+
+|Framed IPC (`SC1\0`)
+|16-byte little-endian binary header (`magic="SC1\0"`, `version=1`, `type`, `flags`, `seq`, `length`) used over both local `AF_UNIX` broker sockets and native TCP peer streams.
+
+|Inbox Message
+|Bounded (`<= 4096 B`) `text` or `url` item arriving under `application/x-synapse-message+v1`. Stored passively in `state.json`, never auto-applied to clipboard or executed, and removed only by consented `message dismiss`.
+
+|Lease
+|Exclusive ownership grant for one `(peerId, capabilityId, direction)` tuple assigned to a single adapter, preventing echo storms and dual-adapter clipboard conflicts.
+
+|Loop Suppression (`self-loop`)
+|Identifier-based safeguard refusing peer handshakes and mDNS records whose declared `peer-<machineid>` matches this host. Prevents self-sharing loops; does not establish cryptographic origin proof.
+
+|Origin Honesty (`originProven`, `trust`)
+|Transport-assigned metadata on every remote record. Prior to Phase 4 cryptography, all remote transfers, messages, and device reports carry `originProven: false` and `trust: "unattested"`.
+
+|Pending Spool
+|Mode-`0600` file holding an inbound remote transfer payload until the operator explicitly confirms `transfer accept` (consumed only upon compositor retention) or copies it out with `transfer save` (`O_EXCL`, non-consuming).
+
+|Plan / Apply / Rollback
+|Revision-checked mutation workflow for route leases (`route plan`, `route apply --plan <id> --revision <n>`, `route rollback`). Plans expire after 300 seconds and fail closed on stale revisions or lease conflicts.
+
+|Sealed `memfd`
+|Linux anonymous in-memory file descriptor created with `MFD_ALLOW_SEALING` and locked with `F_SEAL_WRITE \| F_SEAL_SHRINK`. Required for `SCM_RIGHTS` local payload handoff to the broker and Wayland clipboard transfers.
+
+|Session Helper (`synapse-continuity`)
+|CLI executable that interacts with the operator (`--format text\|json`, `[y/N]` consent) and is the sole binary linking `src/notify.c` to present named inbox items on `org.freedesktop.Notifications`.
+|===

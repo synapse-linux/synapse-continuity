@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MIT
+[[section-quality-scenarios]]
+== Quality Requirements
+
+=== Quality Tree
+
+Grounded in ISO/IEC 25010, the quality priorities for Synapse Continuity branch
+into five verifiable attribute groups:
+
+[source,text]
+----
+Synapse Continuity Quality (ISO/IEC 25010)
+├── Security
+│   ├── Confidentiality ........ Zero payload bytes in argv, env, logs, or JSON; mode 0600/0700 files
+│   ├── Authenticity (Local) ... AF_UNIX SO_PEERCRED uid match; sealed memfd (F_SEAL_WRITE|SHRINK)
+│   └── Honesty (Remote) ....... Opt-in --tcp-port; trust="unattested", originProven=false
+├── Reliability & Functional Suitability
+│   ├── Retention Honesty ...... Clipboard write/accept succeed only on compositor pull (retained=true)
+│   ├── Fail-Closed Parsing .... Unknown schema majors, hostile strings, truncated streams rejected
+│   └── Recovery ............... Bounded 3 s mDNS collision/client recovery without busy looping
+├── Safety & Maintainability
+│   ├── Memory Safety .......... Strict C17, GCC -fanalyzer, Clang scan-build, ASan+UBSan, LSan
+│   └── Modularity ............. Versioned libsynapse-core & libsynapse-mdns (API major 1) SDKs
+└── Portability
+    ├── Target ISA Baseline .... x86-64-baseline (make isa-check) & armv8-a (DGX Spark aarch64)
+    └── Build Isolation ........ Clean make -rR out-of-tree BUILD_DIR without stale header leakage
+----
+
+=== Quality Scenarios
+
+[cols="2,3,3,3",options="header"]
+|===
+|Category |Stimulus & Environment |Expected Response |Measure
+
+|Security (Local IPC & Descriptors)
+|A local client attaches a regular file, an unsealed `memfd`, an empty/oversized (> 8 MiB) descriptor, or mismatches frame flag `0x0001` on `continuity.sock`.
+|The broker refuses invalid descriptors with `payload-invalid` or closes flag/FD mismatches without response; payload bytes never enter `argv`, env, logs, or JSON.
+|100% pass in `tests/run.sh` descriptor-intake and `--self-test` assertions; zero payload leaks in runtime/log leak checks.
+
+|Security (Hostile & Unattested Peers)
+|A remote peer connects to `--tcp-port` and sends a self-loop ID, a truncated stream, an oversized chunk (> 64 KiB) or transfer (> 8 MiB), hostile JSON characters, or an invalid message `kind`.
+|Self-loops fail with `reason=self-loop`; invalid/truncated streams fail closed leaving no spool file; accepted transfers/messages/status records are stamped `trust: "unattested"` and `originProven: false` and never auto-apply.
+|100% pass across hostile-peer, truncating-peer, foreign-peer, and escaping fixtures in `tests/run.sh`.
+
+|Reliability (Wayland Retention)
+|`clipboard write` or `transfer accept` offers a payload on a headless environment, a refusing Wayland socket, or a seat without a clipboard manager pulling the offer.
+|Command reports `retained: false` (`no-compositor` or `not-retained`), exits non-zero, and preserves the pending transfer record and `mode 0600` spool file intact; live broker refusal is final.
+|100% pass in `tests/run.sh` retention-failure and live-broker refusal tests; physical seat retention verified separately (not assumed from headless tests).
+
+|Modularity (SDK & ABI Boundary)
+|Build or launch runs with missing/old `libsynapse-mdns` SDK, an API-major-2 header, a missing `libsynapse-mdns.so.1`, or a mismatched runtime API major.
+|Build or startup fails explicitly (`exit 2`) before creating state, binding `continuity.sock`, or printing readiness JSON, with zero fallback to private Avahi code.
+|100% pass in `tests/mdns-dependency.py` (5 negative scenarios) and `make mdns-test` (`tests/mdns-policy.c`, 7 policy scenarios + peer cap).
+
+|Safety (Compiler & Sanitizer Gates)
+|Full source tree and generated Wayland bindings are compiled under strict C17 hardening flags (`-Wall -Wextra -Wpedantic -Werror`, `-D_FORTIFY_SOURCE=3`, PIE, full RELRO) and static/dynamic analyzers.
+|Zero compiler warnings, zero static analyzer findings, zero undefined behavior, zero address/memory leaks (including Wayland offer/seat/registry proxy cleanup).
+|Clean builds under GCC (`-fanalyzer`), Clang (`scan-build`), and ASan+UBSan/LSan running `make test`.
+
+|Portability (ISA & Build Isolation)
+|Final binaries are built cleanly via `make -rR` into an arbitrary `BUILD_DIR` (with poisoned stale headers in `build/gen/`) and inspected for target CPU ISA requirements.
+|Build consumes only `$(BUILD_DIR)/gen` headers under owned strict recipes; `x86_64` binaries report `x86 ISA needed: x86-64-baseline` (and `aarch64` targets build cleanly for `armv8-a`).
+|`make build-directory-test` passes; `make isa-check` outputs `x86-64-baseline` for both `synapse-continuity` and `synapse-continuityd`.
+|===

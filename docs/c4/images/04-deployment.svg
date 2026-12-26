@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 660" width="1120" height="660" role="img" aria-labelledby="title desc">
+  <title id="title">Synapse Continuity — Deployment View (C4 Level 4)</title>
+  <desc id="desc">Dual-host LAN deployment showing a Synapse Linux x86_64 x86-64-baseline host and a peer host (x86-64-baseline or aarch64 armv8-a NVIDIA DGX Spark), linked by multicast mDNS reachability and opt-in plaintext TCP.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .title { font: 700 22px 'Inter', 'DejaVu Sans', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Inter', 'DejaVu Sans', sans-serif; fill: #475569; }
+      .host-box { fill: #ffffff; stroke: #334155; stroke-width: 1.8; rx: 10; }
+      .host-hdr { fill: #1e293b; rx: 8; }
+      .host-title { font: 700 13.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #ffffff; }
+      .host-sub { font: 500 11px 'Inter', 'DejaVu Sans', sans-serif; fill: #cbd5e1; }
+      .zone { fill: #f8fafc; stroke: #94a3b8; stroke-width: 1.2; stroke-dasharray: 5 3; rx: 8; }
+      .zone-lbl { font: 700 11px 'Inter', 'DejaVu Sans', sans-serif; fill: #334155; }
+      .proc-cli { fill: #2563eb; stroke: #1d4ed8; stroke-width: 1.4; rx: 7; }
+      .proc-brk { fill: #1e40af; stroke: #1e3a8a; stroke-width: 1.4; rx: 7; }
+      .proc-lib { fill: #0f766e; stroke: #115e59; stroke-width: 1.4; rx: 7; }
+      .proc-sys { fill: #475569; stroke: #334155; stroke-width: 1.4; rx: 7; }
+      .p-title { font: 700 12px 'Inter', 'DejaVu Sans', sans-serif; fill: #ffffff; text-anchor: middle; }
+      .p-sub { font: 400 10.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #e2e8f0; text-anchor: middle; }
+      .lan-box { fill: #fffbeb; stroke: #d97706; stroke-width: 1.8; stroke-dasharray: 6 4; rx: 10; }
+      .lan-lbl { font: 700 12px 'Inter', 'DejaVu Sans', sans-serif; fill: #92400e; text-anchor: middle; }
+      .edge { fill: none; stroke: #334155; stroke-width: 1.8; marker-end: url(#arrow); }
+      .edge-bi { fill: none; stroke: #b45309; stroke-width: 2; stroke-dasharray: 5 3; marker-start: url(#arrow-warn); marker-end: url(#arrow-warn); }
+      .edge-mdns { fill: none; stroke: #0f766e; stroke-width: 1.8; stroke-dasharray: 4 3; marker-start: url(#arrow-lib); marker-end: url(#arrow-lib); }
+      .pill { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1; rx: 4; }
+      .pill-warn { fill: #fffbeb; stroke: #f59e0b; stroke-width: 1; rx: 4; }
+      .pill-lib { fill: #f0fdfa; stroke: #14b8a6; stroke-width: 1; rx: 4; }
+      .lbl { font: 600 10.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #1e293b; text-anchor: middle; }
+      .lbl-warn { font: 700 10.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #92400e; text-anchor: middle; }
+      .lbl-lib { font: 700 10.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #115e59; text-anchor: middle; }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309"/>
+    </marker>
+    <marker id="arrow-lib" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+    </marker>
+  </defs>
+
+  <rect x="6" y="6" width="1108" height="648" rx="12" class="bg"/>
+  <text x="28" y="38" class="title">C4 Deployment View — Dual-Host LAN &amp; Dual-Arch Baseline Targets</text>
+  <text x="28" y="58" class="subtitle">Target-qualified builds: x86-64-baseline (verified by make isa-check) and aarch64 armv8-a (NVIDIA DGX Spark)</text>
+
+  <!-- Left Host: x86_64 Workstation -->
+  <rect x="28" y="80" width="404" height="510" class="host-box"/>
+  <rect x="28" y="80" width="404" height="52" class="host-hdr"/>
+  <text x="44" y="102" class="host-title">Node A: Synapse Workstation</text>
+  <text x="44" y="120" class="host-sub">Linux x86_64 — x86-64-baseline (PIE, RELRO, FORTIFY=3)</text>
+
+  <rect x="44" y="146" width="372" height="236" class="zone"/>
+  <text x="58" y="165" class="zone-lbl">User Session (XDG_RUNTIME_DIR, WAYLAND_DISPLAY, D-Bus)</text>
+
+  <rect x="60" y="180" width="160" height="68" class="proc-cli"/>
+  <text x="140" y="204" class="p-title">synapse-continuity</text>
+  <text x="140" y="220" class="p-sub">CLI + notify.c helper</text>
+  <text x="140" y="236" class="p-sub">Consent &amp; JSON output</text>
+
+  <rect x="242" y="180" width="158" height="68" class="proc-brk"/>
+  <text x="321" y="204" class="p-title">synapse-continuityd</text>
+  <text x="321" y="220" class="p-sub">AF_UNIX 0700 +</text>
+  <text x="321" y="236" class="p-sub">opt-in --tcp-port</text>
+
+  <rect x="60" y="270" width="160" height="94" class="proc-sys"/>
+  <text x="140" y="294" class="p-title">Wayland &amp; Session</text>
+  <text x="140" y="312" class="p-sub">ext-data-control-v1</text>
+  <text x="140" y="328" class="p-sub">Notifications D-Bus</text>
+  <text x="140" y="344" class="p-sub">KDE Connect / Deskflow</text>
+
+  <rect x="242" y="270" width="158" height="94" class="proc-sys"/>
+  <text x="321" y="294" class="p-title">Runtime State</text>
+  <text x="321" y="312" class="p-sub">state.json (0600)</text>
+  <text x="321" y="328" class="p-sub">transfer-* spool (0600)</text>
+  <text x="321" y="344" class="p-sub">continuity.sock (0700)</text>
+
+  <!-- Left Host: System / Libraries -->
+  <rect x="44" y="396" width="372" height="178" class="zone"/>
+  <text x="58" y="415" class="zone-lbl">System Libraries &amp; mDNS Responder</text>
+
+  <rect x="60" y="430" width="160" height="58" class="proc-lib"/>
+  <text x="140" y="454" class="p-title">libsynapse-core.so</text>
+  <text x="140" y="472" class="p-sub">JSON escaping &amp; IO</text>
+
+  <rect x="242" y="430" width="158" height="58" class="proc-lib"/>
+  <text x="321" y="454" class="p-title">libsynapse-mdns.so.1</text>
+  <text x="321" y="472" class="p-sub">API major 1</text>
+
+  <rect x="130" y="504" width="200" height="56" class="proc-sys"/>
+  <text x="230" y="528" class="p-title">avahi-daemon</text>
+  <text x="230" y="546" class="p-sub">System mDNS / DNS-SD</text>
+
+  <!-- Center LAN Boundary -->
+  <rect x="456" y="170" width="208" height="390" class="lan-box"/>
+  <text x="560" y="196" class="lan-lbl">Local Network (LAN)</text>
+  <text x="560" y="214" class="subtitle" text-anchor="middle">Unauthenticated Segment</text>
+
+  <!-- Right Host: Peer Node (x86_64 or aarch64 DGX Spark) -->
+  <rect x="688" y="80" width="404" height="510" class="host-box"/>
+  <rect x="688" y="80" width="404" height="52" class="host-hdr"/>
+  <text x="704" y="102" class="host-title">Node B: Peer Host / NVIDIA DGX Spark</text>
+  <text x="704" y="120" class="host-sub">Linux x86_64 (x86-64-baseline) or aarch64 (armv8-a target)</text>
+
+  <rect x="704" y="146" width="372" height="236" class="zone"/>
+  <text x="718" y="165" class="zone-lbl">User Session (Opt-in Listener or Headless Transfer)</text>
+
+  <rect x="720" y="180" width="158" height="68" class="proc-brk"/>
+  <text x="799" y="204" class="p-title">synapse-continuityd</text>
+  <text x="799" y="220" class="p-sub">Opt-in --tcp-port &lt;n&gt;</text>
+  <text x="799" y="236" class="p-sub">(--bind 127.0.0.1 optional)</text>
+
+  <rect x="900" y="180" width="160" height="68" class="proc-cli"/>
+  <text x="980" y="204" class="p-title">synapse-continuity</text>
+  <text x="980" y="220" class="p-sub">transfer accept / save</text>
+  <text x="980" y="236" class="p-sub">messages, device, send</text>
+
+  <rect x="720" y="270" width="158" height="94" class="proc-sys"/>
+  <text x="799" y="294" class="p-title">Runtime State</text>
+  <text x="799" y="312" class="p-sub">state.json (0600)</text>
+  <text x="799" y="328" class="p-sub">transfer-* spool (0600)</text>
+  <text x="799" y="344" class="p-sub">continuity.sock (0700)</text>
+
+  <rect x="900" y="270" width="160" height="94" class="proc-sys"/>
+  <text x="980" y="294" class="p-title">Seat or Filesystem</text>
+  <text x="980" y="312" class="p-sub">Wayland clipboard (if seat)</text>
+  <text x="980" y="328" class="p-sub">or O_EXCL 0600 file save</text>
+  <text x="980" y="344" class="p-sub">(headless / binary safe)</text>
+
+  <rect x="704" y="396" width="372" height="178" class="zone"/>
+  <text x="718" y="415" class="zone-lbl">System Libraries &amp; mDNS Responder</text>
+
+  <rect x="720" y="430" width="158" height="58" class="proc-lib"/>
+  <text x="799" y="454" class="p-title">libsynapse-mdns.so.1</text>
+  <text x="799" y="472" class="p-sub">API major 1</text>
+
+  <rect x="900" y="430" width="160" height="58" class="proc-lib"/>
+  <text x="980" y="454" class="p-title">libsynapse-core.so</text>
+  <text x="980" y="472" class="p-sub">JSON escaping &amp; IO</text>
+
+  <rect x="790" y="504" width="200" height="56" class="proc-sys"/>
+  <text x="890" y="528" class="p-title">avahi-daemon</text>
+  <text x="890" y="546" class="p-sub">System mDNS / DNS-SD</text>
+
+  <!-- Internal Edges -->
+  <path d="M 220 214 L 240 214" class="edge"/>
+  <path d="M 321 248 L 321 268" class="edge"/>
+  <path d="M 900 214 L 880 214" class="edge"/>
+  <path d="M 799 248 L 799 268" class="edge"/>
+
+  <!-- Cross-Host TCP Edge -->
+  <path d="M 402 224 L 718 224" class="edge-bi"/>
+  <rect x="466" y="236" width="188" height="62" class="pill-warn"/>
+  <text x="560" y="254" class="lbl-warn">Opt-in Plaintext TCP</text>
+  <text x="560" y="270" class="lbl-warn">SC1\0 (&lt;= 8 MiB, 5 s IO)</text>
+  <text x="560" y="286" class="lbl-warn">trust: "unattested"</text>
+
+  <!-- Cross-Host mDNS Edge -->
+  <path d="M 332 532 L 788 532" class="edge-mdns"/>
+  <rect x="466" y="476" width="188" height="48" class="pill-lib"/>
+  <text x="560" y="494" class="lbl-lib">mDNS UDP 5353</text>
+  <text x="560" y="510" class="lbl-lib">_synapse-continuity._tcp</text>
+
+  <!-- Footer Note -->
+  <rect x="28" y="604" width="1064" height="36" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="44" y="626" class="subtitle">Note: At develop@7b04dba, Makefile enforces x86-64-baseline via make isa-check; aarch64 armv8-a target parameterization is tracked as technical debt (§11).</text>
+</svg>

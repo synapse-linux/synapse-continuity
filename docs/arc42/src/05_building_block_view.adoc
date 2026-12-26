@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: MIT
+[[section-building-block-view]]
+== Building Block View
+
+=== Level 1 — Containers and Process Boundaries
+
+Synapse Continuity compiles 17 C17 modules under `src/` plus two `wayland-scanner`
+generated protocol bindings (`protocols/*.xml` -> `$(BUILD_DIR)/gen/`) into two
+executables sharing a common internal header (`src/continuity_internal.h`) and
+owning a per-user runtime directory.
+
+.Container & Process Boundary View (C4 Level 2) — separation of CLI session helper, policy broker daemon, canonical 0600 state, and first-party SDKs
+image::../../c4/images/02-containers.svg[Container diagram separating synapse-continuity CLI linking notify.c from synapse-continuityd broker excluding notify.c, canonical state and spool, libsynapse-core, libsynapse-mdns, and external Wayland/D-Bus/Avahi/Peer interfaces,width=760]
+
+[cols="2,4,2",options="header"]
+|===
+|Container |Responsibility |Primary Interfaces
+
+|`synapse-continuity` (CLI & Session Helper)
+|Parses CLI subcommands, enforces `--format text\|json`, prompts for interactive `[y/N]` consent, presents named inbox messages via `org.freedesktop.Notifications` (`src/notify.c`), and delegates live mutations to the broker (or executes direct paths when no broker is running).
+|CLI `argv`/stdio, `AF_UNIX` client (`client.c`), user D-Bus (`notify.c`), Wayland client, outbound TCP (`ntransport send`)
+
+|`synapse-continuityd` (Policy Broker Daemon)
+|Owns `continuity.sock` (`0700`), canonical `state.json` (`0600`), and pending transfer spools (`0600`). Authenticates local clients via `SO_PEERCRED`, validates sealed `memfd` descriptors, runs the opt-in TCP peer listener (`--tcp-port`), maintains persistent mDNS publication via `libsynapse-mdns`, and applies/saves consented transfers. Explicitly excludes `src/notify.c`.
+|`AF_UNIX` `SC1\0` server, opt-in TCP listener, Wayland client, `libsynapse-mdns`, read-only session D-Bus (KDE Connect / Deskflow inventory)
+
+|Canonical State & Spool
+|Per-user runtime storage (`$XDG_RUNTIME_DIR/synapse-continuity/` or `SYNAPSE_CONTINUITY_STATE_DIR`) holding atomic revisioned `state.json` (`0600`), spooled `transfer-*` files (`0600`), and `continuity.sock` (`0700`).
+|POSIX filesystem (owner-only `0600`/`0700`)
+|===
+
+=== Level 2 — C17 Source Building Blocks (`src/`)
+
+[cols="2,4,2",options="header"]
+|===
+|Module (`src/`) |Responsibility |Linked Into
+
+|`main.c`
+|CLI entry point; runtime `libsynapse-mdns` API-major check; strict `--format` enforcement; token/MIME validation; interactive `[y/N]` consent; broker-first dispatch and message/device spooling.
+|`synapse-continuity`
+
+|`daemon.c`
+|Broker entry point; runtime `libsynapse-mdns` API-major check; single-listener lock; `poll()` event loop over `AF_UNIX` + opt-in TCP; `SO_PEERCRED` uid gate; versioned message dispatch; inbound MIME routing (transfer / inbox message / device status); persistent advertisement state-change logging.
+|`synapse-continuityd`
+
+|`ipc.c`, `client.c`
+|16-byte little-endian `SC1\0` v1 framing; `SCM_RIGHTS` single-FD send/receive (`0x0001` flag check); `continuity_validate_payload_fd()` (`F_SEAL_WRITE \| F_SEAL_SHRINK`, `1 B..8 MiB`); whitespace-tolerant JSON envelope string/number/bool scanners; `--self-test`; `AF_UNIX` client wrapper.
+|Both (`client.c` in CLI only)
+
+|`state.c`
+|Canonical `synapse.continuity.state/v1` persistence: atomic temp+rename (`mode 0600`), monotonic `revision`, `libsynapse-core` JSON escaping and bounded unescaping, peer merge, transfer/message/peer-status CRUD, and `O_CREAT \| O_EXCL` `transfer save` copy.
+|Both
+
+|`clipboard.c`
+|Wayland clipboard backend binding `ext-data-control-v1` (primary) and `wlr-data-control-unstable-v1` (compat); non-blocking bounded dispatch; sealed `memfd` load/read/write; compositor retention verification (`retained`); explicit Wayland offer/registry/seat proxy reclamation; `clipboard loopback`.
+|Both
+
+|`ntransport.c`
+|Native TCP peer transport: bounded non-blocking connect (`POLLOUT \| POLLERR` + `SO_ERROR`), 5 s IO / 10 s accept timeouts, peer-ID handshake with self-loop refusal (`reason=self-loop`), MIME + exact byte-count metadata frame, 64 KiB chunks (`<= 8 MiB`) into sealed `memfd`, dial-by-peer resolution, and `loopback`/`tcploopback`/`peerloop` fixtures.
+|Both
+
+|`ndiscovery.c`, `nadvertise.c`, `discovery.c`
+|Continuity mDNS policy facades over `libsynapse-mdns` (`_synapse-continuity._tcp`, TXT `synapse=1`, `id=...`, `version=1`, self-filtering, IPv4-over-IPv6 preference, transient reachability) aggregated with read-only KDE Connect session D-Bus probing (`discovery.c`, 16-peer cap).
+|Both
+
+|`identity.c`
+|Derives stable local `peer-<16-hex>` from `sd_id128_get_machine` (fallback `/etc/machine-id` or `/var/lib/dbus/machine-id`, test override `SYNAPSE_CONTINUITY_PEER_ID`); shared `continuity_peer_id_valid()` and `continuity_mime_valid()`.
+|Both
+
+|`route.c`, `loopback.c`
+|`route.c`: exclusive leases per `(peer, capability, direction)`, 300 s plan TTL, stale-revision/conflict denial, `route scenario`. `loopback.c`: deterministic in-memory loopback adapter with process-keyed HMAC 5 s echo suppression, hop budget 8, and secret/oversized (256 KiB) denial.
+|Both
+
+|`inventory.c`, `device.c`, `output.c`
+|`inventory.c`: read-only Phase 0 provider inventory (KDE Connect, Deskflow systemd units, Wayland socket, `macos-builtins`) and 8 declared capabilities. `device.c`: read-only host telemetry (`/etc/os-release`, `uname`, `/proc`, `/sys/class/power_supply`) and `application/x-synapse-device+v1` wire codec. `output.c`: deterministic `en_US` text and versioned JSON emitters.
+|Both
+
+|`notify.c`
+|User session D-Bus client calling `org.freedesktop.Notifications.Notify` (5 s timeout, 10 s expire, attributable error reasons).
+|`synapse-continuity` **only**
+|===

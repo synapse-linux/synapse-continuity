@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT
+[[section-system-scope-and-context]]
+== Context and Scope
+
+=== Business Context
+
+Synapse Continuity mediates cross-device and local session continuity capabilities
+for a Synapse Linux user while preserving strict ownership over contracts,
+consent, and data isolation. It operates alongside local Wayland and D-Bus
+services and, when explicitly opted in, exchanges bounded framed payloads with
+peer Synapse hosts on the local network.
+
+.System Context (C4 Level 1) — Synapse Continuity boundaries, first-party SDKs, and opt-in unattested LAN peer boundary
+image::../../c4/images/01-system-context.svg[System context diagram showing Operator, Synapse Continuity, Wayland Compositor, Desktop Session D-Bus, libsynapse-core, libsynapse-mdns, Avahi Daemon, and unattested Remote Synapse Peer over opt-in plaintext TCP,width=760]
+
+=== Technical Context
+
+[cols="2,2,2,3",options="header"]
+|===
+|Partner / External System |Input to Continuity |Output from Continuity |Protocol / Interface
+
+|Operator / User
+|CLI subcommands, `--format text\|json`, `[y/N]` consent, payload files / stdin
+|Deterministic `en_US` text, `synapse.continuity.*/v1` JSON, exit codes (`0`, `1`, `2`)
+|POSIX `argv`, stdin/stdout/stderr (payload bytes never via `argv`)
+
+|Wayland Compositor
+|Registry globals, clipboard selection offers, pull (`send`) requests
+|Sealed `memfd` clipboard offers (`ext-data-control-v1` primary, `wlr-data-control-unstable-v1` compat)
+|Wayland client socket (`$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, `libwayland-client`)
+
+|Desktop Session Services
+|KDE Connect paired IDs/names, Deskflow unit `ActiveState`, notification daemon ID
+|Read-only D-Bus queries; CLI-only `Notify` calls (`message notify`)
+|User session D-Bus via `libsystemd` (`sd-bus`, bounded timeouts)
+
+|`libsynapse-core`
+|Escaped JSON strings, bounded file reads
+|Strings and file paths to escape/read
+|C17 dynamic library (`<synapse/core.h>`, `-lsynapse-core`)
+
+|`libsynapse-mdns` (API major 1)
+|Observed `_synapse-continuity._tcp` records (host, IPv4/IPv6, port, TXT), publisher state
+|Browse requests (2–3 s window), service publication (`synapse=1`, `id=peer-...`, `version=1`)
+|C17 dynamic library (`<synapse/mdns.h>`, `libsynapse-mdns.so.1`, `SYNAPSE_MDNS_1.0`); delegates to Avahi
+
+|Local Linux Kernel / OS
+|`sd_id128` / `/etc/machine-id`, `/etc/os-release`, `uname`, `/proc/uptime`, `/proc/meminfo`, `/sys/class/power_supply`
+|Atomic `0600` state & spool writes, `memfd_create` + sealing, `SO_PEERCRED` checks
+|POSIX / Linux syscalls, read-only procfs/sysfs
+
+|Remote Synapse Peer (Opt-in)
+|Peer handshake (`peer-<id>`), MIME + exact byte count, 64 KiB chunks (`<= 8 MiB`)
+|Peer handshake, framed files, `x-synapse-message+v1`, `x-synapse-device+v1`
+|Opt-in plaintext TCP (`--tcp-port <n>`, `SC1\0` v1 framing, 5 s IO / 10 s accept); marked `trust: "unattested"`, `originProven: false`
+|===

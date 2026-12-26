@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 720" width="1120" height="720" role="img" aria-labelledby="title desc">
+  <title id="title">Synapse Continuity — Runtime View: Inbound Peer Transfer &amp; Consented Apply</title>
+  <desc id="desc">Sequence diagram showing an inbound plaintext peer transfer arriving at synapse-continuityd, self-loop suppression, 0600 spooling with trust unattested, interactive CLI consent, AF_UNIX SO_PEERCRED dispatch, Wayland ext-data-control-v1 retention verification, and conditional record removal.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .title { font: 700 22px 'Inter', 'DejaVu Sans', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Inter', 'DejaVu Sans', sans-serif; fill: #475569; }
+      .actor-warn { fill: #b45309; stroke: #78350f; stroke-width: 1.5; rx: 8; }
+      .actor-broker { fill: #1e40af; stroke: #1e3a8a; stroke-width: 1.5; rx: 8; }
+      .actor-store { fill: #334155; stroke: #1e293b; stroke-width: 1.5; rx: 8; }
+      .actor-cli { fill: #2563eb; stroke: #1d4ed8; stroke-width: 1.5; rx: 8; }
+      .actor-ext { fill: #475569; stroke: #334155; stroke-width: 1.5; rx: 8; }
+      .a-title { font: 700 12.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #ffffff; text-anchor: middle; }
+      .a-sub { font: 500 10px 'Inter', 'DejaVu Sans', sans-serif; fill: #e2e8f0; text-anchor: middle; }
+      .lifeline { stroke: #94a3b8; stroke-width: 1.5; stroke-dasharray: 5 4; }
+      .msg { fill: none; stroke: #1e293b; stroke-width: 1.8; marker-end: url(#arrow); }
+      .msg-ret { fill: none; stroke: #475569; stroke-width: 1.5; stroke-dasharray: 5 3; marker-end: url(#arrow); }
+      .msg-warn { fill: none; stroke: #b45309; stroke-width: 1.9; marker-end: url(#arrow-warn); }
+      .msg-ok { fill: none; stroke: #15803d; stroke-width: 1.8; marker-end: url(#arrow-ok); }
+      .pill { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1; rx: 4; }
+      .pill-warn { fill: #fffbeb; stroke: #f59e0b; stroke-width: 1; rx: 4; }
+      .pill-ok { fill: #f0fdf4; stroke: #22c55e; stroke-width: 1; rx: 4; }
+      .lbl { font: 600 11px 'Inter', 'DejaVu Sans', sans-serif; fill: #0f172a; }
+      .lbl-warn { font: 700 11px 'Inter', 'DejaVu Sans', sans-serif; fill: #92400e; }
+      .lbl-ok { font: 700 11px 'Inter', 'DejaVu Sans', sans-serif; fill: #166534; }
+      .note-box { fill: #f1f5f9; stroke: #94a3b8; stroke-width: 1.2; rx: 6; }
+      .note-txt { font: 500 11px 'Inter', 'DejaVu Sans', sans-serif; fill: #334155; }
+      .alt-box { fill: #ffffff; fill-opacity: 0.7; stroke: #64748b; stroke-width: 1.4; stroke-dasharray: 6 3; rx: 8; }
+      .alt-tag { fill: #334155; rx: 4; }
+      .alt-tag-txt { font: 700 10.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #ffffff; }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1e293b"/>
+    </marker>
+    <marker id="arrow-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309"/>
+    </marker>
+    <marker id="arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#15803d"/>
+    </marker>
+  </defs>
+
+  <rect x="6" y="6" width="1108" height="708" rx="12" class="bg"/>
+  <text x="28" y="38" class="title">C4 Dynamic View — Inbound Peer Transfer &amp; Broker-Owned Consent Gate</text>
+  <text x="28" y="58" class="subtitle">Fail-closed pipeline: plaintext TCP ingest -&gt; 0600 spool (never auto-applied) -&gt; operator consent -&gt; Wayland retention proof</text>
+
+  <!-- Actors (x centers: 120, 340, 560, 780, 995) -->
+  <rect x="35" y="78" width="170" height="54" class="actor-warn"/>
+  <text x="120" y="100" class="a-title">Remote Peer</text>
+  <text x="120" y="118" class="a-sub">Plaintext TCP (unattested)</text>
+
+  <rect x="255" y="78" width="170" height="54" class="actor-broker"/>
+  <text x="340" y="100" class="a-title">synapse-continuityd</text>
+  <text x="340" y="118" class="a-sub">Policy Broker Daemon</text>
+
+  <rect x="475" y="78" width="170" height="54" class="actor-store"/>
+  <text x="560" y="100" class="a-title">State &amp; 0600 Spool</text>
+  <text x="560" y="118" class="a-sub">state.json + transfer-*</text>
+
+  <rect x="695" y="78" width="170" height="54" class="actor-cli"/>
+  <text x="780" y="100" class="a-title">synapse-continuity</text>
+  <text x="780" y="118" class="a-sub">CLI + Operator Consent</text>
+
+  <rect x="910" y="78" width="170" height="54" class="actor-ext"/>
+  <text x="995" y="100" class="a-title">Wayland Compositor</text>
+  <text x="995" y="118" class="a-sub">ext-data-control-v1</text>
+
+  <!-- Lifelines -->
+  <line x1="120" y1="132" x2="120" y2="684" class="lifeline"/>
+  <line x1="340" y1="132" x2="340" y2="684" class="lifeline"/>
+  <line x1="560" y1="132" x2="560" y2="684" class="lifeline"/>
+  <line x1="780" y1="132" x2="780" y2="684" class="lifeline"/>
+  <line x1="995" y1="132" x2="995" y2="684" class="lifeline"/>
+
+  <!-- Step 1: Handshake -->
+  <path d="M 120 166 L 336 166" class="msg-warn"/>
+  <rect x="132" y="142" width="196" height="20" class="pill-warn"/>
+  <text x="138" y="156" class="lbl-warn">1. TCP connect + peer-&lt;id&gt; handshake</text>
+
+  <!-- Step 2: Self-loop check + chunked stream -->
+  <path d="M 120 218 L 336 218" class="msg-warn"/>
+  <rect x="130" y="186" width="200" height="28" class="pill-warn"/>
+  <text x="136" y="199" class="lbl-warn">2. MIME + byte count + 64 KiB chunks</text>
+  <text x="136" y="211" class="lbl-warn">   (&lt;= 8 MiB; self-loop rejected)</text>
+
+  <!-- Step 3: Spool & state write -->
+  <path d="M 340 274 L 556 274" class="msg"/>
+  <rect x="350" y="242" width="198" height="28" class="pill"/>
+  <text x="356" y="255" class="lbl">3. Write 0600 spool + atomic state.json</text>
+  <text x="356" y="267" class="lbl">   (trust: unattested, originProven: false)</text>
+
+  <!-- Branch note for MIME routing -->
+  <rect x="354" y="286" width="388" height="32" class="note-box"/>
+  <text x="364" y="300" class="note-txt">MIME dispatch: x-synapse-message+v1 -&gt; Inbox (unlink spool); x-synapse-device+v1 -&gt;</text>
+  <text x="364" y="313" class="note-txt">Peer Status (unlink spool); other MIME -&gt; Pending Transfer (never auto-applied).</text>
+
+  <!-- Step 4: Operator inspects & consents -->
+  <path d="M 780 356 L 564 356" class="msg-ret"/>
+  <rect x="580" y="334" width="186" height="20" class="pill"/>
+  <text x="586" y="348" class="lbl">4. transfer pending / [y/N] prompt</text>
+
+  <!-- Step 5: CLI -> Broker transfer.accept -->
+  <path d="M 780 410 L 344 410" class="msg"/>
+  <rect x="434" y="380" width="318" height="26" class="pill"/>
+  <text x="442" y="393" class="lbl">5. AF_UNIX + SO_PEERCRED: transfer.accept</text>
+  <text x="442" y="404" class="lbl">   (schema: message/v1, id, consent: confirmed)</text>
+
+  <!-- Step 6: Broker offers sealed memfd to Wayland -->
+  <path d="M 340 468 L 991 468" class="msg"/>
+  <rect x="520" y="440" width="300" height="24" class="pill"/>
+  <text x="528" y="456" class="lbl">6. Offer MIME + sealed memfd (bounded wait window)</text>
+
+  <!-- Alt box: Retained vs Not-Retained -->
+  <rect x="292" y="488" width="756" height="178" class="alt-box"/>
+  <rect x="292" y="488" width="188" height="22" class="alt-tag"/>
+  <text x="300" y="503" class="alt-tag-txt">ALT — Compositor Retention</text>
+
+  <!-- Branch A: Retained -->
+  <path d="M 995 532 L 344 532" class="msg-ok"/>
+  <rect x="560" y="510" width="234" height="20" class="pill-ok"/>
+  <text x="568" y="524" class="lbl-ok">7a. Compositor pulls payload (retained: true)</text>
+
+  <path d="M 340 564 L 556 564" class="msg-ok"/>
+  <rect x="352" y="542" width="194" height="20" class="pill-ok"/>
+  <text x="358" y="556" class="lbl-ok">Remove record + unlink 0600 spool</text>
+
+  <path d="M 340 590 L 776 590" class="msg-ok"/>
+  <rect x="454" y="568" width="222" height="20" class="pill-ok"/>
+  <text x="462" y="582" class="lbl-ok">transfer-accept/v1 (appliedBy: broker)</text>
+
+  <!-- Divider -->
+  <line x1="292" y1="606" x2="1048" y2="606" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="4 3"/>
+
+  <!-- Branch B: Not-Retained -->
+  <path d="M 995 628 L 344 628" class="msg-warn"/>
+  <rect x="518" y="608" width="318" height="18" class="pill-warn"/>
+  <text x="526" y="621" class="lbl-warn">7b. No puller / binary MIME on text seat (not-retained)</text>
+
+  <path d="M 340 656 L 776 656" class="msg-warn"/>
+  <rect x="372" y="634" width="376" height="20" class="pill-warn"/>
+  <text x="380" y="648" class="lbl-warn">Refuse (final) — preserve spool &amp; record; operator may use transfer save</text>
+</svg>

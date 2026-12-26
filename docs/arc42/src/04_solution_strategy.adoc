@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MIT
+[[section-solution-strategy]]
+== Solution Strategy
+
+The architecture maps directly onto the five quality goals in §1 through five
+core design choices (detailed in the single-source ADRs indexed in §9):
+
+[cols="2,4,2",options="header"]
+|===
+|Architectural Strategy |Summary |Maps to Quality Goals / ADRs
+
+|Broker / Session-Helper Process Split
+|Isolate persistent state (`state.json` `0600`), payload spools (`0600`), and the `AF_UNIX` (`0700`, `SO_PEERCRED`) listener inside `synapse-continuityd`, while keeping interactive consent and `org.freedesktop.Notifications` (`src/notify.c`) exclusively in `synapse-continuity`. Pass local payloads only via write/shrink-sealed `memfd` descriptors (`SCM_RIGHTS`).
+|QG1 (Security), QG3 (Safety), link:../../adr/0001-broker-daemon-ipc-and-sealed-memfd.md[ADR-0001]
+
+|Versioned First-Party Library Boundaries
+|Consume released `libsynapse-core` and `libsynapse-mdns` API major 1 dynamically, validating compile-time and runtime major versions before state or socket creation, with zero private Avahi fallback.
+|QG2 (Fail-Closed), QG5 (Modularity), link:../../adr/0002-versioned-libsynapse-mdns-boundary.md[ADR-0002]
+
+|Retention-Verified Clipboard & Consented Spool
+|Treat compositor pull (`retained: true`) as the sole acceptance proof for Wayland clipboard writes (`ext-data-control-v1` primary, `wlr-data-control-unstable-v1` compat). Never auto-apply inbound remote transfers: spool to `0600` files and require explicit `[y/N]` consent for `transfer accept` or `transfer save` (`O_EXCL`).
+|QG1 (Security), QG2 (Honesty), link:../../adr/0003-wayland-clipboard-retention-and-consented-spool.md[ADR-0003]
+
+|Explicit `unattested` Plaintext Boundary
+|Keep remote TCP listening opt-in (`--tcp-port`), stamp all remote records `trust: "unattested"` and `originProven: false`, disable automatic trusted routing, suppress own-ID loops without claiming cryptographic origin, and keep mDNS reachability transient.
+|QG1 (Security), QG2 (Honesty), link:../../adr/0005-explicit-unattested-plaintext-boundary.md[ADR-0005]
+
+|Hardened C17 & Per-Artifact Baseline Builds
+|Enforce strict C17 compilation, hardening flags, isolated `BUILD_DIR` generation for Wayland bindings, deterministic hostile/loopback/policy test suites, and per-artifact baseline ISA checks (`x86-64-baseline`, `armv8-a` for `aarch64` / NVIDIA DGX Spark).
+|QG3 (Safety), QG4 (Portability), link:../../adr/0004-dual-arch-baseline-target-builds.md[ADR-0004]
+|===
