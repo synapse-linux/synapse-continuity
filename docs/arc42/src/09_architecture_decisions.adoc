@@ -33,4 +33,14 @@ Architecture Decision Records (ADRs) under `docs/adr/` and indexed below.
 |Explicit `unattested` plaintext LAN boundary prior to Phase 4 cryptography
 |Accepted
 |2026-09-23
+
+|link:../../adr/0006-phase4-authenticated-encrypted-peer-transport.md[0006]
+|Phase 4 authenticated encrypted peer transport (Ed25519 + X25519 + HKDF-SHA256 + ChaCha20-Poly1305)
+|Accepted
+|2026-12-26 (updates 0005)
+
+|link:../../adr/0007-cross-platform-touch-auxiliary-display.md[0007]
+|Cross-platform touch auxiliary display, local companion dashboards, and Qt6 touch surface (TD0–TD2)
+|Accepted
+|2026-12-26
 |===

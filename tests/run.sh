@@ -965,7 +965,7 @@ fi
 
 # ---- operational slice: escaping, retention, framing, isolation ----
 
-"$binary" state --format json | python3 -c 'import json,sys;json.load(sys.stdin)'
+env "${env_base[@]}" "$binary" state --format json | python3 -c 'import json,sys;json.load(sys.stdin)'
 hostile_peer='ev","x":"y'
 env "${env_base[@]}" "$binary" route plan --peer "$hostile_peer" --capability clipboard.text.push/v1 --adapter clipboard-wayland --direction push --origin-proven >/dev/null
 env "${env_base[@]}" "$binary" route list --format json | python3 -c 'import json,sys;assert json.load(sys.stdin)["schema"]=="synapse.continuity.leases/v1"'
