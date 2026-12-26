@@ -2,6 +2,11 @@
 #define _GNU_SOURCE
 
 #include "continuity_internal.h"
+#include "trust.h"
+#include "crypto_channel.h"
+#include "touch_display.h"
+#include "touch_adapter.h"
+#include "touch_dashboard.h"
 
 #include <synapse/core.h>
 
@@ -216,6 +221,23 @@ static int message_spool_write(const char *kind, const char *title, const char *
         if (snprintf(path, path_cap, "%s", tmpl) >= (int)path_cap) return -1;
     }
     return rc;
+}
+
+static bool parse_u64_strict(const char *s, uint64_t *out) {
+    if (!s || !*s || s[0] == '-' || s[0] == '+' || !out) return false;
+    errno = 0;
+    char *end = NULL;
+    unsigned long long val = strtoull(s, &end, 10);
+    if (errno != 0 || !end || *end != '\0') return false;
+    *out = (uint64_t)val;
+    return true;
+}
+
+static bool parse_bool_strict(const char *s, bool *out) {
+    if (!s || !out) return false;
+    if (strcmp(s, "true") == 0) { *out = true; return true; }
+    if (strcmp(s, "false") == 0) { *out = false; return true; }
+    return false;
 }
 
 int main(int argc, char **argv) {
@@ -848,6 +870,548 @@ int main(int argc, char **argv) {
         }
         return continuity_print_native_peer_loopback(&report, format_after(argc, argv, 3));
     }
+    if (strcmp(argv[1], "ntransport") == 0 && argc >= 3 && strcmp(argv[2], "cryptoloop") == 0) {
+        continuity_crypto_loopback_report report;
+        int rc = continuity_crypto_loopback_run(&report);
+        output_format fmt = format_after(argc, argv, 3);
+        if (fmt == OUTPUT_TEXT) {
+            printf("cryptoloop: handshake=%s trust=%s encrypted=%s sealed=%s content=%s tamper_rejected=%s unknown_rejected=%s revoked_rejected=%s sas=%s\n",
+                   report.handshake_ok ? "true" : "false",
+                   report.trust_verified ? "verified" : "unattested",
+                   report.encrypted_ok ? "true" : "false",
+                   report.sealed_ok ? "true" : "false",
+                   report.content_ok ? "true" : "false",
+                   report.tamper_rejected ? "true" : "false",
+                   report.unknown_rejected ? "true" : "false",
+                   report.revoked_rejected ? "true" : "false",
+                   report.sas);
+        } else {
+            printf("{\"schema\":\"synapse.continuity.crypto-loopback/v1\",\"handshake\":%s,"
+                   "\"trust\":\"%s\",\"originProven\":%s,\"encrypted\":%s,\"sealed\":%s,"
+                   "\"content\":%s,\"tamperRejected\":%s,\"unknownRejected\":%s,"
+                   "\"revokedRejected\":%s,\"remotePeerId\":\"%s\","
+                   "\"remoteFingerprint\":\"%s\",\"sas\":\"%s\"}\n",
+                   report.handshake_ok ? "true" : "false",
+                   report.trust_verified ? "verified" : "unattested",
+                   report.trust_verified ? "true" : "false",
+                   report.encrypted_ok ? "true" : "false",
+                   report.sealed_ok ? "true" : "false",
+                   report.content_ok ? "true" : "false",
+                   report.tamper_rejected ? "true" : "false",
+                   report.unknown_rejected ? "true" : "false",
+                   report.revoked_rejected ? "true" : "false",
+                   report.remote_peer_id,
+                   report.remote_fingerprint,
+                   report.sas);
+        }
+        return rc == 0 ? 0 : 1;
+    }
+    if (strcmp(argv[1], "identity") == 0) {
+        char state_dir[SYNAPSE_PATH_MAX];
+        continuity_identity_key id;
+        if (continuity_trust_state_dir(state_dir, sizeof(state_dir)) != 0 ||
+            continuity_trust_load_or_create_identity(state_dir, &id) != 0) {
+            fputs("synapse-continuity: identity load failed\n", stderr);
+            return 2;
+        }
+        output_format fmt = format_after(argc, argv, 2);
+        if (fmt == OUTPUT_TEXT) {
+            printf("peer_id: %s\npubkey: %s\nfingerprint: %s\n",
+                   id.peer_id, id.pub_hex, id.fingerprint);
+        } else {
+            printf("{\"schema\":\"synapse.continuity.identity/v1\",\"peerId\":\"%s\","
+                   "\"algorithm\":\"ed25519\",\"pubkeyHex\":\"%s\",\"fingerprint\":\"%s\"}\n",
+                   id.peer_id, id.pub_hex, id.fingerprint);
+        }
+        continuity_trust_wipe_identity(&id);
+        return 0;
+    }
+    if (strcmp(argv[1], "trust") == 0 && argc >= 3) {
+        char state_dir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(state_dir, sizeof(state_dir)) != 0) {
+            fputs("synapse-continuity: trust state dir failed\n", stderr);
+            return 2;
+        }
+        const char *sub = argv[2];
+        output_format fmt = format_after(argc, argv, 3);
+        if (strcmp(sub, "list") == 0) {
+            continuity_trust_store store;
+            if (continuity_trust_store_load(state_dir, &store) != 0) {
+                fputs("synapse-continuity: trust store load failed\n", stderr);
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) {
+                printf("trusted peers: %zu\n", store.count);
+                for (size_t i = 0; i < store.count; ++i) {
+                    printf("  %s\t%s\t%s\t%s\n",
+                           store.peers[i].peer_id,
+                           store.peers[i].revoked ? "revoked" : "trusted",
+                           store.peers[i].fingerprint,
+                           store.peers[i].label);
+                }
+            } else {
+                fputs("{\"schema\":\"synapse.continuity.trust-list/v1\",\"peers\":[", stdout);
+                for (size_t i = 0; i < store.count; ++i) {
+                    if (i > 0U) fputc(',', stdout);
+                    fputs("{\"peerId\":", stdout);
+                    synapse_json_string(stdout, store.peers[i].peer_id);
+                    fputs(",\"pubkeyHex\":", stdout);
+                    synapse_json_string(stdout, store.peers[i].pub_hex);
+                    fputs(",\"fingerprint\":", stdout);
+                    synapse_json_string(stdout, store.peers[i].fingerprint);
+                    fputs(",\"label\":", stdout);
+                    synapse_json_string(stdout, store.peers[i].label);
+                    fprintf(stdout, ",\"status\":\"%s\",\"pairedAt\":%llu,\"revokedAt\":%llu}",
+                            store.peers[i].revoked ? "revoked" : "trusted",
+                            (unsigned long long)store.peers[i].paired_at,
+                            (unsigned long long)store.peers[i].revoked_at);
+                }
+                fputs("]}\n", stdout);
+            }
+            return 0;
+        }
+        const char *peer_id = NULL, *pubkey = NULL, *label = "";
+        for (int i = 3; i < argc; ++i) {
+            if (strcmp(argv[i], "--peer") == 0 && i + 1 < argc) peer_id = argv[++i];
+            else if (strcmp(argv[i], "--pubkey") == 0 && i + 1 < argc) pubkey = argv[++i];
+            else if (strcmp(argv[i], "--label") == 0 && i + 1 < argc) label = argv[++i];
+            else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+            else { fputs("synapse-continuity: invalid trust arguments\n", stderr); return 2; }
+        }
+        if (strcmp(sub, "sas") == 0) {
+            uint8_t rpub[32];
+            continuity_identity_key local_id;
+            char sas[CONTINUITY_SAS_LEN];
+            if (!peer_id || !continuity_peer_id_valid(peer_id) || !pubkey ||
+                !continuity_hex_decode_32(pubkey, rpub) ||
+                continuity_trust_load_or_create_identity(state_dir, &local_id) != 0 ||
+                !continuity_trust_compute_sas(local_id.peer_id, local_id.pub, peer_id, rpub, sas)) {
+                fputs("synapse-continuity: trust sas failed\n", stderr);
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) printf("sas: %s\n", sas);
+            else printf("{\"schema\":\"synapse.continuity.trust-sas/v1\",\"localPeerId\":\"%s\","
+                        "\"remotePeerId\":\"%s\",\"sas\":\"%s\"}\n",
+                        local_id.peer_id, peer_id, sas);
+            continuity_trust_wipe_identity(&local_id);
+            return 0;
+        }
+        if (strcmp(sub, "add") == 0) {
+            continuity_identity_key local_id;
+            continuity_trusted_peer added;
+            char sas[CONTINUITY_SAS_LEN];
+            if (!peer_id || !pubkey ||
+                continuity_trust_load_or_create_identity(state_dir, &local_id) != 0 ||
+                continuity_trust_peer_add(state_dir, peer_id, pubkey, label, &added) != 0 ||
+                !continuity_trust_compute_sas(local_id.peer_id, local_id.pub, added.peer_id, added.pub, sas)) {
+                fputs("synapse-continuity: trust add rejected\n", stderr);
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) {
+                printf("trusted %s (%s) sas=%s\n", added.peer_id, added.fingerprint, sas);
+            } else {
+                printf("{\"schema\":\"synapse.continuity.trust-mutation/v1\",\"action\":\"add\","
+                       "\"status\":\"trusted\",\"peerId\":\"%s\",\"fingerprint\":\"%s\",\"sas\":\"%s\"}\n",
+                       added.peer_id, added.fingerprint, sas);
+            }
+            continuity_trust_wipe_identity(&local_id);
+            return 0;
+        }
+        if (strcmp(sub, "revoke") == 0) {
+            if (!peer_id || continuity_trust_peer_revoke(state_dir, peer_id) != 0) {
+                fputs("synapse-continuity: trust revoke failed\n", stderr);
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) printf("revoked %s\n", peer_id);
+            else printf("{\"schema\":\"synapse.continuity.trust-mutation/v1\",\"action\":\"revoke\","
+                        "\"status\":\"revoked\",\"peerId\":\"%s\"}\n", peer_id);
+            return 0;
+        }
+        fputs("synapse-continuity: unknown trust subcommand\n", stderr);
+        return 2;
+    }
+    if (strcmp(argv[1], "handoff") == 0 && argc >= 3 && strcmp(argv[2], "build") == 0) {
+        const char *app_id = NULL, *uri = NULL, *title = "";
+        for (int i = 3; i < argc; ++i) {
+            if (strcmp(argv[i], "--app") == 0 && i + 1 < argc) app_id = argv[++i];
+            else if (strcmp(argv[i], "--uri") == 0 && i + 1 < argc) uri = argv[++i];
+            else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) title = argv[++i];
+            else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+            else { fputs("synapse-continuity: invalid handoff arguments\n", stderr); return 2; }
+        }
+        char doc_buf[2048];
+        if (!app_id || !uri || continuity_handoff_build_json(app_id, uri, title, doc_buf, sizeof(doc_buf)) != 0) {
+            fputs("synapse-continuity: invalid handoff payload or unsafe URI scheme\n", stderr);
+            return 2;
+        }
+        printf("%s\n", doc_buf);
+        return 0;
+    }
+    if (strcmp(argv[1], "display") == 0 && argc >= 3) {
+        char state_dir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(state_dir, sizeof(state_dir)) != 0) {
+            fputs("synapse-continuity: display state dir failed\n", stderr);
+            return 2;
+        }
+        const char *sub = argv[2];
+        output_format fmt = format_after(argc, argv, 3);
+        bool json_fmt = (fmt == OUTPUT_JSON);
+        continuity_touch_display cfg;
+        if (continuity_touch_display_load(state_dir, &cfg) != 0) {
+            fputs("synapse-continuity: display state load failed\n", stderr);
+            return 2;
+        }
+        if (strcmp(sub, "status") == 0) {
+            continuity_touch_display_print(&cfg, json_fmt);
+            return 0;
+        }
+        if (strcmp(sub, "register") == 0) {
+            const char *id = NULL, *touch_id = NULL, *label = "";
+            uint64_t width = 0, height = 0, refresh = 0;
+            bool has_w = false, has_h = false, has_r = false;
+            for (int i = 3; i < argc; ++i) {
+                if (strcmp(argv[i], "--id") == 0 && i + 1 < argc) id = argv[++i];
+                else if (strcmp(argv[i], "--touch") == 0 && i + 1 < argc) touch_id = argv[++i];
+                else if (strcmp(argv[i], "--label") == 0 && i + 1 < argc) label = argv[++i];
+                else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) has_w = parse_u64_strict(argv[++i], &width);
+                else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) has_h = parse_u64_strict(argv[++i], &height);
+                else if (strcmp(argv[i], "--refresh") == 0 && i + 1 < argc) has_r = parse_u64_strict(argv[++i], &refresh);
+                else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                else { fputs("synapse-continuity: invalid display register arguments\n", stderr); return 2; }
+            }
+            if (!id || !touch_id || !has_w || !has_h || !has_r ||
+                width > 16384U || height > 16384U || refresh > 480U ||
+                continuity_touch_display_register(&cfg, id, label, touch_id,
+                                                  (unsigned)width, (unsigned)height, (unsigned)refresh) != 0 ||
+                continuity_touch_display_save(state_dir, &cfg) != 0) {
+                fputs("synapse-continuity: display register failed\n", stderr);
+                return 2;
+            }
+            continuity_touch_display_print(&cfg, json_fmt);
+            return 0;
+        }
+        if (strcmp(sub, "power") == 0) {
+            const char *state_str = NULL;
+            int brightness = -1, idle_dim = -1, idle_sleep = -1, wake_on_touch = -1;
+            for (int i = 3; i < argc; ++i) {
+                uint64_t val = 0;
+                bool bval = false;
+                if (strcmp(argv[i], "--state") == 0 && i + 1 < argc) state_str = argv[++i];
+                else if (strcmp(argv[i], "--brightness") == 0 && i + 1 < argc) {
+                    if (!parse_u64_strict(argv[++i], &val) || val > 100U) {
+                        fputs("synapse-continuity: invalid --brightness\n", stderr);
+                        return 2;
+                    }
+                    brightness = (int)val;
+                } else if (strcmp(argv[i], "--idle-dim") == 0 && i + 1 < argc) {
+                    if (!parse_u64_strict(argv[++i], &val) || val > 86400U) {
+                        fputs("synapse-continuity: invalid --idle-dim\n", stderr);
+                        return 2;
+                    }
+                    idle_dim = (int)val;
+                } else if (strcmp(argv[i], "--idle-sleep") == 0 && i + 1 < argc) {
+                    if (!parse_u64_strict(argv[++i], &val) || val > 86400U) {
+                        fputs("synapse-continuity: invalid --idle-sleep\n", stderr);
+                        return 2;
+                    }
+                    idle_sleep = (int)val;
+                } else if (strcmp(argv[i], "--wake-on-touch") == 0 && i + 1 < argc) {
+                    if (!parse_bool_strict(argv[++i], &bval)) {
+                        fputs("synapse-continuity: invalid --wake-on-touch\n", stderr);
+                        return 2;
+                    }
+                    wake_on_touch = bval ? 1 : 0;
+                } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                else { fputs("synapse-continuity: invalid display power arguments\n", stderr); return 2; }
+            }
+            touch_display_power_state pstate = cfg.power_state;
+            if (state_str && !continuity_touch_power_parse(state_str, &pstate)) {
+                fputs("synapse-continuity: invalid --state\n", stderr);
+                return 2;
+            }
+            if (continuity_touch_display_set_power(&cfg, pstate, brightness,
+                                                   idle_dim, idle_sleep, wake_on_touch) != 0 ||
+                continuity_touch_display_save(state_dir, &cfg) != 0) {
+                fputs("synapse-continuity: display power update failed\n", stderr);
+                return 2;
+            }
+            continuity_touch_display_print(&cfg, json_fmt);
+            return 0;
+        }
+        if (strcmp(sub, "grant-input") == 0) {
+            bool enable_pointer = false, enable_keyboard = false;
+            uint64_t ttl = 300U;
+            uint64_t now_epoch = (uint64_t)time(NULL);
+            for (int i = 3; i < argc; ++i) {
+                if (strcmp(argv[i], "--pointer") == 0) enable_pointer = true;
+                else if (strcmp(argv[i], "--keyboard") == 0) enable_keyboard = true;
+                else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc) {
+                    if (!parse_u64_strict(argv[++i], &ttl)) {
+                        fputs("synapse-continuity: invalid --ttl\n", stderr);
+                        return 2;
+                    }
+                } else if (strcmp(argv[i], "--now") == 0 && i + 1 < argc) {
+                    if (!parse_u64_strict(argv[++i], &now_epoch)) {
+                        fputs("synapse-continuity: invalid --now\n", stderr);
+                        return 2;
+                    }
+                } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                else { fputs("synapse-continuity: invalid display grant-input arguments\n", stderr); return 2; }
+            }
+            if (ttl > TOUCH_DISPLAY_MAX_LEASE_SEC ||
+                continuity_touch_display_grant_input(&cfg, enable_pointer, enable_keyboard,
+                                                     (unsigned)ttl, now_epoch) != 0 ||
+                continuity_touch_display_save(state_dir, &cfg) != 0) {
+                fputs("synapse-continuity: display grant-input rejected\n", stderr);
+                return 2;
+            }
+            continuity_touch_display_print(&cfg, json_fmt);
+            return 0;
+        }
+        if (strcmp(sub, "revoke-input") == 0) {
+            if (!cfg.configured) {
+                fputs("synapse-continuity: display unconfigured\n", stderr);
+                return 2;
+            }
+            continuity_touch_display_revoke_input(&cfg);
+            if (continuity_touch_display_save(state_dir, &cfg) != 0) {
+                fputs("synapse-continuity: display revoke-input save failed\n", stderr);
+                return 2;
+            }
+            continuity_touch_display_print(&cfg, json_fmt);
+            return 0;
+        }
+        if (strcmp(sub, "touch-wake") == 0) {
+            if (!cfg.configured) {
+                fputs("synapse-continuity: display unconfigured\n", stderr);
+                return 2;
+            }
+            bool woke = continuity_touch_display_touch_wake(&cfg);
+            if (woke && continuity_touch_display_save(state_dir, &cfg) != 0) {
+                fputs("synapse-continuity: display touch-wake save failed\n", stderr);
+                return 2;
+            }
+            continuity_touch_display_print(&cfg, json_fmt);
+            return 0;
+        }
+        if (strcmp(sub, "check-event") == 0) {
+            const char *kind_str = NULL;
+            uint64_t now_epoch = (uint64_t)time(NULL);
+            for (int i = 3; i < argc; ++i) {
+                if (strcmp(argv[i], "--kind") == 0 && i + 1 < argc) kind_str = argv[++i];
+                else if (strcmp(argv[i], "--now") == 0 && i + 1 < argc) {
+                    if (!parse_u64_strict(argv[++i], &now_epoch)) {
+                        fputs("synapse-continuity: invalid --now\n", stderr);
+                        return 2;
+                    }
+                } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                else { fputs("synapse-continuity: invalid display check-event arguments\n", stderr); return 2; }
+            }
+            touch_input_kind kind;
+            if (!kind_str) {
+                fputs("synapse-continuity: display check-event requires --kind\n", stderr);
+                return 2;
+            }
+            if (strcmp(kind_str, "touch") == 0) kind = TOUCH_INPUT_TOUCH;
+            else if (strcmp(kind_str, "pointer") == 0) kind = TOUCH_INPUT_POINTER;
+            else if (strcmp(kind_str, "keyboard") == 0) kind = TOUCH_INPUT_KEYBOARD;
+            else {
+                fputs("synapse-continuity: --kind must be touch, pointer, or keyboard\n", stderr);
+                return 2;
+            }
+            const char *reason = "denied";
+            bool admitted = continuity_touch_display_admit_event(&cfg, kind, now_epoch, &reason);
+            if (!json_fmt) {
+                printf("event=%s admitted=%s reason=%s power=%s\n",
+                       kind_str, admitted ? "true" : "false", reason,
+                       continuity_touch_power_name(cfg.power_state));
+            } else {
+                printf("{\"schema\":\"synapse.continuity.touch-event-decision/v1\","
+                       "\"kind\":\"%s\",\"admitted\":%s,\"reason\":\"%s\",\"powerState\":\"%s\"}\n",
+                       kind_str, admitted ? "true" : "false", reason,
+                       continuity_touch_power_name(cfg.power_state));
+            }
+            return admitted ? 0 : 3;
+        }
+        if (strcmp(sub, "adapter") == 0 && argc >= 4) {
+            const char *asub = argv[3];
+            touch_adapter_platform plat = continuity_touch_platform_detect();
+            bool dry_run = false;
+            const char *ack = NULL;
+            for (int i = 4; i < argc; ++i) {
+                if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
+                    if (!continuity_touch_platform_parse(argv[++i], &plat)) {
+                        fputs("synapse-continuity: invalid --target platform\n", stderr);
+                        return 2;
+                    }
+                } else if (strcmp(argv[i], "--dry-run") == 0) {
+                    dry_run = true;
+                } else if (strcmp(argv[i], "--ack") == 0 && i + 1 < argc) {
+                    ack = argv[++i];
+                } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
+                    ++i;
+                } else {
+                    fputs("synapse-continuity: invalid display adapter arguments\n", stderr);
+                    return 2;
+                }
+            }
+            touch_adapter_plan plan;
+            if (strcmp(asub, "probe") == 0) {
+                continuity_touch_adapter_probe(plat, &plan);
+                plan.display_configured = cfg.configured;
+                continuity_touch_adapter_print(&plan, json_fmt);
+                return 0;
+            }
+            if (strcmp(asub, "plan") == 0) {
+                if (continuity_touch_adapter_build_plan(&cfg, plat, &plan) != 0) {
+                    fputs("synapse-continuity: display adapter plan failed\n", stderr);
+                    return 2;
+                }
+                continuity_touch_adapter_print(&plan, json_fmt);
+                return 0;
+            }
+            if (strcmp(asub, "apply") == 0) {
+                if (continuity_touch_adapter_build_plan(&cfg, plat, &plan) != 0) {
+                    fputs("synapse-continuity: display adapter plan failed\n", stderr);
+                    return 2;
+                }
+                int rc = continuity_touch_adapter_apply(&plan, dry_run, ack);
+                if (rc != 0) {
+                    fputs("synapse-continuity: display adapter apply rejected or failed (requires native host + --ack or --dry-run)\n", stderr);
+                    return 2;
+                }
+                continuity_touch_adapter_print(&plan, json_fmt);
+                return 0;
+            }
+            fputs("synapse-continuity: unknown display adapter subcommand\n", stderr);
+            return 2;
+        }
+        if (strcmp(sub, "dashboard") == 0 && argc >= 4) {
+            const char *dsub = argv[3];
+            if (strcmp(dsub, "validate") == 0 || strcmp(dsub, "install") == 0) {
+                const char *file_path = NULL;
+                for (int i = 4; i < argc; ++i) {
+                    if (strcmp(argv[i], "--file") == 0 && i + 1 < argc) file_path = argv[++i];
+                    else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                    else { fputs("synapse-continuity: invalid dashboard arguments\n", stderr); return 2; }
+                }
+                if (!file_path) {
+                    fputs("synapse-continuity: --file is required\n", stderr);
+                    return 2;
+                }
+                touch_dashboard_profile prof;
+                char err[128] = {0};
+                int rc = (strcmp(dsub, "install") == 0)
+                             ? continuity_touch_dashboard_install(state_dir, file_path, &prof, err, sizeof(err))
+                             : continuity_touch_dashboard_load_file(file_path, &prof, err, sizeof(err));
+                if (rc != 0) {
+                    fprintf(stderr, "synapse-continuity: dashboard %s failed: %s\n", dsub, err);
+                    return 2;
+                }
+                continuity_touch_dashboard_print_profile(&prof, json_fmt);
+                return 0;
+            }
+            if (strcmp(dsub, "list") == 0) {
+                touch_dashboard_catalog cat;
+                if (continuity_touch_dashboard_list(state_dir, &cat) != 0) {
+                    fputs("synapse-continuity: dashboard list failed\n", stderr);
+                    return 2;
+                }
+                continuity_touch_dashboard_print_catalog(&cat, json_fmt);
+                return 0;
+            }
+            if (strcmp(dsub, "remove") == 0) {
+                const char *id = NULL;
+                for (int i = 4; i < argc; ++i) {
+                    if (strcmp(argv[i], "--id") == 0 && i + 1 < argc) id = argv[++i];
+                    else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                    else { fputs("synapse-continuity: invalid dashboard remove arguments\n", stderr); return 2; }
+                }
+                if (!id || continuity_touch_dashboard_remove(state_dir, id) != 0) {
+                    fputs("synapse-continuity: dashboard remove failed\n", stderr);
+                    return 2;
+                }
+                if (!json_fmt) printf("removed dashboard %s\n", id);
+                else printf("{\"schema\":\"synapse.continuity.touch-dashboard-mutation/v1\",\"action\":\"remove\",\"id\":\"%s\",\"ok\":true}\n", id);
+                return 0;
+            }
+            if (strcmp(dsub, "activate") == 0) {
+                const char *id = NULL;
+                bool auto_mode = false;
+                for (int i = 4; i < argc; ++i) {
+                    if (strcmp(argv[i], "--id") == 0 && i + 1 < argc) id = argv[++i];
+                    else if (strcmp(argv[i], "--auto") == 0) auto_mode = true;
+                    else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                    else { fputs("synapse-continuity: invalid dashboard activate arguments\n", stderr); return 2; }
+                }
+                if ((id && auto_mode) || (!id && !auto_mode)) {
+                    fputs("synapse-continuity: specify either --id <profile> or --auto\n", stderr);
+                    return 2;
+                }
+                if (continuity_touch_dashboard_set_active(state_dir, auto_mode ? NULL : id) != 0) {
+                    fputs("synapse-continuity: dashboard activate failed\n", stderr);
+                    return 2;
+                }
+                if (!json_fmt) printf("dashboard active mode: %s\n", auto_mode ? "auto" : id);
+                else printf("{\"schema\":\"synapse.continuity.touch-dashboard-active/v1\",\"manualPin\":%s,\"profileId\":\"%s\"}\n",
+                            auto_mode ? "false" : "true", auto_mode ? "" : id);
+                return 0;
+            }
+            if (strcmp(dsub, "resolve") == 0) {
+                const char *proc = NULL, *title = NULL;
+                for (int i = 4; i < argc; ++i) {
+                    if (strcmp(argv[i], "--process") == 0 && i + 1 < argc) proc = argv[++i];
+                    else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) title = argv[++i];
+                    else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                    else { fputs("synapse-continuity: invalid dashboard resolve arguments\n", stderr); return 2; }
+                }
+                touch_dashboard_profile prof;
+                bool matched = false;
+                char reason[64] = {0};
+                if (continuity_touch_dashboard_resolve(state_dir, proc, title, &prof,
+                                                       &matched, reason, sizeof(reason)) != 0) {
+                    fputs("synapse-continuity: dashboard resolve failed\n", stderr);
+                    return 2;
+                }
+                if (!json_fmt) {
+                    printf("resolved: matched=%s reason=%s id=%s\n",
+                           matched ? "true" : "false", reason, matched ? prof.id : "");
+                } else {
+                    printf("{\"schema\":\"synapse.continuity.touch-dashboard-resolve/v1\","
+                           "\"matched\":%s,\"reason\":\"%s\",\"profileId\":\"%s\","
+                           "\"focusPolicy\":\"%s\",\"widgetCount\":%zu}\n",
+                           matched ? "true" : "false", reason,
+                           matched ? prof.id : "",
+                           matched ? prof.focus_policy : "",
+                           matched ? prof.widget_count : (size_t)0U);
+                }
+                return 0;
+            }
+            if (strcmp(dsub, "feed") == 0) {
+                const char *pid = NULL, *sid = NULL, *root = NULL;
+                for (int i = 4; i < argc; ++i) {
+                    if (strcmp(argv[i], "--id") == 0 && i + 1 < argc) pid = argv[++i];
+                    else if (strcmp(argv[i], "--source") == 0 && i + 1 < argc) sid = argv[++i];
+                    else if (strcmp(argv[i], "--root") == 0 && i + 1 < argc) root = argv[++i];
+                    else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                    else { fputs("synapse-continuity: invalid dashboard feed arguments\n", stderr); return 2; }
+                }
+                char *feed_json = NULL;
+                if (!pid || !sid || !root ||
+                    continuity_touch_dashboard_read_feed(state_dir, pid, sid, root, &feed_json) != 0) {
+                    fputs("synapse-continuity: dashboard feed read rejected\n", stderr);
+                    return 2;
+                }
+                printf("%s\n", feed_json);
+                free(feed_json);
+                return 0;
+            }
+            fputs("synapse-continuity: unknown display dashboard subcommand\n", stderr);
+            return 2;
+        }
+        fputs("synapse-continuity: unknown display subcommand\n", stderr);
+        return 2;
+    }
     if (strcmp(argv[1], "ntransport") == 0 && argc >= 5 && strcmp(argv[2], "serve") == 0 && strcmp(argv[3], "--out") == 0) {
         const char *out_path = argv[4];
         const char *port_arg = route_arg(argc, argv, 5, "--port");
@@ -925,6 +1489,71 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (strcmp(argv[1], "ntransport") == 0 && argc >= 3 && strcmp(argv[2], "send") == 0) {
+        /* Phase 4B authenticated encrypted TCP send:
+         *   ntransport send --crypto <host> <port> --in <file> [--mime <mime>]
+         *   ntransport send --crypto <host> <port> --device */
+        if (argc >= 6 && strcmp(argv[3], "--crypto") == 0) {
+            const char *host = argv[4];
+            unsigned long raw_port = strtoul(argv[5], NULL, 10);
+            if (raw_port == 0 || raw_port > 65535 || argv[5][0] == '0') {
+                fputs("synapse-continuity: invalid port for --crypto send\n", stderr);
+                return 2;
+            }
+            const char *in_file = route_arg(argc, argv, 6, "--in");
+            const char *mime_arg = route_arg(argc, argv, 6, "--mime");
+            bool is_dev = route_flag(argc, argv, 6, "--device");
+            char spool[SYNAPSE_PATH_MAX] = "";
+            const char *send_path = in_file;
+            const char *send_mime = mime_arg ? mime_arg : CLI_MIME_DEFAULT;
+            if (is_dev) {
+                continuity_device dev;
+                char doc[CONTINUITY_DEVICE_DOC_MAX + 1];
+                if (continuity_device_probe(&dev) != 0 ||
+                    continuity_device_report_write(&dev, doc, sizeof(doc)) != 0 ||
+                    spool_write(doc, spool, sizeof(spool)) != 0) {
+                    fputs("synapse-continuity: crypto device report build failed\n", stderr);
+                    return 2;
+                }
+                send_path = spool;
+                send_mime = CONTINUITY_DEVICE_MIME;
+            }
+            if (!send_path || !mime_ok(send_mime)) {
+                if (spool[0]) unlink(spool);
+                fputs("synapse-continuity: --crypto send requires --in <file> or --device\n", stderr);
+                return 2;
+            }
+            char sdir[SYNAPSE_PATH_MAX];
+            char rpeer[64] = "";
+            char rfp[CONTINUITY_FINGERPRINT_LEN] = "";
+            char reason[64] = "";
+            uint64_t bytes = 0;
+            int rc = (continuity_trust_state_dir(sdir, sizeof(sdir)) == 0)
+                         ? continuity_crypto_client_send(host, (uint16_t)raw_port, sdir,
+                                                         send_path, send_mime, true,
+                                                         rpeer, sizeof(rpeer),
+                                                         rfp, sizeof(rfp), &bytes,
+                                                         reason, sizeof(reason))
+                         : -1;
+            if (spool[0]) unlink(spool);
+            if (rc != 0) {
+                fprintf(stderr, "synapse-continuity: encrypted send rejected reason=%s\n",
+                        reason[0] ? reason : "send-failed");
+                return 2;
+            }
+            output_format fmt = format_after(argc, argv, 6);
+            if (fmt == OUTPUT_TEXT) {
+                printf("encrypted send ok: peer=%s mime=%s bytes=%llu trust=verified\n",
+                       rpeer, send_mime, (unsigned long long)bytes);
+            } else {
+                printf("{\"schema\":\"synapse.continuity.crypto-send/v1\",\"sent\":true,"
+                       "\"encrypted\":true,\"trust\":\"verified\",\"originProven\":true,"
+                       "\"remotePeerId\":\"%s\",\"remoteFingerprint\":\"%s\",\"mime\":",
+                       rpeer, rfp);
+                synapse_json_string(stdout, send_mime);
+                printf(",\"bytes\":%llu}\n", (unsigned long long)bytes);
+            }
+            return 0;
+        }
         /* Dial-by-peer form: name the peer, not the host and port. */
         const char *peer = route_arg(argc, argv, 3, "--peer");
             /* Device status form: this machine's read-only report, sent under

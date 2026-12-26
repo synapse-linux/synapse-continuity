@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://synapse-linux.org/schemas/continuity/touch-display-v1.schema.json",
+  "title": "Synapse Continuity Touch Auxiliary Display Policy (synapse.continuity.touch-display/v1)",
+  "description": "Cross-platform (Linux, Windows, macOS) state and input/power policy contract for a dedicated physical touch secondary monitor. Defaults to touch-only with independent power management; pointer and keyboard require explicit time-bounded leases.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "configured",
+    "display",
+    "power",
+    "inputPolicy"
+  ],
+  "properties": {
+    "schema": { "const": "synapse.continuity.touch-display/v1" },
+    "configured": { "type": "boolean" },
+    "display": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "touchDeviceId", "width", "height", "refreshHz"],
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "label": { "type": "string", "maxLength": 64 },
+        "touchDeviceId": { "type": "string", "maxLength": 64 },
+        "width": { "type": "integer", "minimum": 0, "maximum": 16384 },
+        "height": { "type": "integer", "minimum": 0, "maximum": 16384 },
+        "refreshHz": { "type": "integer", "minimum": 0, "maximum": 480 }
+      }
+    },
+    "power": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "independentFromPrimary",
+        "brightness",
+        "idleDimSec",
+        "idleSleepSec",
+        "wakeOnTouch"
+      ],
+      "properties": {
+        "state": { "enum": ["active", "dimmed", "blank", "sleep"] },
+        "independentFromPrimary": { "const": true },
+        "brightness": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "idleDimSec": { "type": "integer", "minimum": 0, "maximum": 86400 },
+        "idleSleepSec": { "type": "integer", "minimum": 0, "maximum": 86400 },
+        "wakeOnTouch": { "type": "boolean" }
+      }
+    },
+    "inputPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "touchEnabled",
+        "pointerEnabled",
+        "keyboardEnabled",
+        "leaseExpiresAt"
+      ],
+      "properties": {
+        "touchEnabled": { "type": "boolean" },
+        "pointerEnabled": { "type": "boolean" },
+        "keyboardEnabled": { "type": "boolean" },
+        "leaseExpiresAt": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://synapse-linux.org/schemas/synapse.continuity.touch-adapter.v1.json",
+  "title": "Synapse Continuity Touch Display Platform Adapter Plan & Result v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "platform", "nativeHost", "capabilities", "displayConfigured", "actions"],
+  "properties": {
+    "schema": { "const": "synapse.continuity.touch-adapter/v1" },
+    "platform": {
+      "type": "string",
+      "enum": ["linux-wayland", "linux-x11", "windows", "macos", "unknown"]
+    },
+    "nativeHost": { "type": "boolean" },
+    "displayConfigured": { "type": "boolean" },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "perOutputPower",
+        "hardwareBrightness",
+        "dimOverlayFallback",
+        "touchOutputMapping",
+        "pointerBarrier",
+        "keyboardIsolation",
+        "nonActivatingSurface"
+      ],
+      "properties": {
+        "perOutputPower": { "type": "boolean" },
+        "hardwareBrightness": { "type": "boolean" },
+        "dimOverlayFallback": { "type": "boolean" },
+        "touchOutputMapping": { "type": "boolean" },
+        "pointerBarrier": { "type": "boolean" },
+        "keyboardIsolation": { "type": "boolean" },
+        "nonActivatingSurface": { "type": "boolean" }
+      }
+    },
+    "applied": { "type": "boolean" },
+    "dryRun": { "type": "boolean" },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["operation", "backend", "status", "detail"],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "set_power",
+              "set_brightness",
+              "map_touch_output",
+              "enforce_pointer_barrier",
+              "enforce_keyboard_isolation",
+              "configure_non_activating_surface"
+            ]
+          },
+          "backend": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "status": {
+            "type": "string",
+            "enum": ["ready", "applied", "dry-run", "fallback-overlay", "requires-permission", "unsupported", "failed"]
+          },
+          "detail": { "type": "string", "maxLength": 256 },
+          "argv": {
+            "type": "array",
+            "items": { "type": "string", "maxLength": 128 },
+            "maxItems": 16
+          }
+        }
+      }
+    }
+  }
+}

@@ -417,6 +417,9 @@ int continuity_state_load_or_init(continuity_state *state, const char *path);
 int continuity_state_sync_peers(continuity_state *state, const continuity_peer_discovery *discovery);
 int continuity_state_add_transfer(continuity_state *state, const char *id, const char *peer, const char *mime,
                                   uint64_t bytes, const char *path);
+int continuity_state_add_transfer_attested(continuity_state *state, const char *id, const char *peer,
+                                           const char *mime, uint64_t bytes, const char *path,
+                                           bool origin_proven, const char *trust);
 int continuity_state_find_transfer(const continuity_state *state, const char *id, continuity_transfer *out);
 /* Message queue: the same bounded, escaping-checked persistence as transfers.
  * A message is added with its origin honesty flags carried from the transport
