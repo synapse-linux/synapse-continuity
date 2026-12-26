@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: MIT
+= Synapse Continuity — User & Operator Manual
+:doctype: article
+:toc: left
+:toclevels: 3
+:icons: font
+:sectlinks:
+
+This manual guides operators and Synapse Linux users through building, running,
+inspecting, and troubleshooting `synapse-continuity` and `synapse-continuityd`
+at baseline `0.1.0-alpha.1` (`develop@7b04dba`).
+
+For system architecture, C4 views, quality gates, risks, and ADRs, see the
+link:../arc42/arc42-template.adoc[Architecture Documentation (arc42)].
+
+[WARNING]
+====
+**Pre-Phase 4 Security Posture:** Pairing, authenticated cryptography, peer
+trust, and revocation are not implemented yet.
+
+* `synapse-continuityd` opens **no** remote TCP listener unless you explicitly
+  pass `--tcp-port <n>`.
+* `--tcp-port <n>` binds the LAN by default; pass `--bind 127.0.0.1` to restrict
+  it to loopback.
+* Every remote-origin transfer, inbox message, and peer status report travels
+  over plaintext TCP and is marked `trust: "unattested"` with
+  `originProven: false`. Automatic trusted routing is disabled.
+* mDNS discovery (`libsynapse-mdns`, `_synapse-continuity._tcp`) provides
+  transient reachability only — never identity verification or trust.
+====
+
+== 1. Prerequisites & Building
+
+=== Dependencies
+
+* C17 compiler (`gcc` or `clang`), GNU `make`, `pkg-config`, `wayland-scanner`, `python3`
+* Released `libsynapse-core`
+* Installed or staged `libsynapse-mdns >= 0.1.0-alpha.1` (API/ABI major 1, SONAME `libsynapse-mdns.so.1`; Avahi client/common are transitive runtime dependencies of `libsynapse-mdns`)
+* `libwayland-client` and `libsystemd`
+
+=== Standard Build & Verification (`x86-64-baseline`)
+
+Build against either system-installed SDKs or staged SDK roots (`CORE_ROOT`,
+`MDNS_ROOT`), run the test suite, and verify the per-artifact baseline ISA gate:
+
+[source,bash]
+----
+make CORE_ROOT=/path/to/staged-libsynapse-core \
+     MDNS_ROOT=/path/to/staged-libsynapse-mdns clean all test
+make isa-check
+build/synapse-continuity --version
+----
+
+`make isa-check` verifies that both `build/synapse-continuity` and
+`build/synapse-continuityd` declare `x86 ISA needed: x86-64-baseline`. If a
+rolling development host's C runtime injects `x86-64-v2/v3/v4`, `isa-check`
+fails explicitly — build baseline release artifacts on the target image or in a
+neutral container.
+
+=== Dual-Architecture Note (`aarch64` / NVIDIA DGX Spark)
+
+Synapse Continuity targets both `x86-64-baseline` (`x86_64`) and portable
+`armv8-a` (`aarch64`, including NVIDIA DGX Spark). At `develop@7b04dba`,
+`Makefile` hardcodes `-march=x86-64 -mtune=generic` and the x86 `isa-check`
+note inspection. Until the `Makefile` architecture parameterization lands (see
+arc42 §11), build on `aarch64` hosts in a target environment using `armv8-a`
+compiler flags instead of x86 `-march` flags, and verify ELF architecture and
+hardening (`RELRO`, `PIE`, `_FORTIFY_SOURCE=3`) on the resulting binaries.
+
+== 2. Starting the Broker (`synapse-continuityd`)
+
+Start the broker with a local `AF_UNIX` socket only (safe default — no network
+listener):
+
+[source,bash]
+----
+build/synapse-continuityd \
+  --socket "$XDG_RUNTIME_DIR/synapse-continuity/continuity.sock"
+----
+
+The broker creates its socket directory (`0700`), refuses to displace an
+already-running broker on the same socket, and prints a single readiness JSON
+line on stdout:
+
+[source,json]
+----
+{"schema":"synapse.continuity.daemon/v1","tcpPort":null,"advertised":false,"mdns":"on"}
+----
+
+To opt into receiving remote peer payloads over plaintext TCP and advertising
+`_synapse-continuity._tcp` via `libsynapse-mdns`:
+
+[source,bash]
+----
+# Loopback-only test listener (no LAN exposure)
+build/synapse-continuityd \
+  --socket "$XDG_RUNTIME_DIR/synapse-continuity/continuity.sock" \
+  --tcp-port 8000 --bind 127.0.0.1 --mdns off
+
+# Explicit LAN listener with persistent mDNS advertisement
+build/synapse-continuityd \
+  --socket "$XDG_RUNTIME_DIR/synapse-continuity/continuity.sock" \
+  --tcp-port 8000 --mdns on
+----
+
+NOTE: `TODO: capture screenshot of terminal running synapse-continuityd startup readiness banner and advertisement state-change log`
+
+== 3. Read-Only Inventory, Peers, and Device Status
+
+Every inspection command supports `--format text|json` (an unrecognized format
+exits `2` rather than falling back silently):
+
+[source,bash]
+----
+build/synapse-continuity status --format json
+build/synapse-continuity providers --format text
+build/synapse-continuity capabilities --format json
+build/synapse-continuity state --format json
+build/synapse-continuity routes --format json
+----
+
+=== Discovering Peers
+
+`peers` probes KDE Connect read-only over the session D-Bus and browses
+`_synapse-continuity._tcp` through `libsynapse-mdns` (filtering out this
+machine's own `peer-<machineid>` and preferring IPv4 over IPv6):
+
+[source,bash]
+----
+build/synapse-continuity peers --format json
+----
+
+`reachable: true` means the discovery pass saw an advertisement; because mDNS
+caches can outlive a stopped broker, only a completed `ntransport send` proves
+live reachability.
+
+=== Local Device Inventory & Peer Status
+
+[source,bash]
+----
+# Read-only local telemetry (unobserved values are null in JSON, omitted in text)
+build/synapse-continuity device --format text
+build/synapse-continuity device --format json
+
+# Share local read-only telemetry with a discovered peer
+build/synapse-continuity ntransport send --peer peer-0123456789abcdef --device
+
+# Inspect latest self-reported status documents received from peers
+build/synapse-continuity peers status --format json
+----
+
+NOTE: `TODO: capture screenshot of terminal showing synapse-continuity status, peers, and device output`
+
+== 4. Local Wayland Clipboard Exchange
+
+Synapse Continuity binds `ext-data-control-v1` (primary) with
+`wlr-data-control-unstable-v1` as a compatibility adapter. Payload bytes travel
+only via sealed `memfd`s and files — never `argv`, environment variables, logs,
+or JSON.
+
+[source,bash]
+----
+# Probe compositor readiness
+build/synapse-continuity clipboard --format json
+
+# Write clipboard directly from a file (succeeds ONLY if compositor pulls it)
+build/synapse-continuity clipboard write \
+  --in payload.txt --mime 'text/plain;charset=utf-8'
+
+# Write clipboard via the running broker using a sealed SCM_RIGHTS memfd
+build/synapse-continuity clipboard write \
+  --in payload.txt --mime 'text/plain;charset=utf-8' --via-broker
+
+# Read current selection into a new mode-0600 file (refuses existing file)
+build/synapse-continuity clipboard read \
+  --out received.txt --mime 'text/plain;charset=utf-8'
+
+# Deterministic sealed-memfd loopback (no Wayland compositor required)
+build/synapse-continuity clipboard loopback --format json
+----
+
+* **Retention rule:** `clipboard write` exits `0` **only** when the compositor
+  pulls the offered bytes (`"retained": true, "reason": "written"`). If no
+  clipboard manager pulls the offer (`"reason": "not-retained"`), the command
+  exits `1`.
+* **Binary MIME on text seats:** Text-oriented clipboard managers do not retain
+  `application/octet-stream`. Use `transfer save` for binary files.
+
+== 5. Cross-Host Transfers & Consented Spool (`accept` / `save`)
+
+=== Sending a File to a Peer
+
+Address a discovered peer by its stable `peer-<id>` (resolved via mDNS) or by
+explicit host and port:
+
+[source,bash]
+----
+# Dial by discovered peer ID
+build/synapse-continuity ntransport send \
+  --peer peer-0123456789abcdef --file report.txt --mime 'text/plain;charset=utf-8'
+
+# Dial by explicit IPv4/IPv6 literal and port
+build/synapse-continuity ntransport send \
+  192.0.2.10 8000 archive.bin --mime 'application/octet-stream'
+
+# One-shot receiver (without broker)
+build/synapse-continuity ntransport serve --out captured.bin --port 8000
+----
+
+=== Inspecting and Applying or Saving Pending Transfers
+
+Inbound payloads received by `synapse-continuityd` are **never auto-applied**.
+They spool to `mode 0600` files in the user runtime directory and wait for
+explicit consent:
+
+[source,bash]
+----
+# List pending transfers (shows token, declared peer, MIME, exact bytes, trust)
+build/synapse-continuity transfer pending --format text
+
+# Apply a pending transfer to the Wayland clipboard (prompts [y/N])
+build/synapse-continuity transfer accept transfer-1790713273-38e3
+
+# Save a pending transfer to disk (O_CREAT | O_EXCL, mode 0600; prompts [y/N])
+build/synapse-continuity transfer save transfer-1790713273-38e3 --out incoming.bin
+----
+
+* When `synapse-continuityd` is running, `transfer accept` and `transfer save`
+  execute inside the broker (`"appliedBy": "broker"` / `"savedBy": "broker"`).
+  A live broker refusal is final.
+* If the compositor does not retain the payload during `transfer accept`, the
+  pending record and its `0600` spool file remain untouched.
+* `transfer save` refuses to overwrite an existing destination
+  (`destination-exists`) and leaves the pending record intact.
+
+NOTE: `TODO: capture screenshot of interactive transfer pending and [y/N] consent prompt for transfer accept / transfer save`
+
+== 6. Inbox Messages & Desktop Notifications
+
+Messages arrive under `application/x-synapse-message+v1` (`kind`: `text` or
+`url`, body `1..4096` bytes). Bodies are **never** taken from `argv` (always
+`--in <file>` or `--stdin`) and never auto-apply to the clipboard or open URLs.
+
+[source,bash]
+----
+# Send a text or URL message from a file or stdin
+printf 'https://example.org/build/42' | \
+  build/synapse-continuity ntransport send \
+    --peer peer-0123456789abcdef --message --stdin --url --title 'CI build'
+
+# List local inbox messages
+build/synapse-continuity messages --format text
+
+# Present one named inbox message through the desktop session bus (CLI only)
+build/synapse-continuity message notify message-1790543023-ca3e
+
+# Dismiss a message after inspecting its full body (prompts [y/N])
+build/synapse-continuity message dismiss message-1790543023-ca3e
+----
+
+`message notify` runs inside the CLI session helper (`notifiedBy: "session"`),
+never in `synapse-continuityd`, never runs automatically on arrival, and does
+not dismiss the message.
+
+NOTE: `TODO: capture screenshot of desktop notification popup triggered by synapse-continuity message notify <token>`
+
+== 7. Route Planning, Broker Commands, and Self-Tests
+
+[source,bash]
+----
+# Deterministic framing + sealed memfd self-test
+build/synapse-continuity --self-test
+
+# Deterministic in-process loopback and transport fixtures (no LAN required)
+build/synapse-continuity loopback --format json
+build/synapse-continuity ntransport loopback
+build/synapse-continuity ntransport tcploopback
+build/synapse-continuity ntransport peerloop
+
+# Revision-checked lease planning (300 s plan TTL)
+build/synapse-continuity route scenario --format json
+build/synapse-continuity route plan \
+  --peer peer-0123456789abcdef --capability clipboard/v1 \
+  --adapter clipboard-wayland --direction push
+build/synapse-continuity route apply --plan plan-1 --revision 0
+build/synapse-continuity route rollback --plan plan-1
+
+# Direct versioned broker IPC query (machine fields only, never payloads)
+build/synapse-continuity daemon status
+build/synapse-continuity daemon transfer.list '{}'
+----
+
+== 8. Environment Variables & Troubleshooting
+
+=== Isolation Overrides
+
+[cols="2,4",options="header"]
+|===
+|Environment Variable |Purpose
+
+|`SYNAPSE_CONTINUITY_STATE_DIR`
+|Absolute path overriding the canonical state and spool directory (must start with `/`; malformed overrides fail closed).
+
+|`SYNAPSE_CONTINUITY_SOCKET`
+|Absolute path overriding the broker `AF_UNIX` socket path.
+
+|`SYNAPSE_CONTINUITY_PEER_ID`
+|Pins an explicit `peer-[a-z0-9-]+` identifier for reproducible multi-host or single-host test rigs.
+|===
+
+=== Common Refusals & Remedies
+
+[cols="2,4",options="header"]
+|===
+|Error / Reason |Cause & Action
+
+|`unsupported libsynapse-mdns API major=...`
+|Loaded `libsynapse-mdns.so.1` does not match compiled API major `1`. Check `LD_LIBRARY_PATH` or staged `MDNS_ROOT`.
+
+|`not-retained` / `no-compositor`
+|No Wayland compositor socket or no clipboard manager pulled the offer within the bounded window. For binary or headless payloads, use `transfer save --out <file>`.
+
+|`peer-unknown` / `peer-unaddressable`
+|Peer ID was not seen in the mDNS browse window or had no resolved address/port (`errno=0`). Verify the remote broker was started with `--tcp-port <n> --mdns on` and Avahi is running.
+
+|`self-loop` / `peer-refused`
+|Sender declared the receiver's own machine identity. Expected safeguard against self-sharing; on single-host rigs set a distinct `SYNAPSE_CONTINUITY_PEER_ID` on the sender.
+
+|`connection-refused` / `connect-timeout`
+|Remote TCP port is closed, firewalled, or bound to `127.0.0.1` only. Confirm `--tcp-port` and firewall rules on the target host.
+
+|`destination-exists`
+|`transfer save` refuses to overwrite existing files or directories. Choose a fresh `--out` path.
+
+|`no-session-bus` / `notify-daemon-absent`
+|`message notify` requires an active user session D-Bus and an `org.freedesktop.Notifications` daemon.
+
+|`ISA gate failed ... x86 ISA needed=x86-64-v3`
+|Host C runtime/libraries raised the ELF ISA requirement above `x86-64-baseline`. Rebuild on the target image or in a neutral baseline container.
+|===

@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: MIT
+[[section-introduction-and-goals]]
+== Introduction and Goals
+
+=== Requirements Overview
+
+Synapse Continuity is a first-party C17 capability broker (`synapse-continuityd`)
+and CLI session helper (`synapse-continuity`) for Synapse Linux. Synapse owns the
+capability contracts, state model, consent gates, and safety boundaries; KDE
+Connect, Deskflow, restricted built-in macOS SSH/HTTPS, and the native peer
+transport are replaceable interoperability adapters.
+
+At baseline `develop@7b04dba` (`0.1.0-alpha.1`, unreleased), the system implements:
+
+* **Read-only local inventory** (`status`, `providers`, `capabilities`, `device`,
+  `peers status`, `state`, `routes`) covering KDE Connect, Deskflow, the local
+  Wayland session socket, and the declared `macos-builtins` adapter without
+  mutating external daemons.
+* **Policy broker & framed local IPC** (`synapse-continuityd` over `AF_UNIX` +
+  `SO_PEERCRED` with `SC1\0` v1 framing, `synapse.continuity.message/v1`
+  envelopes, and sealed `memfd` handoff via `SCM_RIGHTS`).
+* **Retention-verified Wayland clipboard** (`ext-data-control-v1` primary,
+  `wlr-data-control-unstable-v1` compatibility adapter) with sealed `memfd`
+  payload I/O.
+* **Operational peer loop (pre-Phase 4)** over opt-in plaintext TCP
+  (`--tcp-port`) and `libsynapse-mdns` (`_synapse-continuity._tcp`), supporting
+  consented file/clipboard transfers (`transfer pending|accept|save`), bounded
+  inbox messages (`messages`, `message notify|dismiss`), and read-only peer
+  device status exchange.
+* **Lease and route planning** (`route plan|apply|rollback|list|scenario`) with
+  exclusive leases, 300-second plan expiry, and revision checking persisted in
+  `synapse.continuity.state/v1`.
+
+[IMPORTANT]
+====
+**Security posture at `develop@7b04dba`:** Pairing, authenticated cryptography,
+peer trust, and revocation are not implemented yet (deferred to Phase 4). Remote
+peer listening is strictly opt-in (`--tcp-port <n>`), runs over plaintext TCP,
+and marks every remote-origin record `trust: "unattested"` with
+`originProven: false`. Automatic trusted routing remains disabled, and mDNS
+discovery (`libsynapse-mdns`) is reachability data only — never trust.
+====
+
+=== Quality Goals
+
+[cols="1,2,4",options="header"]
+|===
+|Priority |Quality Goal |Motivation & Target Criterion
+
+|1
+|Security & Payload Isolation
+|Never leak payload bytes into `argv`, environment variables, logs, or JSON status; enforce `SO_PEERCRED`, sealed `memfd` (`F_SEAL_WRITE \| F_SEAL_SHRINK`), mode `0600` state/spool, and explicit `[y/N]` consent on every unattested remote apply/save/dismiss.
+
+|2
+|Contract Honesty & Fail-Closed Behavior
+|Report compositor retention (`retained: true`), trust (`trust: "unattested"`), reachability vs. liveness, and error stages truthfully. Reject malformed inputs, unknown schema majors, missing SDK/runtime majors, and unpulled offers without silent fallback or data loss.
+
+|3
+|Memory & Process Safety
+|Compile strictly as hardened C17 (`-Wall -Wextra -Wpedantic -Werror`, `_FORTIFY_SOURCE=3`, PIE, full RELRO) and pass GCC `-fanalyzer`, Clang `scan-build`, ASan+UBSan, and LeakSanitizer with zero findings.
+
+|4
+|Target Portability
+|Produce baseline-compatible binaries verified per artifact (`x86-64-baseline` via `make isa-check` on `x86_64`; `armv8-a` targeted for `aarch64` hosts such as NVIDIA DGX Spark) with isolated `BUILD_DIR` builds.
+
+|5
+|Modularity & Non-Intrusiveness
+|Keep Synapse policy decoupled from third-party transports and from `libsynapse-mdns` Avahi mechanics; never mutate KDE Connect, Deskflow, Bluetooth, networking, or external host state.
+|===
+
+=== Stakeholders
+
+[cols="2,2,4",options="header"]
+|===
+|Role |Contact / Ownership |Expectations
+
+|Synapse Operators & Desktop Users
+|Synapse Linux end users
+|Predictable CLI and Wayland clipboard/transfer/inbox workflows with explicit consent, zero silent data loss, and honest security indicators.
+
+|Synapse Shell & GUI Integrators
+|First-party Synapse graphical plugin authors (Qt/QML bridges)
+|Stable, locale-neutral, versioned `synapse.continuity.*/v1` JSON contracts and an autonomous C17 broker that never requires scraping human text.
+
+|Synapse Core & mDNS Maintainers
+|`libsynapse-core` and `libsynapse-mdns` maintainers
+|Strict adherence to released SDK/ABI boundaries (`synapse-mdns >= 0.1.0-alpha.1`, API major 1) without vendoring or private fallbacks.
+
+|Release & Packaging Engineers
+|Synapse Linux distribution & QA
+|Reproducible isolated builds (`BUILD_DIR`), verified `x86-64-baseline` / `armv8-a` artifacts, MIT/SPDX compliance, and truthful separation of unit vs. physical acceptance evidence.
+|===

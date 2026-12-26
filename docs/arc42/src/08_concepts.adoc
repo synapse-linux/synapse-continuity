@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: MIT
+[[section-concepts]]
+== Crosscutting Concepts
+
+=== Domain Model & Peer Identity
+
+* **Machine-Derived Peer Identity (`src/identity.c`):** Local identity is
+  derived from `sd_id128_get_machine()` (falling back to `/etc/machine-id` or
+  `/var/lib/dbus/machine-id`, never `/proc/sys/kernel/random/boot_id`) and
+  formatted as `peer-<16-hex>`. Test rigs may pin an explicit identifier via
+  `SYNAPSE_CONTINUITY_PEER_ID` (`peer-[a-z0-9-]+`).
+* **Separation of Identity vs. Reachability:** Hostnames (`display`, `transport`)
+  and resolved IP/port pairs (`address`, `port`) are transient display and
+  reachability data. They are never persisted into `state.json` because DHCP
+  changes addresses and mDNS conflict resolution renames hosts (`foo-2.local`).
+  When a peer resolves on both address families, IPv4 upgrades IPv6 and IPv6
+  never overwrites IPv4.
+* **Exclusive Leases & Plans (`src/route.c`):** Only one adapter may
+  automatically own a capability for a given `(peer, capability, direction)`
+  tuple. Route mutations use revisioned plans with a 300-second TTL (`expiresAt`);
+  stale revisions, expired plans, and conflicting adapters fail closed.
+
+=== Security, Payload Isolation, and Consent
+
+* **No Payload Bytes in Control Channels:** Clipboard, file, and inbox message
+  bodies never enter `argv`, environment variables, stderr logs, or JSON status
+  documents. Message sends read from `--in <file>` or `--stdin` only.
+* **Local Broker Authentication & Descriptor Sealing:** `synapse-continuityd`
+  restricts `continuity.sock` to `mode 0700`, validates `SO_PEERCRED`
+  (`uid == getuid()`), and requires `SCM_RIGHTS` payload descriptors to be
+  regular `memfd` objects sealed with `F_SEAL_WRITE | F_SEAL_SHRINK` (`1 B..8 MiB`).
+* **Untrusted Input Escaping & Validation:** Every untrusted remote or transport
+  string (`peer`, `mime`, `display`, `transport`, `title`, `body`, `path`) is
+  validated by shared allowlists (`continuity_peer_id_valid`,
+  `continuity_mime_valid`, token prefix/charset checks) and emitted through
+  `libsynapse-core`'s `synapse_json_string()` to prevent JSON injection.
+* **Explicit Trust Honesty:** Remote payloads arrive over opt-in plaintext TCP
+  and are unconditionally stamped `trust: "unattested"` and
+  `originProven: false`. Automatic trusted routing is disabled, every remote
+  apply/save/dismiss requires explicit operator consent (`[y/N]` ->
+  `consent: "confirmed"`), and self-addressed handshakes are suppressed
+  (`reason=self-loop`) without claiming authenticated origin.
+
+=== Persistence & Atomic State Management
+
+* **Single Canonical Document (`src/state.c`):** Stored at
+  `$XDG_RUNTIME_DIR/synapse-continuity/state.json` (or
+  `$SYNAPSE_CONTINUITY_STATE_DIR/state.json`), `mode 0600`, written atomically
+  via temporary file + `rename()`.
+* **Strict Schema & Bounds:** Unknown schema majors (anything other than
+  `synapse.continuity.state/v1`) or malformed JSON fail closed without
+  overwriting the file. Every array has a fixed compile-time bound (16 peers,
+  32 leases, 16 plans, 32 routes, 16 pending transfers, 8 messages, 16 peer
+  status reports) and `revision` increments on every accepted mutation.
+* **Spool Lifetime:** Pending transfers live as `mode 0600` (`O_EXCL`) files
+  until broker-verified clipboard retention succeeds (`transfer accept`).
+  `transfer save` copies to an operator path (`O_CREAT | O_EXCL`, `0600`)
+  without deleting the pending record. Message and device-status spools are
+  unlinked immediately after bounded state ingestion.
+
+=== Error Handling & Fail-Closed Diagnostics
+
+* **Attributable Stage Reasons:** Transport, notification, clipboard, and
+  advertisement failures emit fixed stage identifiers (e.g., `not-retained`,
+  `no-compositor`, `peer-unknown`, `connection-refused`, `self-loop`,
+  `short-stream`, `status-stale`, `notify-daemon-absent`, `payload-invalid`).
+* **Clean `errno` Hygiene:** Non-syscall resolution refusals (`peer-unknown`,
+  `peer-unaddressable`) explicitly reset `errno` to `0`, and `daemon.c` captures
+  `poll()` `errno` immediately before servicing `libsynapse-mdns` so libc side
+  effects never corrupt diagnostics.
+* **Strict CLI Exit Codes:** Invalid `--format` values, missing flags, token
+  errors, and refused operations exit `2`; unretained clipboard writes and
+  uncommitted `advertise` calls exit `1`.
+
+=== Localization & Contract Neutrality
+
+* Human-readable CLI output is deterministic `en_US` regardless of session
+  locale, preserving exact observable literals (`synapse-continuity`,
+  `synapse-continuityd`, `_synapse-continuity._tcp`, `synapse.continuity.*/v1`).
+* Machine contracts are locale-neutral versioned JSON so future first-party
+  Synapse graphical plugins (Qt/QML bridges) consume typed projections without
+  ever parsing human CLI prose.
+
+=== Testability & Verification Strategy
+
+* **Hostile-Environment Suite (`tests/run.sh`):** Runs in isolated temporary
+  runtime dirs with a refusing fake Wayland socket and disabled session/system
+  D-Bus to verify fail-closed CLI, broker IPC, sealed `memfd` intake, consent
+  gates, escaping, spooling, inbox messages, device status, notifications,
+  foreign/truncating/hostile peers, and self-loop suppression.
+* **Network-Free Policy & Dependency Fixtures:** `tests/mdns-policy.c`
+  (`make mdns-test`) exercises `ndiscovery.c` / `nadvertise.c` against mock
+  `libsynapse-mdns` observations without touching Avahi or the LAN.
+  `tests/mdns-dependency.py` tests missing/old SDKs, incompatible headers,
+  missing runtime libraries, and mismatched API majors.
+* **Clean-Room Build Gate (`tests/build-directory.py`):** Runs `make -rR` into
+  an out-of-tree `BUILD_DIR` and injects poisoned headers under `build/gen/` to
+  guarantee generated Wayland bindings follow owned strict recipes.

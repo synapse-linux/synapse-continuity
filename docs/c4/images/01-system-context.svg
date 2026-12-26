@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 680" width="1120" height="680" role="img" aria-labelledby="title desc">
+  <title id="title">Synapse Continuity — System Context (C4 Level 1)</title>
+  <desc id="desc">System context showing the Operator, Synapse Continuity, first-party Synapse libraries (libsynapse-core, libsynapse-mdns), local Wayland and D-Bus services, Avahi, and an opt-in unattested Remote Synapse Peer over plaintext TCP.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .title { font: 700 22px 'Inter', 'DejaVu Sans', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Inter', 'DejaVu Sans', sans-serif; fill: #475569; }
+      .group-box { fill: #ffffff; stroke: #94a3b8; stroke-width: 1.5; stroke-dasharray: 6 4; rx: 10; }
+      .warn-box { fill: #fffbeb; stroke: #d97706; stroke-width: 1.8; stroke-dasharray: 6 4; rx: 10; }
+      .group-lbl { font: 700 12px 'Inter', 'DejaVu Sans', sans-serif; fill: #334155; }
+      .warn-lbl { font: 700 12px 'Inter', 'DejaVu Sans', sans-serif; fill: #92400e; }
+      .node-person { fill: #08427b; stroke: #062f59; stroke-width: 1.5; rx: 10; }
+      .node-primary { fill: #1d4ed8; stroke: #1e3a8a; stroke-width: 2; rx: 10; }
+      .node-lib { fill: #0f766e; stroke: #115e59; stroke-width: 1.5; rx: 10; }
+      .node-ext { fill: #475569; stroke: #334155; stroke-width: 1.5; rx: 10; }
+      .node-warn { fill: #b45309; stroke: #78350f; stroke-width: 1.5; rx: 10; }
+      .n-title { font: 700 14px 'Inter', 'DejaVu Sans', sans-serif; fill: #ffffff; text-anchor: middle; }
+      .n-tag { font: 600 10.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #dbeafe; text-anchor: middle; }
+      .n-tag-lib { font: 600 10.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #ccfbf1; text-anchor: middle; }
+      .n-tag-ext { font: 600 10.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #e2e8f0; text-anchor: middle; }
+      .n-tag-warn { font: 600 10.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #fef3c7; text-anchor: middle; }
+      .n-body { font: 400 11.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #f8fafc; text-anchor: middle; }
+      .edge { fill: none; stroke: #334155; stroke-width: 1.8; marker-end: url(#arrow); }
+      .edge-warn { fill: none; stroke: #b45309; stroke-width: 2; stroke-dasharray: 5 3; marker-end: url(#arrow-warn); }
+      .edge-pill { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1; rx: 4; }
+      .edge-pill-warn { fill: #fffbeb; stroke: #f59e0b; stroke-width: 1; rx: 4; }
+      .edge-lbl { font: 600 10.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #1e293b; text-anchor: middle; }
+      .edge-lbl-warn { font: 700 10.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #92400e; text-anchor: middle; }
+      .legend-lbl { font: 500 11.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #334155; }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309"/>
+    </marker>
+  </defs>
+
+  <rect x="6" y="6" width="1108" height="668" rx="12" class="bg"/>
+  <text x="28" y="38" class="title">C4 Level 1 — System Context: Synapse Continuity</text>
+  <text x="28" y="58" class="subtitle">Scope: develop@7b04dba (0.1.0-alpha.1) — local policy ownership, versioned Synapse library boundaries, and explicit unattested remote boundary</text>
+
+  <!-- Local Host Boundary -->
+  <rect x="28" y="80" width="745" height="520" class="group-box"/>
+  <text x="44" y="102" class="group-lbl">Local Synapse Host (User Session &amp; Runtime Directory)</text>
+
+  <!-- Unattested LAN Boundary -->
+  <rect x="802" y="160" width="290" height="310" class="warn-box"/>
+  <text x="818" y="182" class="warn-lbl">Opt-in LAN Boundary (Pre-Phase 4)</text>
+  <text x="818" y="198" class="subtitle">Plaintext TCP — no pairing/crypto yet</text>
+
+  <!-- Person: Operator -->
+  <rect x="275" y="114" width="230" height="84" class="node-person"/>
+  <text x="390" y="138" class="n-title">Operator / User</text>
+  <text x="390" y="154" class="n-tag">[Person]</text>
+  <text x="390" y="172" class="n-body">Runs CLI, confirms [y/N] consent,</text>
+  <text x="390" y="187" class="n-body">uses Wayland desktop seat</text>
+
+  <!-- Primary System: Synapse Continuity -->
+  <rect x="245" y="252" width="290" height="126" class="node-primary"/>
+  <text x="390" y="280" class="n-title">Synapse Continuity</text>
+  <text x="390" y="297" class="n-tag">[First-Party C17 System — MIT]</text>
+  <text x="390" y="317" class="n-body">synapse-continuity (CLI / session helper)</text>
+  <text x="390" y="333" class="n-body">synapse-continuityd (AF_UNIX broker)</text>
+  <text x="390" y="349" class="n-body">Canonical state (0600), policy, leases,</text>
+  <text x="390" y="365" class="n-body">clipboard, spool, inbox, device status</text>
+
+  <!-- External: Wayland Compositor -->
+  <rect x="46" y="255" width="166" height="114" class="node-ext"/>
+  <text x="129" y="281" class="n-title">Wayland</text>
+  <text x="129" y="297" class="n-title">Compositor</text>
+  <text x="129" y="313" class="n-tag-ext">[External Seat]</text>
+  <text x="129" y="332" class="n-body">ext-data-control-v1</text>
+  <text x="129" y="348" class="n-body">wlr-data-control compat</text>
+
+  <!-- External: Session D-Bus Services -->
+  <rect x="46" y="456" width="215" height="120" class="node-ext"/>
+  <text x="153" y="482" class="n-title">Desktop Session D-Bus</text>
+  <text x="153" y="498" class="n-tag-ext">[External Session Services]</text>
+  <text x="153" y="518" class="n-body">org.freedesktop.Notifications</text>
+  <text x="153" y="534" class="n-body">org.kde.kdeconnect (read-only)</text>
+  <text x="153" y="550" class="n-body">systemd --user (Deskflow units)</text>
+  <text x="153" y="566" class="n-body">No external mutation</text>
+
+  <!-- Synapse Library: libsynapse-core -->
+  <rect x="288" y="468" width="196" height="104" class="node-lib"/>
+  <text x="386" y="494" class="n-title">libsynapse-core</text>
+  <text x="386" y="510" class="n-tag-lib">[First-Party C17 SDK]</text>
+  <text x="386" y="530" class="n-body">JSON string escaping,</text>
+  <text x="386" y="546" class="n-body">bounded file helpers</text>
+  <text x="386" y="562" class="n-body">(linked dynamically)</text>
+
+  <!-- Synapse Library: libsynapse-mdns -->
+  <rect x="518" y="456" width="234" height="120" class="node-lib"/>
+  <text x="635" y="482" class="n-title">libsynapse-mdns</text>
+  <text x="635" y="498" class="n-tag-lib">[First-Party C17 SDK — API v1]</text>
+  <text x="635" y="518" class="n-body">SONAME libsynapse-mdns.so.1</text>
+  <text x="635" y="534" class="n-body">Owns Avahi browse / publish</text>
+  <text x="635" y="550" class="n-body">&amp; bounded retry mechanics</text>
+  <text x="635" y="566" class="n-body">(reachability only, never trust)</text>
+
+  <!-- External: Avahi -->
+  <rect x="824" y="492" width="246" height="92" class="node-ext"/>
+  <text x="947" y="518" class="n-title">Avahi mDNS Daemon</text>
+  <text x="947" y="534" class="n-tag-ext">[External System Daemon]</text>
+  <text x="947" y="554" class="n-body">_synapse-continuity._tcp</text>
+  <text x="947" y="570" class="n-body">UDP 5353 LAN multicast</text>
+
+  <!-- Remote Peer -->
+  <rect x="824" y="238" width="246" height="154" class="node-warn"/>
+  <text x="947" y="266" class="n-title">Remote Synapse Peer</text>
+  <text x="947" y="283" class="n-tag-warn">[Unattested Peer Host]</text>
+  <text x="947" y="304" class="n-body">Opt-in --tcp-port listener</text>
+  <text x="947" y="320" class="n-body">SC1\0 framed chunks (&lt;= 8 MiB)</text>
+  <text x="947" y="336" class="n-body">trust: "unattested"</text>
+  <text x="947" y="352" class="n-body">originProven: false</text>
+  <text x="947" y="370" class="n-body">Self-loop suppressed by peer ID</text>
+
+  <!-- Edges -->
+  <!-- Operator -> Continuity -->
+  <path d="M 390 198 L 390 250" class="edge"/>
+  <rect x="308" y="211" width="164" height="22" class="edge-pill"/>
+  <text x="390" y="226" class="edge-lbl">CLI / JSON / [y/N] consent</text>
+
+  <!-- Continuity <-> Wayland -->
+  <path d="M 245 312 L 214 312" class="edge"/>
+  <rect x="150" y="218" width="145" height="28" class="edge-pill"/>
+  <text x="222" y="231" class="edge-lbl">Sealed memfd +</text>
+  <text x="222" y="243" class="edge-lbl">retention check</text>
+  <path d="M 222 246 L 222 308" fill="none" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2 2"/>
+
+  <!-- Continuity -> Session D-Bus -->
+  <path d="M 295 378 L 195 454" class="edge"/>
+  <rect x="142" y="402" width="176" height="28" class="edge-pill"/>
+  <text x="230" y="415" class="edge-lbl">Read-only probe;</text>
+  <text x="230" y="427" class="edge-lbl">CLI-only Notify</text>
+
+  <!-- Continuity -> libsynapse-core -->
+  <path d="M 388 378 L 388 466" class="edge"/>
+  <rect x="330" y="408" width="116" height="22" class="edge-pill"/>
+  <text x="388" y="423" class="edge-lbl">C17 ABI link</text>
+
+  <!-- Continuity -> libsynapse-mdns -->
+  <path d="M 480 378 L 590 454" class="edge"/>
+  <rect x="480" y="402" width="144" height="28" class="edge-pill"/>
+  <text x="552" y="415" class="edge-lbl">API major 1 check</text>
+  <text x="552" y="427" class="edge-lbl">browse / publish</text>
+
+  <!-- libsynapse-mdns -> Avahi -->
+  <path d="M 752 536 L 822 536" class="edge"/>
+  <rect x="756" y="504" width="62" height="22" class="edge-pill"/>
+  <text x="787" y="519" class="edge-lbl">libavahi</text>
+
+  <!-- Avahi -> Remote Peer (mDNS reachability) -->
+  <path d="M 947 492 L 947 394" class="edge-warn"/>
+  <rect x="858" y="426" width="178" height="28" class="edge-pill-warn"/>
+  <text x="947" y="439" class="edge-lbl-warn">mDNS TXT id=peer-...</text>
+  <text x="947" y="451" class="edge-lbl-warn">reachability only</text>
+
+  <!-- Continuity <-> Remote Peer (TCP) -->
+  <path d="M 535 315 L 822 315" class="edge-warn"/>
+  <rect x="576" y="295" width="214" height="40" class="edge-pill-warn"/>
+  <text x="683" y="311" class="edge-lbl-warn">Opt-in Plaintext TCP (--tcp-port)</text>
+  <text x="683" y="327" class="edge-lbl-warn">unattested / originProven: false</text>
+
+  <!-- Legend -->
+  <rect x="28" y="616" width="1064" height="44" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="46" y="630" width="16" height="16" rx="3" fill="#08427b"/>
+  <text x="70" y="642" class="legend-lbl">Person / Operator</text>
+  <rect x="206" y="630" width="16" height="16" rx="3" fill="#1d4ed8"/>
+  <text x="230" y="642" class="legend-lbl">Synapse Continuity (First-Party)</text>
+  <rect x="448" y="630" width="16" height="16" rx="3" fill="#0f766e"/>
+  <text x="472" y="642" class="legend-lbl">First-Party Synapse SDK</text>
+  <rect x="652" y="630" width="16" height="16" rx="3" fill="#475569"/>
+  <text x="676" y="642" class="legend-lbl">External OS / Session Service</text>
+  <rect x="878" y="630" width="16" height="16" rx="3" fill="#b45309"/>
+  <text x="902" y="642" class="legend-lbl">Unattested LAN Boundary</text>
+</svg>

@@ -1,0 +1,210 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 720" width="1120" height="720" role="img" aria-labelledby="title desc">
+  <title id="title">Synapse Continuity — Containers and Building Blocks (C4 Level 2)</title>
+  <desc id="desc">Container architecture separating synapse-continuity CLI/session helper (linking notify.c) from synapse-continuityd policy broker (excluding notify.c), canonical 0600 state and spool, first-party Synapse libraries, and external boundaries.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .title { font: 700 22px 'Inter', 'DejaVu Sans', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Inter', 'DejaVu Sans', sans-serif; fill: #475569; }
+      .sys-box { fill: #ffffff; stroke: #1d4ed8; stroke-width: 1.8; stroke-dasharray: 6 4; rx: 10; }
+      .sys-lbl { font: 700 13px 'Inter', 'DejaVu Sans', sans-serif; fill: #1e3a8a; }
+      .node-cli { fill: #2563eb; stroke: #1d4ed8; stroke-width: 1.8; rx: 10; }
+      .node-broker { fill: #1e40af; stroke: #1e3a8a; stroke-width: 1.8; rx: 10; }
+      .node-store { fill: #334155; stroke: #1e293b; stroke-width: 1.8; rx: 10; }
+      .node-sub { fill: #eff6ff; stroke: #93c5fd; stroke-width: 1.2; rx: 6; }
+      .node-lib { fill: #0f766e; stroke: #115e59; stroke-width: 1.5; rx: 10; }
+      .node-ext { fill: #475569; stroke: #334155; stroke-width: 1.5; rx: 10; }
+      .node-warn { fill: #b45309; stroke: #78350f; stroke-width: 1.5; rx: 10; }
+      .n-title { font: 700 14px 'Inter', 'DejaVu Sans', sans-serif; fill: #ffffff; text-anchor: middle; }
+      .n-tag { font: 600 10.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #dbeafe; text-anchor: middle; }
+      .n-body { font: 400 11.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #f8fafc; text-anchor: middle; }
+      .sub-title { font: 700 11px 'Inter', 'DejaVu Sans', sans-serif; fill: #1e3a8a; text-anchor: middle; }
+      .sub-body { font: 400 10px 'Inter', 'DejaVu Sans', sans-serif; fill: #334155; text-anchor: middle; }
+      .edge { fill: none; stroke: #334155; stroke-width: 1.8; marker-end: url(#arrow); }
+      .edge-warn { fill: none; stroke: #b45309; stroke-width: 2; stroke-dasharray: 5 3; marker-end: url(#arrow-warn); }
+      .edge-pill { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1; rx: 4; }
+      .edge-pill-warn { fill: #fffbeb; stroke: #f59e0b; stroke-width: 1; rx: 4; }
+      .edge-lbl { font: 600 10.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #1e293b; text-anchor: middle; }
+      .edge-lbl-warn { font: 700 10.5px 'Inter', 'DejaVu Sans', sans-serif; fill: #92400e; text-anchor: middle; }
+      .badge-ok { fill: #dcfce7; stroke: #16a34a; stroke-width: 1; rx: 4; }
+      .badge-ok-txt { font: 700 10px 'Inter', 'DejaVu Sans', sans-serif; fill: #166534; text-anchor: middle; }
+      .badge-no { fill: #fee2e2; stroke: #dc2626; stroke-width: 1; rx: 4; }
+      .badge-no-txt { font: 700 10px 'Inter', 'DejaVu Sans', sans-serif; fill: #991b1b; text-anchor: middle; }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309"/>
+    </marker>
+  </defs>
+
+  <rect x="6" y="6" width="1108" height="708" rx="12" class="bg"/>
+  <text x="28" y="38" class="title">C4 Level 2 — Container &amp; Process Boundary View</text>
+  <text x="28" y="58" class="subtitle">Authoritative C17 split: CLI session helper (links notify.c) vs. broker daemon (owns state, spool, and socket; excludes notify.c)</text>
+
+  <!-- System Boundary -->
+  <rect x="28" y="78" width="760" height="540" class="sys-box"/>
+  <text x="44" y="100" class="sys-lbl">Synapse Continuity [System Boundary — C17, MIT]</text>
+
+  <!-- Container 1: CLI -->
+  <rect x="48" y="118" width="320" height="296" class="node-cli"/>
+  <text x="208" y="144" class="n-title">synapse-continuity</text>
+  <text x="208" y="160" class="n-tag">[C17 CLI &amp; Session Helper Executable]</text>
+  <rect x="92" y="170" width="232" height="20" class="badge-ok"/>
+  <text x="208" y="184" class="badge-ok-txt">Links src/notify.c (User Session D-Bus)</text>
+
+  <rect x="64" y="202" width="138" height="54" class="node-sub"/>
+  <text x="133" y="220" class="sub-title">CLI &amp; Consent</text>
+  <text x="133" y="234" class="sub-body">main.c, output.c</text>
+  <text x="133" y="247" class="sub-body">--format, [y/N], tokens</text>
+
+  <rect x="214" y="202" width="138" height="54" class="node-sub"/>
+  <text x="283" y="220" class="sub-title">Broker IPC Client</text>
+  <text x="283" y="234" class="sub-body">client.c, ipc.c</text>
+  <text x="283" y="247" class="sub-body">SC1\0 + SCM_RIGHTS</text>
+
+  <rect x="64" y="268" width="138" height="54" class="node-sub"/>
+  <text x="133" y="286" class="sub-title">Session Notify</text>
+  <text x="133" y="300" class="sub-body">notify.c (CLI-only)</text>
+  <text x="133" y="313" class="sub-body">freedesktop.Notifications</text>
+
+  <rect x="214" y="268" width="138" height="54" class="node-sub"/>
+  <text x="283" y="286" class="sub-title">Direct / Fallback</text>
+  <text x="283" y="300" class="sub-body">clipboard, ntransport,</text>
+  <text x="283" y="313" class="sub-body">device, route, loopback</text>
+
+  <rect x="64" y="334" width="288" height="64" class="node-sub"/>
+  <text x="208" y="352" class="sub-title">Shared Policy &amp; Inventory Modules</text>
+  <text x="208" y="367" class="sub-body">inventory.c, discovery.c, ndiscovery.c, nadvertise.c,</text>
+  <text x="208" y="381" class="sub-body">identity.c (peer-&lt;machine-id&gt;), state.c</text>
+
+  <!-- Container 2: Broker Daemon -->
+  <rect x="444" y="118" width="324" height="296" class="node-broker"/>
+  <text x="606" y="144" class="n-title">synapse-continuityd</text>
+  <text x="606" y="160" class="n-tag">[C17 Policy Broker Daemon]</text>
+  <rect x="488" y="170" width="236" height="20" class="badge-no"/>
+  <text x="606" y="184" class="badge-no-txt">Excludes src/notify.c (No Session Notify)</text>
+
+  <rect x="460" y="202" width="140" height="54" class="node-sub"/>
+  <text x="530" y="220" class="sub-title">Event Loop &amp; IPC</text>
+  <text x="530" y="234" class="sub-body">daemon.c, ipc.c</text>
+  <text x="530" y="247" class="sub-body">SO_PEERCRED, memfd</text>
+
+  <rect x="612" y="202" width="140" height="54" class="node-sub"/>
+  <text x="682" y="220" class="sub-title">Peer TCP Listener</text>
+  <text x="682" y="234" class="sub-body">ntransport.c (opt-in)</text>
+  <text x="682" y="247" class="sub-body">64 KiB chunks, &lt;=8 MiB</text>
+
+  <rect x="460" y="268" width="140" height="54" class="node-sub"/>
+  <text x="530" y="286" class="sub-title">Wayland Clipboard</text>
+  <text x="530" y="300" class="sub-body">clipboard.c</text>
+  <text x="530" y="313" class="sub-body">ext primary, wlr compat</text>
+
+  <rect x="612" y="268" width="140" height="54" class="node-sub"/>
+  <text x="682" y="286" class="sub-title">mDNS &amp; Peers</text>
+  <text x="682" y="300" class="sub-body">nadvertise, ndiscovery</text>
+  <text x="682" y="313" class="sub-body">discovery.c, identity.c</text>
+
+  <rect x="460" y="334" width="292" height="64" class="node-sub"/>
+  <text x="606" y="352" class="sub-title">State, Spool, Routes &amp; Device Inventory</text>
+  <text x="606" y="367" class="sub-body">state.c (atomic 0600, revisioned), route.c (TTL 300 s),</text>
+  <text x="606" y="381" class="sub-body">device.c (read-only /proc &amp; /sys), loopback.c</text>
+
+  <!-- Container 3: State & Spool -->
+  <rect x="444" y="470" width="324" height="124" class="node-store"/>
+  <text x="606" y="498" class="n-title">Canonical State &amp; Spool</text>
+  <text x="606" y="514" class="n-tag">[XDG_RUNTIME_DIR / SYNAPSE_CONTINUITY_STATE_DIR]</text>
+  <text x="606" y="536" class="n-body">state.json (mode 0600, atomic temp+rename)</text>
+  <text x="606" y="553" class="n-body">Pending transfer spool files (mode 0600, O_EXCL)</text>
+  <text x="606" y="570" class="n-body">continuity.sock (AF_UNIX listener, mode 0700)</text>
+
+  <!-- Shared Libraries inside bottom-left -->
+  <rect x="48" y="470" width="170" height="124" class="node-lib"/>
+  <text x="133" y="498" class="n-title">libsynapse-core</text>
+  <text x="133" y="514" class="n-tag">[First-Party SDK]</text>
+  <text x="133" y="536" class="n-body">synapse_json_string</text>
+  <text x="133" y="553" class="n-body">synapse_read_file</text>
+  <text x="133" y="570" class="n-body">Linked by CLI &amp; Broker</text>
+
+  <rect x="234" y="470" width="186" height="124" class="node-lib"/>
+  <text x="327" y="498" class="n-title">libsynapse-mdns</text>
+  <text x="327" y="514" class="n-tag">[First-Party SDK — API v1]</text>
+  <text x="327" y="536" class="n-body">libsynapse-mdns.so.1</text>
+  <text x="327" y="553" class="n-body">Startup major check</text>
+  <text x="327" y="570" class="n-body">No private Avahi fallback</text>
+
+  <!-- External Systems (Right Column) -->
+  <rect x="832" y="106" width="256" height="112" class="node-warn"/>
+  <text x="960" y="132" class="n-title">Remote Synapse Peer</text>
+  <text x="960" y="148" class="n-tag">[Opt-in Plaintext TCP]</text>
+  <text x="960" y="168" class="n-body">trust: "unattested"</text>
+  <text x="960" y="184" class="n-body">originProven: false</text>
+  <text x="960" y="200" class="n-body">Declared MIME + exact bytes</text>
+
+  <rect x="832" y="246" width="256" height="104" class="node-ext"/>
+  <text x="960" y="272" class="n-title">Wayland Compositor</text>
+  <text x="960" y="288" class="n-tag">[Session Socket]</text>
+  <text x="960" y="308" class="n-body">ext-data-control-v1 (primary)</text>
+  <text x="960" y="324" class="n-body">wlr-data-control-unstable-v1</text>
+  <text x="960" y="340" class="n-body">Retention check required</text>
+
+  <rect x="832" y="378" width="256" height="104" class="node-ext"/>
+  <text x="960" y="404" class="n-title">Session D-Bus Services</text>
+  <text x="960" y="420" class="n-tag">[User Session Bus]</text>
+  <text x="960" y="440" class="n-body">org.freedesktop.Notifications</text>
+  <text x="960" y="456" class="n-body">org.kde.kdeconnect (read-only)</text>
+  <text x="960" y="472" class="n-body">systemd --user (Deskflow)</text>
+
+  <rect x="832" y="510" width="256" height="96" class="node-ext"/>
+  <text x="960" y="536" class="n-title">Avahi Daemon</text>
+  <text x="960" y="552" class="n-tag">[System mDNS Responder]</text>
+  <text x="960" y="572" class="n-body">_synapse-continuity._tcp</text>
+  <text x="960" y="588" class="n-body">Consumed via libsynapse-mdns</text>
+
+  <!-- Edges -->
+  <!-- CLI -> Broker (AF_UNIX) -->
+  <path d="M 368 242 L 442 242" class="edge"/>
+  <rect x="374" y="206" width="64" height="30" class="edge-pill"/>
+  <text x="406" y="219" class="edge-lbl">AF_UNIX</text>
+  <text x="406" y="231" class="edge-lbl">memfd</text>
+
+  <!-- Broker -> State -->
+  <path d="M 606 414 L 606 468" class="edge"/>
+  <rect x="526" y="428" width="160" height="24" class="edge-pill"/>
+  <text x="606" y="444" class="edge-lbl">Atomic 0600 R/W + spool</text>
+
+  <!-- CLI -> libs -->
+  <path d="M 133 414 L 133 468" class="edge"/>
+  <path d="M 300 414 L 300 468" class="edge"/>
+
+  <!-- Broker -> libs -->
+  <path d="M 480 414 L 385 468" class="edge"/>
+
+  <!-- Broker <-> Remote Peer -->
+  <path d="M 768 180 L 830 180" class="edge-warn"/>
+  <rect x="752" y="138" width="88" height="28" class="edge-pill-warn"/>
+  <text x="796" y="151" class="edge-lbl-warn">Plaintext</text>
+  <text x="796" y="163" class="edge-lbl-warn">--tcp-port</text>
+
+  <!-- Broker -> Wayland -->
+  <path d="M 768 298 L 830 298" class="edge"/>
+  <rect x="766" y="266" width="64" height="22" class="edge-pill"/>
+  <text x="798" y="281" class="edge-lbl">Wayland</text>
+
+  <!-- Broker/CLI -> Session D-Bus -->
+  <path d="M 768 394 L 830 414" class="edge"/>
+  <rect x="762" y="366" width="68" height="22" class="edge-pill"/>
+  <text x="796" y="381" class="edge-lbl">sd-bus</text>
+
+  <!-- libsynapse-mdns -> Avahi -->
+  <path d="M 327 594 L 327 646 L 960 646 L 960 608" class="edge"/>
+  <rect x="540" y="633" width="220" height="24" class="edge-pill"/>
+  <text x="650" y="649" class="edge-lbl">libavahi-client (owned by libsynapse-mdns)</text>
+
+  <!-- Footer Note -->
+  <rect x="28" y="668" width="1064" height="34" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="44" y="689" class="subtitle">Boundary rule: live broker refusals are final (CLI never bypasses retention gate). Payloads never enter argv, env, logs, or JSON status.</text>
+</svg>

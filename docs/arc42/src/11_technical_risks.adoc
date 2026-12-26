@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT
+[[section-technical-risks]]
+== Risks and Technical Debt
+
+Every risk and technical-debt item below is grounded strictly in repository
+baseline `develop@7b04dba` (`0.1.0-alpha.1`).
+
+[cols="1,3,1,2,1,4,2",options="header"]
+|===
+|# |Item |Type |Impact |Priority |Mitigation & Current Boundary |Reference
+
+|1
+|Plaintext `unattested` LAN transport (no Phase 4 pairing, authenticated encryption, peer trust, or revocation)
+|Risk
+|Any LAN host can connect to an opted-in `--tcp-port`, inspect plaintext payloads, or declare an arbitrary `peer-<id>` (including overwriting an unverified `peers status` record).
+|High
+|Listener is off by default (`tcpPort: null`); `--bind 127.0.0.1` restricts to loopback; all remote records are marked `trust: "unattested"` / `originProven: false`; automatic trusted routing is disabled; transfers never auto-apply; inbound logs record `observed-source`. Implement Phase 4 pairing, authenticated crypto, fingerprint pinning, and revocation before any live interop claim.
+|link:../../adr/0005-explicit-unattested-plaintext-boundary.md[ADR-0005]
+
+|2
+|Unmerged feature work living on separate feature branches/worktrees (not present in `develop@7b04dba`)
+|Debt
+|Later MPRIS media inventory, clipboard short-I/O hardening, roadmap reconciliation, and XDG portal/EIS input-sharing work exist only on separate unmerged feature branches/worktrees; assuming them in `7b04dba` would misrepresent shipped behavior.
+|Medium
+|Keep all `7b04dba` documentation strictly scoped to the merged tree; update arc42 §5, §6, §10, and the User Manual explicitly as each feature branch passes qualification and merges into `develop`.
+|`develop@7b04dba`
+
+|3
+|Local KWin seat observations do not qualify Hyprland seats or multi-host LAN production interop
+|Risk
+|Compositor differences (`ext-data-control-v1` vs `wlr-data-control-unstable-v1`, presence or absence of a clipboard manager) and LAN firewall/interface behavior can cause retention or reachability regressions outside tested rigs.
+|High
+|Keep retention verification (`retained: true`) mandatory, preserve `transfer save` as the binary/headless escape hatch, and require dedicated physical acceptance on Hyprland and multi-host LAN rigs before release approval.
+|link:../../adr/0003-wayland-clipboard-retention-and-consented-spool.md[ADR-0003]
+
+|4
+|`Makefile` hardcodes `x86_64` flags and x86 `isa-check` (missing automatic `armv8-a` parameterization for `aarch64` / NVIDIA DGX Spark)
+|Debt
+|Building directly on `aarch64` targets such as NVIDIA DGX Spark requires overriding `-march=x86-64` and bypassing the x86-specific `readelf` `.note.x86-64.iso.level` check in `Makefile`.
+|Medium
+|Parameterize `Makefile` by target architecture (`uname -m` / explicit `ARCH`) to select `-march=x86-64` + `x86-64-baseline` gate on `x86_64` and `-march=armv8-a` + ELF architecture/hardening verification on `aarch64`.
+|link:../../adr/0004-dual-arch-baseline-target-builds.md[ADR-0004]
+
+|5
+|Pre-definitive CLI without localized man pages
+|Debt
+|Synapse localization policy requires man pages for all 64 pinned GUI locales once a CLI is declared definitive; `0.1.0-alpha.1` CLI flags and subcommands are still pre-definitive and ship no man pages yet.
+|Low
+|Keep CLI human text strictly deterministic `en_US`, freeze observable literals before declaring the CLI definitive, and generate/verify the 64-locale man-page set as part of the definitive CLI release gate.
+|Workspace localization policy
+
+|6
+|Transient mDNS cache lifetime outliving a stopped broker
+|Risk
+|`peers` can report `reachable: true` from cached mDNS records after a remote broker has exited, causing a subsequent `ntransport send --peer` to fail with `peer-unknown` or `connection-refused`.
+|Medium
+|Documented honestly in `json-contracts.md` and the User Manual: `reachable` reflects discovery observation only; only a completed send proves live reachability.
+|link:../../json-contracts.md[json-contracts.md]
+
+|7
+|Unimplemented external transport adapters (`macos-builtins`, live KDE Connect / Deskflow routing)
+|Debt
+|Declared capabilities beyond clipboard, spool transfers, inbox messages, and device status remain `planned` in `capabilities/v1`; `macos-builtins` reports `not-configured`.
+|Medium
+|Keep external adapters strictly read-only in inventory until native parity and explicit consent/routing qualification land.
+|link:../../architecture.md[architecture.md]
+|===

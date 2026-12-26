@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT
+[[section-architecture-constraints]]
+== Architecture Constraints
+
+=== Technical Constraints
+
+[cols="2,4",options="header"]
+|===
+|Constraint |Background & Verification
+
+|C17 Native Authoritative Core
+|Both `synapse-continuity` and `synapse-continuityd` are written in ISO C17 (`-std=c17 -Wall -Wextra -Wpedantic -Werror`) with hardening (`-D_FORTIFY_SOURCE=3`, `-fstack-protector-strong`, `-fPIE`, `-Wl,-z,relro,-z,now -pie`).
+
+|Released First-Party SDK Boundaries
+|Must link dynamically against released `libsynapse-core` and `libsynapse-mdns >= 0.1.0-alpha.1` (API/ABI major 1, SONAME `libsynapse-mdns.so.1`). Never copy or compile sibling library source trees or link `libavahi-client` directly.
+
+|Linux Kernel & Session Primitives
+|Relies on Linux `AF_UNIX` `SO_PEERCRED`, `SCM_RIGHTS`, `memfd_create` (`MFD_ALLOW_SEALING`, `F_SEAL_WRITE \| F_SEAL_SHRINK`), `wayland-client` (`ext-data-control-v1` / `wlr-data-control-unstable-v1`), and `libsystemd` (`sd-bus`, `sd-id128`).
+
+|Bounded Resources & Timeouts
+|Fixed state limits (16 peers, 32 leases, 16 plans, 32 routes, 16 transfers, 8 messages, 16 peer status records), 8 MiB native transfer cap, 64 KiB frame chunk cap, 4096-byte message body cap, 2048-byte device report cap, 5 s socket IO timeout, and 10 s TCP accept timeout.
+
+|Baseline Target ISA Gate
+|`x86_64` release artifacts must pass `make isa-check` asserting `x86-64-baseline` in `.note.x86-64.iso.level`; `aarch64` targets (e.g., NVIDIA DGX Spark) target portable `armv8-a` baseline builds (see link:../../adr/0004-dual-arch-baseline-target-builds.md[ADR-0004] and §11).
+
+|Link-Time Session Bus Separation
+|`src/notify.c` (`org.freedesktop.Notifications`) is compiled exclusively into `synapse-continuity` (`SOURCES`) and excluded from `synapse-continuityd` (`DAEMON_SOURCES`), enforcing at build time that the broker never presents desktop notifications.
+|===
+
+=== Organizational & Policy Constraints
+
+[cols="2,4",options="header"]
+|===
+|Constraint |Background
+
+|First-Party MIT Licensing & SPDX
+|All first-party C17 source, build files, tests, and documentation carry MIT license text and `SPDX-License-Identifier: MIT` markers. Third-party protocol XMLs and linked libraries retain their own licenses and notices.
+
+|Deterministic `en_US` CLI / Machine-Neutral JSON
+|CLI human text is deterministic `en_US` regardless of session locale. Every subcommand supports `--format text\|json` (invalid values exit `2`), and machine contracts use versioned `synapse.continuity.*/v1` schemas.
+
+|Public Documentation Independence
+|Product documentation describes Synapse Continuity on its own terms without framing it as a comparison with proprietary ecosystems; only required interoperability adapter and dependency names are referenced.
+
+|No Unverified Live Interop Claims
+|Hostile/loopback test suites do not establish physical LAN, Hyprland, or paired interoperability. Physical rig observations are recorded separately from source qualification until release gates review them.
+
+|Git Flow Branching
+|Feature work branches from and merges to `develop`; `main` contains accepted release history only.
+|===
