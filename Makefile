@@ -61,7 +61,7 @@ DAEMON_OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(DAEMON_SOURCES))
 TARGET = $(BUILD_DIR)/synapse-continuity
 DAEMON_TARGET = $(BUILD_DIR)/synapse-continuityd
 
-.PHONY: all clean test mdns-test trust-test display-test build-directory-test check-mdns install isa-check gate
+.PHONY: all clean test mdns-test trust-test display-test input-lease-test build-directory-test check-mdns install isa-check gate
 all: $(TARGET) $(DAEMON_TARGET) | check-mdns
 
 check-mdns:
@@ -105,11 +105,17 @@ trust-test: $(TARGET) $(DAEMON_TARGET)
 display-test: $(TARGET)
 	$(TEST_ENV) python3 -B tests/touch-display-run.py --bin "$(abspath $(TARGET))" -v
 
+$(BUILD_DIR)/input-lease-test: tests/input-lease.c src/input_lease.c src/input_lease.h | $(BUILD_DIR)
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) -Isrc -o "$@" tests/input-lease.c src/input_lease.c $(BASE_LDFLAGS) $(LDFLAGS) $(LDLIBS)
+
+input-lease-test: $(BUILD_DIR)/input-lease-test
+	"$(BUILD_DIR)/input-lease-test"
+
 # Copy only source inputs into an owned temporary directory, never lib sources.
 build-directory-test: | check-mdns
 	CORE_ROOT="$(CORE_ROOT)" MDNS_ROOT="$(MDNS_ROOT)" CC="$(CC)" CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS)" LDFLAGS="$(LDFLAGS)" $(TEST_ENV) python3 -I -B tests/build-directory.py
 
-test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-policy build-directory-test | check-mdns
+test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-policy build-directory-test input-lease-test | check-mdns
 	$(TEST_ENV) "$(BUILD_DIR)/mdns-policy"
 	$(TEST_ENV) ./tests/run.sh "$(abspath $(TARGET))" "$(abspath $(DAEMON_TARGET))"
 
