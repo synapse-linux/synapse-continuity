@@ -6,6 +6,7 @@
 #include "crypto_channel.h"
 #include "touch_display.h"
 #include "touch_adapter.h"
+#include "touch_dashboard.h"
 
 #include <synapse/core.h>
 
@@ -1283,6 +1284,129 @@ int main(int argc, char **argv) {
                 return 0;
             }
             fputs("synapse-continuity: unknown display adapter subcommand\n", stderr);
+            return 2;
+        }
+        if (strcmp(sub, "dashboard") == 0 && argc >= 4) {
+            const char *dsub = argv[3];
+            if (strcmp(dsub, "validate") == 0 || strcmp(dsub, "install") == 0) {
+                const char *file_path = NULL;
+                for (int i = 4; i < argc; ++i) {
+                    if (strcmp(argv[i], "--file") == 0 && i + 1 < argc) file_path = argv[++i];
+                    else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                    else { fputs("synapse-continuity: invalid dashboard arguments\n", stderr); return 2; }
+                }
+                if (!file_path) {
+                    fputs("synapse-continuity: --file is required\n", stderr);
+                    return 2;
+                }
+                touch_dashboard_profile prof;
+                char err[128] = {0};
+                int rc = (strcmp(dsub, "install") == 0)
+                             ? continuity_touch_dashboard_install(state_dir, file_path, &prof, err, sizeof(err))
+                             : continuity_touch_dashboard_load_file(file_path, &prof, err, sizeof(err));
+                if (rc != 0) {
+                    fprintf(stderr, "synapse-continuity: dashboard %s failed: %s\n", dsub, err);
+                    return 2;
+                }
+                continuity_touch_dashboard_print_profile(&prof, json_fmt);
+                return 0;
+            }
+            if (strcmp(dsub, "list") == 0) {
+                touch_dashboard_catalog cat;
+                if (continuity_touch_dashboard_list(state_dir, &cat) != 0) {
+                    fputs("synapse-continuity: dashboard list failed\n", stderr);
+                    return 2;
+                }
+                continuity_touch_dashboard_print_catalog(&cat, json_fmt);
+                return 0;
+            }
+            if (strcmp(dsub, "remove") == 0) {
+                const char *id = NULL;
+                for (int i = 4; i < argc; ++i) {
+                    if (strcmp(argv[i], "--id") == 0 && i + 1 < argc) id = argv[++i];
+                    else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                    else { fputs("synapse-continuity: invalid dashboard remove arguments\n", stderr); return 2; }
+                }
+                if (!id || continuity_touch_dashboard_remove(state_dir, id) != 0) {
+                    fputs("synapse-continuity: dashboard remove failed\n", stderr);
+                    return 2;
+                }
+                if (!json_fmt) printf("removed dashboard %s\n", id);
+                else printf("{\"schema\":\"synapse.continuity.touch-dashboard-mutation/v1\",\"action\":\"remove\",\"id\":\"%s\",\"ok\":true}\n", id);
+                return 0;
+            }
+            if (strcmp(dsub, "activate") == 0) {
+                const char *id = NULL;
+                bool auto_mode = false;
+                for (int i = 4; i < argc; ++i) {
+                    if (strcmp(argv[i], "--id") == 0 && i + 1 < argc) id = argv[++i];
+                    else if (strcmp(argv[i], "--auto") == 0) auto_mode = true;
+                    else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                    else { fputs("synapse-continuity: invalid dashboard activate arguments\n", stderr); return 2; }
+                }
+                if ((id && auto_mode) || (!id && !auto_mode)) {
+                    fputs("synapse-continuity: specify either --id <profile> or --auto\n", stderr);
+                    return 2;
+                }
+                if (continuity_touch_dashboard_set_active(state_dir, auto_mode ? NULL : id) != 0) {
+                    fputs("synapse-continuity: dashboard activate failed\n", stderr);
+                    return 2;
+                }
+                if (!json_fmt) printf("dashboard active mode: %s\n", auto_mode ? "auto" : id);
+                else printf("{\"schema\":\"synapse.continuity.touch-dashboard-active/v1\",\"manualPin\":%s,\"profileId\":\"%s\"}\n",
+                            auto_mode ? "false" : "true", auto_mode ? "" : id);
+                return 0;
+            }
+            if (strcmp(dsub, "resolve") == 0) {
+                const char *proc = NULL, *title = NULL;
+                for (int i = 4; i < argc; ++i) {
+                    if (strcmp(argv[i], "--process") == 0 && i + 1 < argc) proc = argv[++i];
+                    else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) title = argv[++i];
+                    else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                    else { fputs("synapse-continuity: invalid dashboard resolve arguments\n", stderr); return 2; }
+                }
+                touch_dashboard_profile prof;
+                bool matched = false;
+                char reason[64] = {0};
+                if (continuity_touch_dashboard_resolve(state_dir, proc, title, &prof,
+                                                       &matched, reason, sizeof(reason)) != 0) {
+                    fputs("synapse-continuity: dashboard resolve failed\n", stderr);
+                    return 2;
+                }
+                if (!json_fmt) {
+                    printf("resolved: matched=%s reason=%s id=%s\n",
+                           matched ? "true" : "false", reason, matched ? prof.id : "");
+                } else {
+                    printf("{\"schema\":\"synapse.continuity.touch-dashboard-resolve/v1\","
+                           "\"matched\":%s,\"reason\":\"%s\",\"profileId\":\"%s\","
+                           "\"focusPolicy\":\"%s\",\"widgetCount\":%zu}\n",
+                           matched ? "true" : "false", reason,
+                           matched ? prof.id : "",
+                           matched ? prof.focus_policy : "",
+                           matched ? prof.widget_count : (size_t)0U);
+                }
+                return 0;
+            }
+            if (strcmp(dsub, "feed") == 0) {
+                const char *pid = NULL, *sid = NULL, *root = NULL;
+                for (int i = 4; i < argc; ++i) {
+                    if (strcmp(argv[i], "--id") == 0 && i + 1 < argc) pid = argv[++i];
+                    else if (strcmp(argv[i], "--source") == 0 && i + 1 < argc) sid = argv[++i];
+                    else if (strcmp(argv[i], "--root") == 0 && i + 1 < argc) root = argv[++i];
+                    else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                    else { fputs("synapse-continuity: invalid dashboard feed arguments\n", stderr); return 2; }
+                }
+                char *feed_json = NULL;
+                if (!pid || !sid || !root ||
+                    continuity_touch_dashboard_read_feed(state_dir, pid, sid, root, &feed_json) != 0) {
+                    fputs("synapse-continuity: dashboard feed read rejected\n", stderr);
+                    return 2;
+                }
+                printf("%s\n", feed_json);
+                free(feed_json);
+                return 0;
+            }
+            fputs("synapse-continuity: unknown display dashboard subcommand\n", stderr);
             return 2;
         }
         fputs("synapse-continuity: unknown display subcommand\n", stderr);

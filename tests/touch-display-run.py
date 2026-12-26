@@ -325,6 +325,135 @@ class TouchAuxiliaryDisplayTests(unittest.TestCase):
         self.assertIn("xrandr --output HDMI-A-2 --brightness 0.00", xlines)
         self.assertIn("xinput map-to-output usb:04f3:2a1c HDMI-A-2", xlines)
 
+    def test_td2a_companion_dashboard_install_resolve_pin_and_safe_feed(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        example_profile = repo_root / "examples" / "dashboards" / "mmorpg-companion.json"
+
+        # Install companion game dashboard profile
+        inst = self.run_cli("display", "dashboard", "install", "--file", str(example_profile), "--format", "json")
+        self.assertEqual(inst.returncode, 0, inst.stderr)
+        idoc = json.loads(inst.stdout)
+        self.assertEqual(idoc["id"], "mmorpg-companion")
+        self.assertEqual(idoc["focusPolicy"], "non-activating")
+        self.assertEqual(idoc["widgetCount"], 6)
+        self.assertEqual(
+            stat.S_IMODE((self.state_dir / "dashboards" / "mmorpg-companion.json").stat().st_mode),
+            0o600,
+        )
+
+        # Install a default fallback profile
+        default_file = self.state_dir / "default-src.json"
+        default_file.write_text(json.dumps({
+            "schema": "synapse.continuity.touch-dashboard/v1",
+            "id": "default",
+            "title": "Desktop Overview",
+            "focusPolicy": "non-activating",
+            "match": {"priority": 10},
+            "grid": {"columns": 4, "rows": 2},
+            "widgets": [{
+                "id": "clock-note", "kind": "note", "title": "Quick Notes",
+                "col": 0, "row": 0, "colSpan": 2, "rowSpan": 2, "items": ["Ready"]
+            }]
+        }), encoding="utf-8")
+        self.assertEqual(
+            self.run_cli("display", "dashboard", "install", "--file", str(default_file)).returncode, 0
+        )
+
+        # App-aware process match (case-insensitive) -> selects mmorpg-companion
+        r_game = json.loads(self.run_cli(
+            "display", "dashboard", "resolve", "--process", "MMORPG-CLIENT.EXE", "--format", "json"
+        ).stdout)
+        self.assertTrue(r_game["matched"])
+        self.assertEqual(r_game["profileId"], "mmorpg-companion")
+        self.assertEqual(r_game["reason"], "process-match")
+
+        # Window title match -> selects mmorpg-companion
+        r_title = json.loads(self.run_cli(
+            "display", "dashboard", "resolve", "--title", "Night Realm Session", "--format", "json"
+        ).stdout)
+        self.assertEqual(r_title["profileId"], "mmorpg-companion")
+        self.assertEqual(r_title["reason"], "window-title-match")
+
+        # Unrelated app -> falls back to default
+        r_other = json.loads(self.run_cli(
+            "display", "dashboard", "resolve", "--process", "firefox", "--format", "json"
+        ).stdout)
+        self.assertEqual(r_other["profileId"], "default")
+        self.assertEqual(r_other["reason"], "default-fallback")
+
+        # Manual pin overrides auto-match; --auto restores it
+        self.assertEqual(
+            self.run_cli("display", "dashboard", "activate", "--id", "default").returncode, 0
+        )
+        r_pin = json.loads(self.run_cli(
+            "display", "dashboard", "resolve", "--process", "mmorpg-client.exe", "--format", "json"
+        ).stdout)
+        self.assertEqual(r_pin["profileId"], "default")
+        self.assertEqual(r_pin["reason"], "manual-pin")
+
+        self.assertEqual(
+            self.run_cli("display", "dashboard", "activate", "--auto").returncode, 0
+        )
+        r_auto = json.loads(self.run_cli(
+            "display", "dashboard", "resolve", "--process", "mmorpg-client.exe", "--format", "json"
+        ).stdout)
+        self.assertEqual(r_auto["profileId"], "mmorpg-companion")
+
+        # Read-only local JSON feed works inside feed_root and blocks symlink escape
+        feed_root = self.state_dir / "feeds"
+        (feed_root / "companion").mkdir(parents=True, exist_ok=True)
+        (feed_root / "companion" / "session-summary.json").write_text(
+            json.dumps({"zone": "Raid Wing", "flaskRemainingSec": 1800}), encoding="utf-8"
+        )
+        feed_res = self.run_cli(
+            "display", "dashboard", "feed",
+            "--id", "mmorpg-companion", "--source", "addon-export", "--root", str(feed_root)
+        )
+        self.assertEqual(feed_res.returncode, 0, feed_res.stderr)
+        fdoc = json.loads(feed_res.stdout)
+        self.assertEqual(fdoc["schema"], "synapse.continuity.touch-dashboard-feed/v1")
+        self.assertEqual(fdoc["data"]["zone"], "Raid Wing")
+
+        # Symlink escape attempt must fail closed
+        secret = self.state_dir / "outside.json"
+        secret.write_text('{"secret":true}', encoding="utf-8")
+        (feed_root / "companion" / "session-summary.json").unlink()
+        (feed_root / "companion" / "session-summary.json").symlink_to(secret)
+        bad_feed = self.run_cli(
+            "display", "dashboard", "feed",
+            "--id", "mmorpg-companion", "--source", "addon-export", "--root", str(feed_root)
+        )
+        self.assertNotEqual(bad_feed.returncode, 0)
+
+    def test_td2a_dashboard_validator_rejects_unsafe_profiles(self) -> None:
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        base = {
+            "schema": "synapse.continuity.touch-dashboard/v1",
+            "id": "bad-test",
+            "title": "Bad Profile",
+            "focusPolicy": "non-activating",
+            "grid": {"columns": 4, "rows": 4},
+            "dataSources": [],
+            "widgets": [{
+                "id": "w1", "kind": "note", "title": "Note",
+                "col": 0, "row": 0, "colSpan": 2, "rowSpan": 2
+            }]
+        }
+        cases = [
+            ("focus-steal", {**base, "focusPolicy": "activate"}),
+            ("shell-source", {**base, "dataSources": [{"id": "s1", "kind": "shell-command"}]}),
+            ("memory-source", {**base, "dataSources": [{"id": "s1", "kind": "process-memory"}]}),
+            ("path-traversal", {**base, "dataSources": [{"id": "s1", "kind": "json-file", "relativePath": "../../etc/passwd"}]}),
+            ("out-of-grid", {**base, "widgets": [{"id": "w1", "kind": "note", "title": "OOB", "col": 3, "row": 0, "colSpan": 2, "rowSpan": 1}]}),
+            ("dangling-source", {**base, "widgets": [{"id": "w1", "kind": "metric", "title": "M", "col": 0, "row": 0, "colSpan": 1, "rowSpan": 1, "sourceId": "missing"}]}),
+        ]
+        for label, payload in cases:
+            with self.subTest(case=label):
+                p = self.state_dir / f"{label}.json"
+                p.write_text(json.dumps(payload), encoding="utf-8")
+                res = self.run_cli("display", "dashboard", "validate", "--file", str(p))
+                self.assertNotEqual(res.returncode, 0, f"{label} should have been rejected")
+
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(add_help=False)

@@ -1,0 +1,114 @@
+{
+  "schema": "synapse.continuity.touch-dashboard/v1",
+  "id": "mmorpg-companion",
+  "title": "MMORPG Companion Deck",
+  "focusPolicy": "non-activating",
+  "match": {
+    "processNames": ["mmorpg-client.exe", "mmorpg-classic.exe", "mmorpg-client"],
+    "windowTitleContains": "Realm",
+    "priority": 80
+  },
+  "grid": {
+    "columns": 6,
+    "rows": 4
+  },
+  "dataSources": [
+    {
+      "id": "host-perf",
+      "kind": "host-telemetry",
+      "refreshMs": 1000
+    },
+    {
+      "id": "voice-mixer",
+      "kind": "host-audio",
+      "refreshMs": 500
+    },
+    {
+      "id": "addon-export",
+      "kind": "json-file",
+      "relativePath": "companion/session-summary.json",
+      "refreshMs": 2000
+    },
+    {
+      "id": "pull-timer",
+      "kind": "local-timer",
+      "refreshMs": 500
+    }
+  ],
+  "widgets": [
+    {
+      "id": "perf-bar",
+      "kind": "metric",
+      "title": "Host Telemetry",
+      "col": 0,
+      "row": 0,
+      "colSpan": 2,
+      "rowSpan": 1,
+      "sourceId": "host-perf",
+      "items": ["CPU Temp", "GPU Load", "Frame Time", "Network RTT"]
+    },
+    {
+      "id": "raid-checklist",
+      "kind": "checklist",
+      "title": "Pre-Pull Checklist",
+      "col": 0,
+      "row": 1,
+      "colSpan": 2,
+      "rowSpan": 3,
+      "items": [
+        "Flask active",
+        "Food buff active",
+        "Weapon oil / rune",
+        "Repair 100%",
+        "Potions stocked"
+      ]
+    },
+    {
+      "id": "boss-notes",
+      "kind": "quick-reference",
+      "title": "Encounter Notes",
+      "col": 2,
+      "row": 0,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "sourceId": "addon-export",
+      "items": [
+        "Phase 1: stack markers",
+        "Phase 2: interrupt rotation",
+        "Phase 3: save defensives"
+      ]
+    },
+    {
+      "id": "manual-timers",
+      "kind": "timer",
+      "title": "Manual Timers",
+      "col": 2,
+      "row": 2,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "sourceId": "pull-timer",
+      "items": ["Pull 10s", "Respawn 60s", "Break 300s"]
+    },
+    {
+      "id": "audio-mix",
+      "kind": "audio-slider",
+      "title": "Game / Voice Audio",
+      "col": 4,
+      "row": 0,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "sourceId": "voice-mixer",
+      "items": ["Game", "Voice Chat", "Music"]
+    },
+    {
+      "id": "media-deck",
+      "kind": "media-controls",
+      "title": "Media Playback",
+      "col": 4,
+      "row": 2,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "items": ["Previous", "Play/Pause", "Next"]
+    }
+  ]
+}
