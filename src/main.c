@@ -4,6 +4,7 @@
 #include "continuity_internal.h"
 #include "trust.h"
 #include "crypto_channel.h"
+#include "touch_display.h"
 
 #include <synapse/core.h>
 
@@ -218,6 +219,23 @@ static int message_spool_write(const char *kind, const char *title, const char *
         if (snprintf(path, path_cap, "%s", tmpl) >= (int)path_cap) return -1;
     }
     return rc;
+}
+
+static bool parse_u64_strict(const char *s, uint64_t *out) {
+    if (!s || !*s || s[0] == '-' || s[0] == '+' || !out) return false;
+    errno = 0;
+    char *end = NULL;
+    unsigned long long val = strtoull(s, &end, 10);
+    if (errno != 0 || !end || *end != '\0') return false;
+    *out = (uint64_t)val;
+    return true;
+}
+
+static bool parse_bool_strict(const char *s, bool *out) {
+    if (!s || !out) return false;
+    if (strcmp(s, "true") == 0) { *out = true; return true; }
+    if (strcmp(s, "false") == 0) { *out = false; return true; }
+    return false;
 }
 
 int main(int argc, char **argv) {
@@ -1026,6 +1044,195 @@ int main(int argc, char **argv) {
         }
         printf("%s\n", doc_buf);
         return 0;
+    }
+    if (strcmp(argv[1], "display") == 0 && argc >= 3) {
+        char state_dir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(state_dir, sizeof(state_dir)) != 0) {
+            fputs("synapse-continuity: display state dir failed\n", stderr);
+            return 2;
+        }
+        const char *sub = argv[2];
+        output_format fmt = format_after(argc, argv, 3);
+        bool json_fmt = (fmt == OUTPUT_JSON);
+        continuity_touch_display cfg;
+        if (continuity_touch_display_load(state_dir, &cfg) != 0) {
+            fputs("synapse-continuity: display state load failed\n", stderr);
+            return 2;
+        }
+        if (strcmp(sub, "status") == 0) {
+            continuity_touch_display_print(&cfg, json_fmt);
+            return 0;
+        }
+        if (strcmp(sub, "register") == 0) {
+            const char *id = NULL, *touch_id = NULL, *label = "";
+            uint64_t width = 0, height = 0, refresh = 0;
+            bool has_w = false, has_h = false, has_r = false;
+            for (int i = 3; i < argc; ++i) {
+                if (strcmp(argv[i], "--id") == 0 && i + 1 < argc) id = argv[++i];
+                else if (strcmp(argv[i], "--touch") == 0 && i + 1 < argc) touch_id = argv[++i];
+                else if (strcmp(argv[i], "--label") == 0 && i + 1 < argc) label = argv[++i];
+                else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) has_w = parse_u64_strict(argv[++i], &width);
+                else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) has_h = parse_u64_strict(argv[++i], &height);
+                else if (strcmp(argv[i], "--refresh") == 0 && i + 1 < argc) has_r = parse_u64_strict(argv[++i], &refresh);
+                else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                else { fputs("synapse-continuity: invalid display register arguments\n", stderr); return 2; }
+            }
+            if (!id || !touch_id || !has_w || !has_h || !has_r ||
+                width > 16384U || height > 16384U || refresh > 480U ||
+                continuity_touch_display_register(&cfg, id, label, touch_id,
+                                                  (unsigned)width, (unsigned)height, (unsigned)refresh) != 0 ||
+                continuity_touch_display_save(state_dir, &cfg) != 0) {
+                fputs("synapse-continuity: display register failed\n", stderr);
+                return 2;
+            }
+            continuity_touch_display_print(&cfg, json_fmt);
+            return 0;
+        }
+        if (strcmp(sub, "power") == 0) {
+            const char *state_str = NULL;
+            int brightness = -1, idle_dim = -1, idle_sleep = -1, wake_on_touch = -1;
+            for (int i = 3; i < argc; ++i) {
+                uint64_t val = 0;
+                bool bval = false;
+                if (strcmp(argv[i], "--state") == 0 && i + 1 < argc) state_str = argv[++i];
+                else if (strcmp(argv[i], "--brightness") == 0 && i + 1 < argc) {
+                    if (!parse_u64_strict(argv[++i], &val) || val > 100U) {
+                        fputs("synapse-continuity: invalid --brightness\n", stderr);
+                        return 2;
+                    }
+                    brightness = (int)val;
+                } else if (strcmp(argv[i], "--idle-dim") == 0 && i + 1 < argc) {
+                    if (!parse_u64_strict(argv[++i], &val) || val > 86400U) {
+                        fputs("synapse-continuity: invalid --idle-dim\n", stderr);
+                        return 2;
+                    }
+                    idle_dim = (int)val;
+                } else if (strcmp(argv[i], "--idle-sleep") == 0 && i + 1 < argc) {
+                    if (!parse_u64_strict(argv[++i], &val) || val > 86400U) {
+                        fputs("synapse-continuity: invalid --idle-sleep\n", stderr);
+                        return 2;
+                    }
+                    idle_sleep = (int)val;
+                } else if (strcmp(argv[i], "--wake-on-touch") == 0 && i + 1 < argc) {
+                    if (!parse_bool_strict(argv[++i], &bval)) {
+                        fputs("synapse-continuity: invalid --wake-on-touch\n", stderr);
+                        return 2;
+                    }
+                    wake_on_touch = bval ? 1 : 0;
+                } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                else { fputs("synapse-continuity: invalid display power arguments\n", stderr); return 2; }
+            }
+            touch_display_power_state pstate = cfg.power_state;
+            if (state_str && !continuity_touch_power_parse(state_str, &pstate)) {
+                fputs("synapse-continuity: invalid --state\n", stderr);
+                return 2;
+            }
+            if (continuity_touch_display_set_power(&cfg, pstate, brightness,
+                                                   idle_dim, idle_sleep, wake_on_touch) != 0 ||
+                continuity_touch_display_save(state_dir, &cfg) != 0) {
+                fputs("synapse-continuity: display power update failed\n", stderr);
+                return 2;
+            }
+            continuity_touch_display_print(&cfg, json_fmt);
+            return 0;
+        }
+        if (strcmp(sub, "grant-input") == 0) {
+            bool enable_pointer = false, enable_keyboard = false;
+            uint64_t ttl = 300U;
+            uint64_t now_epoch = (uint64_t)time(NULL);
+            for (int i = 3; i < argc; ++i) {
+                if (strcmp(argv[i], "--pointer") == 0) enable_pointer = true;
+                else if (strcmp(argv[i], "--keyboard") == 0) enable_keyboard = true;
+                else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc) {
+                    if (!parse_u64_strict(argv[++i], &ttl)) {
+                        fputs("synapse-continuity: invalid --ttl\n", stderr);
+                        return 2;
+                    }
+                } else if (strcmp(argv[i], "--now") == 0 && i + 1 < argc) {
+                    if (!parse_u64_strict(argv[++i], &now_epoch)) {
+                        fputs("synapse-continuity: invalid --now\n", stderr);
+                        return 2;
+                    }
+                } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                else { fputs("synapse-continuity: invalid display grant-input arguments\n", stderr); return 2; }
+            }
+            if (ttl > TOUCH_DISPLAY_MAX_LEASE_SEC ||
+                continuity_touch_display_grant_input(&cfg, enable_pointer, enable_keyboard,
+                                                     (unsigned)ttl, now_epoch) != 0 ||
+                continuity_touch_display_save(state_dir, &cfg) != 0) {
+                fputs("synapse-continuity: display grant-input rejected\n", stderr);
+                return 2;
+            }
+            continuity_touch_display_print(&cfg, json_fmt);
+            return 0;
+        }
+        if (strcmp(sub, "revoke-input") == 0) {
+            if (!cfg.configured) {
+                fputs("synapse-continuity: display unconfigured\n", stderr);
+                return 2;
+            }
+            continuity_touch_display_revoke_input(&cfg);
+            if (continuity_touch_display_save(state_dir, &cfg) != 0) {
+                fputs("synapse-continuity: display revoke-input save failed\n", stderr);
+                return 2;
+            }
+            continuity_touch_display_print(&cfg, json_fmt);
+            return 0;
+        }
+        if (strcmp(sub, "touch-wake") == 0) {
+            if (!cfg.configured) {
+                fputs("synapse-continuity: display unconfigured\n", stderr);
+                return 2;
+            }
+            bool woke = continuity_touch_display_touch_wake(&cfg);
+            if (woke && continuity_touch_display_save(state_dir, &cfg) != 0) {
+                fputs("synapse-continuity: display touch-wake save failed\n", stderr);
+                return 2;
+            }
+            continuity_touch_display_print(&cfg, json_fmt);
+            return 0;
+        }
+        if (strcmp(sub, "check-event") == 0) {
+            const char *kind_str = NULL;
+            uint64_t now_epoch = (uint64_t)time(NULL);
+            for (int i = 3; i < argc; ++i) {
+                if (strcmp(argv[i], "--kind") == 0 && i + 1 < argc) kind_str = argv[++i];
+                else if (strcmp(argv[i], "--now") == 0 && i + 1 < argc) {
+                    if (!parse_u64_strict(argv[++i], &now_epoch)) {
+                        fputs("synapse-continuity: invalid --now\n", stderr);
+                        return 2;
+                    }
+                } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                else { fputs("synapse-continuity: invalid display check-event arguments\n", stderr); return 2; }
+            }
+            touch_input_kind kind;
+            if (!kind_str) {
+                fputs("synapse-continuity: display check-event requires --kind\n", stderr);
+                return 2;
+            }
+            if (strcmp(kind_str, "touch") == 0) kind = TOUCH_INPUT_TOUCH;
+            else if (strcmp(kind_str, "pointer") == 0) kind = TOUCH_INPUT_POINTER;
+            else if (strcmp(kind_str, "keyboard") == 0) kind = TOUCH_INPUT_KEYBOARD;
+            else {
+                fputs("synapse-continuity: --kind must be touch, pointer, or keyboard\n", stderr);
+                return 2;
+            }
+            const char *reason = "denied";
+            bool admitted = continuity_touch_display_admit_event(&cfg, kind, now_epoch, &reason);
+            if (!json_fmt) {
+                printf("event=%s admitted=%s reason=%s power=%s\n",
+                       kind_str, admitted ? "true" : "false", reason,
+                       continuity_touch_power_name(cfg.power_state));
+            } else {
+                printf("{\"schema\":\"synapse.continuity.touch-event-decision/v1\","
+                       "\"kind\":\"%s\",\"admitted\":%s,\"reason\":\"%s\",\"powerState\":\"%s\"}\n",
+                       kind_str, admitted ? "true" : "false", reason,
+                       continuity_touch_power_name(cfg.power_state));
+            }
+            return admitted ? 0 : 3;
+        }
+        fputs("synapse-continuity: unknown display subcommand\n", stderr);
+        return 2;
     }
     if (strcmp(argv[1], "ntransport") == 0 && argc >= 5 && strcmp(argv[2], "serve") == 0 && strcmp(argv[3], "--out") == 0) {
         const char *out_path = argv[4];
