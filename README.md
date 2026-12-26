@@ -29,7 +29,10 @@ interoperable transport adapters.
 - **Retention-verified Wayland clipboard** — binds `ext-data-control-v1`
   (primary) with `wlr-data-control-unstable-v1` as a compatibility adapter;
   `clipboard write` and `transfer accept` succeed only when the compositor
-  actually pulls the offered payload (`retained: true`).
+  actually pulls the complete offered payload (`retained: true`,
+  `reason: "written"`). Failed descriptor copies report `reason: "send-failed"`
+  and unpulled offers report `reason: "not-retained"` without consuming pending
+  transfers.
 - **Consented spool & save transfers** — inbound TCP transfers spool to
   `0600` files in the user runtime directory and require explicit operator
   consent for `transfer accept` or `transfer save` (`O_CREAT | O_EXCL`, `0600`).

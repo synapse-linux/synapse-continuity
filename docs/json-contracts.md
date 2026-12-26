@@ -241,10 +241,12 @@ rather than silently replacing it.
 - `retained` — the compositor actually pulled the offered payload. This is the
   acceptance criterion for a write. `ready: true` with `retained: false` is a
   failed write.
-- `reason` — `written` (pulled), `not-retained` (offered, nobody pulled within
-  the bounded window), `set` (the compositor accepted the offer but did not
-  pull — treated as a failure), `cancelled` (the puller aborted), plus the
-  probe reasons `no-compositor`, `no-data-control-manager`, `connect-failed`,
+- `reason` — `written` (pulled), `send-failed` (the compositor requested the
+  offer but copying the payload to its descriptor failed), `not-retained`
+  (offered, nobody pulled within the bounded window), `set` (the compositor
+  accepted the offer but did not pull — treated as a failure), `cancelled` (the
+  puller aborted), plus the probe reasons `no-compositor`,
+  `no-data-control-manager`, `connect-failed`,
   `manager-bound`, `wlr-adapter-available`.
 - `clipboard write` exits non-zero unless `retained` is true. `transfer accept`
   refuses to consume a payload the compositor did not retain: the pending

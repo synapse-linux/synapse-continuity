@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 set -euo pipefail
 
 binary=${1:?binary path required}
 daemon=${2:-}
 root=$(mktemp -d)
 socket_pid=
+daemon_pid=
 cleanup() {
+    if [[ -n $daemon_pid ]]; then kill "$daemon_pid" 2>/dev/null || true; wait "$daemon_pid" 2>/dev/null || true; fi
     if [[ -n $socket_pid ]]; then kill "$socket_pid" 2>/dev/null || true; wait "$socket_pid" 2>/dev/null || true; fi
     rm -rf "$root"
 }
@@ -19,7 +22,7 @@ SH
     chmod 0755 "$root/bin/$executable"
 done
 
-python - "$root/runtime/wayland-test" "$root/socket-ready" <<'PY' &
+python3 - "$root/runtime/wayland-test" "$root/socket-ready" <<'PY' &
 import os, pathlib, socket, sys, time
 path, marker = sys.argv[1:]
 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -67,10 +70,10 @@ expect_fail() { if env "${env_base[@]}" "$@" >/dev/null 2>&1; then echo "expecte
 "$binary" --help | grep -Fq 'Peer payloads are never placed in argv'
 "$binary" --help | grep -Fq 'retained'
 "$binary" --help | grep -Fq -- '--tcp-port'
-"$binary" --self-test | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.selftest/v1" and j["framing"]=="pass" and j["memfd"]=="pass"'
+"$binary" --self-test | python3 -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.selftest/v1" and j["framing"]=="pass" and j["memfd"]=="pass"'
 
 status=$(env "${env_base[@]}" "$binary" status --format json)
-printf '%s' "$status" | python -c '
+printf '%s' "$status" | python3 -c '
 import json,sys
 j=json.load(sys.stdin)
 assert j["schema"] == "synapse.continuity.status/v1"
@@ -87,10 +90,10 @@ assert all(x["inventorySupported"] is True for x in p.values())
 '
 
 providers=$(env "${env_base[@]}" "$binary" providers --format json)
-printf '%s' "$providers" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.providers/v1" and len(j["providers"])==4'
+printf '%s' "$providers" | python3 -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.providers/v1" and len(j["providers"])==4'
 
 capabilities=$("$binary" capabilities --format json)
-printf '%s' "$capabilities" | python -c '
+printf '%s' "$capabilities" | python3 -c '
 import json,sys
 j=json.load(sys.stdin)
 assert j["schema"]=="synapse.continuity.capabilities/v1"
@@ -100,7 +103,7 @@ assert next(x for x in j["capabilities"] if x["id"]=="device-status/v1")["state"
 assert all(x["state"]=="planned" for x in j["capabilities"] if x["id"]!="device-status/v1")
 '
 
-env "${env_base[@]}" "$binary" peers --format json | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.peers/v1" and j["peers"]==[] and j["discoveryEnabled"] is False'
+env "${env_base[@]}" "$binary" peers --format json | python3 -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.peers/v1" and j["peers"]==[] and j["discoveryEnabled"] is False'
 # dial-by-peer fails closed in a hostile environment: no discovery pass may
 # turn into a guessed host or port, and a resolution refusal must not inherit
 # a stale errno from the avahi client.
@@ -118,47 +121,47 @@ dp2=$(env "${env_base[@]}" "$binary" ntransport send 127.0.0.1 1 "$root/clip-in.
 printf '%s' "$dp2" | grep -Fq 'ntransport send failed'
 
 # peers command syncs discovery into canonical state (hostile -> empty peers)
-env "${env_base[@]}" "$binary" state --format json | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.state/v1" and j["peers"]==[]'
+env "${env_base[@]}" "$binary" state --format json | python3 -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.state/v1" and j["peers"]==[]'
 # native advertise: hostile env, no system bus -> fail closed, no hang
 adv=$(env "${env_base[@]}" "$binary" advertise || true)
-printf '%s' "$adv" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.advertise/v1" and j["committed"] is False'
+printf '%s' "$adv" | python3 -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.advertise/v1" and j["committed"] is False'
 expect_fail env "${env_base[@]}" "$binary" advertise
-"$binary" routes --format json | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.routes/v1" and j["routes"]==[] and j["automaticRouting"] is False and j["revision"]==0'
+"$binary" routes --format json | python3 -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.routes/v1" and j["routes"]==[] and j["automaticRouting"] is False and j["revision"]==0'
 env "${env_base[@]}" "$binary" providers --format text | grep -Fq 'clipboard-wayland: available'
 
 hostile=$(env "${env_base[@]}" WAYLAND_DISPLAY='../../foreign.sock' "$binary" providers --format json)
-printf '%s' "$hostile" | python -c 'import json,sys;j=json.load(sys.stdin);p={x["id"]:x for x in j["providers"]};assert p["clipboard-wayland"]["ready"] is False'
+printf '%s' "$hostile" | python3 -c 'import json,sys;j=json.load(sys.stdin);p={x["id"]:x for x in j["providers"]};assert p["clipboard-wayland"]["ready"] is False'
 
 # clipboard backend: hostile env, no compositor -> not ready, no hang
 clip=$(env "${env_base[@]}" "$binary" clipboard --format json)
-printf '%s' "$clip" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.clipboard/v1" and j["ready"] is False'
+printf '%s' "$clip" | python3 -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.clipboard/v1" and j["ready"] is False'
 
 # clipboard read/write payload: hostile env, no compositor -> fail closed, no hang
 printf 'payload-bytes' > "$root/clip-in.txt"
 w=$(env "${env_base[@]}" "$binary" clipboard write --in "$root/clip-in.txt" --mime 'text/plain;charset=utf-8' || true)
-printf '%s' "$w" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.clipboard/v1" and j["ready"] is False and j["retained"] is False and j["reason"]=="no-compositor"'
+printf '%s' "$w" | python3 -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.clipboard/v1" and j["ready"] is False and j["retained"] is False and j["reason"]=="no-compositor"'
 if env "${env_base[@]}" "$binary" clipboard write --in "$root/clip-in.txt" --mime 'text/plain;charset=utf-8' >/dev/null 2>&1; then
     echo 'clipboard write reported success without compositor retention' >&2; exit 1
 fi
 r=$(env "${env_base[@]}" "$binary" clipboard read --out "$root/clip-out.txt" || true)
-printf '%s' "$r" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.clipboard/v1" and j["ready"] is False'
+printf '%s' "$r" | python3 -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.clipboard/v1" and j["ready"] is False'
 [[ ! -e "$root/clip-out.txt" ]]
 
 # clipboard sealed-payload loopback (no compositor needed): sealed memfd -> copy -> content
 lb=$(env "${env_base[@]}" "$binary" clipboard loopback)
-printf '%s' "$lb" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.clipboard-loopback/v1" and j["sealed"] is True and j["copy"] is True and j["content"] is True'
+printf '%s' "$lb" | python3 -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.clipboard-loopback/v1" and j["sealed"] is True and j["copy"] is True and j["content"] is True'
 
 # native transport loopback: framed payload over a peer socketpair -> sealed memfd -> content
 nt=$(env "${env_base[@]}" "$binary" ntransport loopback)
-printf '%s' "$nt" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.native-transport-loopback/v1" and j["framed"] is True and j["sealed"] is True and j["content"] is True'
+printf '%s' "$nt" | python3 -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.native-transport-loopback/v1" and j["framed"] is True and j["sealed"] is True and j["content"] is True'
 
 # native TCP transport loopback: real localhost TCP bind/connect/accept -> sealed memfd -> content
 tcp=$(env "${env_base[@]}" "$binary" ntransport tcploopback)
-printf '%s' "$tcp" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.native-tcp-loopback/v1" and j["framed"] is True and j["sealed"] is True and j["content"] is True'
+printf '%s' "$tcp" | python3 -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.native-tcp-loopback/v1" and j["framed"] is True and j["sealed"] is True and j["content"] is True'
 
 # native peer transport loopback: TCP server accept + client connect + handshake + payload
 pl=$(env "${env_base[@]}" "$binary" ntransport peerloop)
-printf '%s' "$pl" | python -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.peer-loopback/v1" and j["handshake"] is True and j["sealed"] is True and j["content"] is True'
+printf '%s' "$pl" | python3 -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.peer-loopback/v1" and j["handshake"] is True and j["sealed"] is True and j["content"] is True'
 
 expect_fail "$binary"
 expect_fail "$binary" status --format yaml
@@ -169,7 +172,7 @@ expect_fail "$binary" state --format yaml
 
 # canonical state: read-only init + load, schema, revision, mode 0600
 state=$(env "${env_base[@]}" "$binary" state --format json)
-printf '%s' "$state" | python -c '
+printf '%s' "$state" | python3 -c '
 import json,sys
 j=json.load(sys.stdin)
 assert j["schema"]=="synapse.continuity.state/v1"
@@ -190,7 +193,7 @@ rm -f "$state_path"
 
 # loopback fixture: peer model + loop suppression + secret/oversized denial
 loopback=$(env "${env_base[@]}" "$binary" loopback --format json)
-printf '%s' "$loopback" | python -c '
+printf '%s' "$loopback" | python3 -c '
 import json,sys
 j=json.load(sys.stdin)
 assert j["schema"]=="synapse.continuity.loopback/v1"
@@ -211,7 +214,7 @@ if [[ -n $daemon ]]; then
     sock="$root/runtime/synapse-continuity/continuity.sock"
     # A free loopback port is chosen at runtime so an interrupted run cannot
     # leave a stale listener behind that breaks the next one.
-    tcp_port=$(python -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));port=s.getsockname()[1];s.close();print(port)')
+    tcp_port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));port=s.getsockname()[1];s.close();print(port)')
     env "${env_base[@]}" "$daemon" --socket "$sock" --tcp-port $tcp_port &
     daemon_pid=$!
     for _ in $(seq 1 100); do [[ -S $sock ]] && break; sleep 0.02; done
@@ -220,14 +223,14 @@ if [[ -n $daemon ]]; then
     [[ $perms == '700' ]] || { echo "daemon socket perms $perms != 700" >&2; exit 1; }
 
     dstatus=$(env "${env_base[@]}" "$binary" daemon status)
-    printf '%s' "$dstatus" | python -c '
+    printf '%s' "$dstatus" | python3 -c '
 import json,sys
 j=json.load(sys.stdin)
 assert j["schema"]=="synapse.continuity.status/v1"
 assert j["mode"]=="inventory-only"
 '
     dloop=$(env "${env_base[@]}" "$binary" daemon loopback)
-    printf '%s' "$dloop" | python -c '
+    printf '%s' "$dloop" | python3 -c '
 import json,sys
 j=json.load(sys.stdin)
 assert j["schema"]=="synapse.continuity.loopback/v1"
@@ -235,7 +238,7 @@ assert j["accepted"]==2 and j["suppressed"]==2 and j["denied"]==2
 '
     # unknown command -> error frame (fail closed, surfaced as error JSON)
     dunknown=$(env "${env_base[@]}" "$binary" daemon nonsense)
-    printf '%s' "$dunknown" | python -c '
+    printf '%s' "$dunknown" | python3 -c '
 import json,sys
 j=json.load(sys.stdin)
 assert j["schema"]=="synapse.continuity.error/v1"
@@ -246,7 +249,7 @@ assert j["error"]=="unknown-command"
     env "${env_base[@]}" SYNAPSE_CONTINUITY_PEER_ID=peer-pc "$binary" ntransport send 127.0.0.1 $tcp_port "$root/tcp-in.txt" >/dev/null
     sleep 0.3
     pending=$(env "${env_base[@]}" "$binary" transfer pending)
-    printf '%s' "$pending" | python -c '
+    printf '%s' "$pending" | python3 -c '
 import json,sys
 j=json.load(sys.stdin)
 assert j["schema"]=="synapse.continuity.transfers/v1"
@@ -257,15 +260,15 @@ assert j["transfers"][0]["mime"]=="text/plain;charset=utf-8", j
 assert j["transfers"][0]["originProven"] is False, j
 assert j["transfers"][0]["trust"] == "unattested", j
 '
-    token=$(printf '%s' "$pending" | python -c 'import json,sys;print(json.load(sys.stdin)["transfers"][0]["id"])')
-    payload_file=$(printf '%s' "$pending" | python -c 'import json,sys;print(json.load(sys.stdin)["transfers"][0]["path"])')
+    token=$(printf '%s' "$pending" | python3 -c 'import json,sys;print(json.load(sys.stdin)["transfers"][0]["id"])')
+    payload_file=$(printf '%s' "$pending" | python3 -c 'import json,sys;print(json.load(sys.stdin)["transfers"][0]["path"])')
 
     # accept without a compositor must fail and keep the payload untouched
     if printf y | env "${env_base[@]}" "$binary" transfer accept "$token" >/dev/null 2>&1; then
         echo 'accept consumed a payload the compositor never retained' >&2; exit 1
     fi
     [[ -f "$payload_file" ]] || { echo 'failed accept destroyed the pending payload' >&2; exit 1; }
-    env "${env_base[@]}" "$binary" transfer pending | python -c '
+    env "${env_base[@]}" "$binary" transfer pending | python3 -c '
 import json,sys
 j=json.load(sys.stdin)
 assert j["count"]==1
@@ -273,7 +276,7 @@ assert j["count"]==1
 
     # ---- broker message envelope, descriptor intake and save ----
     env "${env_base[@]}" "$binary" transfer pending --format json > "$root/step2-pending.json"
-    python - "$binary" "$sock" "$root" "$token" <<'PYE'
+    python3 - "$binary" "$sock" "$root" "$token" <<'PYE'
 import fcntl
 import json
 import os
@@ -420,8 +423,8 @@ PYE
     # declares the same value is the same seat talking to itself. It has to be
     # suppressed before any payload is spooled, otherwise a machine would store
     # and report its own clipboard as if it arrived from another install.
-    loop_port=$(python -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));port=s.getsockname()[1];s.close();print(port)')
-    python - "$binary" "$daemon" "$root" "$loop_port" <<'PYE'
+    loop_port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));port=s.getsockname()[1];s.close();print(port)')
+    python3 - "$binary" "$daemon" "$root" "$loop_port" <<'PYE'
 import json
 import os
 import socket
@@ -474,12 +477,13 @@ PYE
     # inbox record. It must not create a pending transfer, it must not reach a
     # clipboard, and it must not be consumable by anything but an explicit,
     # consented dismissal.
-    msg_port=$(python -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));port=s.getsockname()[1];s.close();print(port)')
-    python - "$binary" "$daemon" "$root" "$msg_port" <<'PYE'
+    msg_port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));port=s.getsockname()[1];s.close();print(port)')
+    python3 - "$binary" "$daemon" "$root" "$msg_port" <<'PYE'
 import json
 import os
 import subprocess
 import sys
+import time
 
 binary, daemon, root, msg_port = sys.argv[1:5]
 msg_port = int(msg_port)
@@ -515,6 +519,18 @@ def inbox():
     return json.loads(run([binary, 'messages', '--format', 'json']).stdout)
 
 
+def wait_for_inbox(expected, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        box = inbox()
+        if box.get('count') == expected:
+            return box
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError(('message delivery timeout', expected, box))
+        time.sleep(min(0.02, remaining))
+
+
 def pending():
     return json.loads(run([binary, 'transfer', 'pending', '--format', 'json']).stdout)
 
@@ -529,7 +545,7 @@ try:
     with open(body_path, 'w') as fh:
         fh.write('deploy finished in 12s')
     send_cli(['--message', '--in', body_path])
-    box = inbox()
+    box = wait_for_inbox(1)
     assert box['count'] == 1 and box['schema'] == 'synapse.continuity.messages/v1', box
     first = box['messages'][0]
     assert first['kind'] == 'text', first
@@ -548,7 +564,7 @@ try:
 
     send_cli(['--message', '--stdin', '--url', '--title', 'CI build'],
              stdin=b'https://example.com/build/42')
-    box = inbox()
+    box = wait_for_inbox(2)
     assert box['count'] == 2, box
     url_msg = [m for m in box['messages'] if m['kind'] == 'url'][0]
     assert url_msg['title'] == 'CI build', url_msg
@@ -618,7 +634,6 @@ try:
     except sockmod.timeout:
         pass
     peer.close()
-    import time
     time.sleep(0.4)
     assert inbox()['count'] == 1, ('a hostile kind was recorded', inbox())
 
@@ -643,11 +658,12 @@ PYE
     # hardware. What is deterministic here is the boundary: the broker records
     # the fact without ever opening a session bus, presenting does not consume
     # the record, and a session without a bus is refused instead of guessed.
-    python - "$binary" "$daemon" "$root" <<'PYE'
+    python3 - "$binary" "$daemon" "$root" <<'PYE'
 import json
 import os
 import subprocess
 import sys
+import time
 
 binary, daemon, root = sys.argv[1:4]
 state = os.path.join(root, 'notify-state')
@@ -680,6 +696,18 @@ def inbox():
     return json.loads(run([binary, 'messages', '--format', 'json']).stdout)
 
 
+def wait_for_inbox(expected, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        box = inbox()
+        if box.get('count') == expected:
+            return box
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError(('message delivery timeout', expected, box))
+        time.sleep(min(0.02, remaining))
+
+
 proc = subprocess.Popen([daemon, '--socket', sock_path, '--tcp-port', port, '--mdns', 'off'],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
 try:
@@ -691,7 +719,7 @@ try:
         fh.write('build 42 failed on the vaio')
     run([binary, 'ntransport', 'send', '127.0.0.1', port, '--message', '--in', body],
         extra_env=send_env)
-    box = inbox()
+    box = wait_for_inbox(1)
     assert box['count'] == 1, box
     msg = box['messages'][0]
     # Before any presentation the record says nothing was shown.
@@ -748,13 +776,14 @@ PYE
     # contact a peer, and never invent a value the probe could not observe. A
     # peer report is keyed by the identity the transport declared, not by the
     # identifier the document chose to carry.
-    dev_port=$(python -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));port=s.getsockname()[1];s.close();print(port)')
-    python - "$binary" "$daemon" "$root" "$dev_port" <<'PYE'
+    dev_port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));port=s.getsockname()[1];s.close();print(port)')
+    python3 - "$binary" "$daemon" "$root" "$dev_port" <<'PYE'
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 
 binary, daemon, root, dev_port = sys.argv[1:5]
 dev_port = int(dev_port)
@@ -782,6 +811,18 @@ def run(args, extra_env=None, expect=0):
 
 def reports():
     return json.loads(run([binary, 'peers', 'status', '--format', 'json']).stdout)
+
+
+def wait_for_reports(expected, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        box = reports()
+        if box.get('count') == expected:
+            return box
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError(('peer report delivery timeout', expected, box))
+        time.sleep(min(0.02, remaining))
 
 
 def pending():
@@ -821,7 +862,7 @@ try:
     # A peer report travels and lands keyed by the transport declaration.
     run([binary, 'ntransport', 'send', '127.0.0.1', str(dev_port), '--device'],
         extra_env=send_env)
-    box = reports()
+    box = wait_for_reports(1)
     assert box['schema'] == 'synapse.continuity.peer-status/v1' and box['count'] == 1, box
     rep = box['reports'][0]
     assert rep['peer'] == 'peer-pc', rep
@@ -842,7 +883,7 @@ try:
     assert reports()['count'] == 1, reports()
     run([binary, 'ntransport', 'send', '127.0.0.1', str(dev_port), '--device'],
         extra_env=other_env)
-    box = reports()
+    box = wait_for_reports(2)
     assert box['count'] == 2, box
     keys = sorted(r['peer'] for r in box['reports'])
     assert keys == ['peer-1111111111111111', 'peer-pc'], keys
@@ -854,7 +895,6 @@ try:
     # a valid identifier.
     import socket as sockmod
     import struct
-    import time
 
     def send_raw(peer_decl, doc_bytes):
         peer = sockmod.create_connection(('127.0.0.1', dev_port), timeout=5)
@@ -908,7 +948,7 @@ PYE
     # the native listener exists only when it was explicitly requested
     no_tcp_sock="$root/runtime/synapse-continuity/second.sock"
     listener_output=$(timeout 2 env "${env_base[@]}" "$daemon" --socket "$no_tcp_sock" 2>&1 | head -1 || true)
-    printf '%s' "$listener_output" | python -c "
+    printf '%s' "$listener_output" | python3 -c "
 import json,sys
 j=json.loads(sys.argv[1])
 assert j['tcpPort'] is None, j
@@ -920,19 +960,20 @@ assert j['schema']=='synapse.continuity.daemon/v1', j
     fi
     kill "$daemon_pid" 2>/dev/null || true
     wait "$daemon_pid" 2>/dev/null || true
+    daemon_pid=
 fi
 
 # ---- operational slice: escaping, retention, framing, isolation ----
 
-"$binary" state --format json | python -c 'import json,sys;json.load(sys.stdin)'
+"$binary" state --format json | python3 -c 'import json,sys;json.load(sys.stdin)'
 hostile_peer='ev","x":"y'
 env "${env_base[@]}" "$binary" route plan --peer "$hostile_peer" --capability clipboard.text.push/v1 --adapter clipboard-wayland --direction push --origin-proven >/dev/null
-env "${env_base[@]}" "$binary" route list --format json | python -c 'import json,sys;assert json.load(sys.stdin)["schema"]=="synapse.continuity.leases/v1"'
+env "${env_base[@]}" "$binary" route list --format json | python3 -c 'import json,sys;assert json.load(sys.stdin)["schema"]=="synapse.continuity.leases/v1"'
 state_path="$root/runtime/synapse-continuity/state.json"
-python -c "import json;j=json.load(open('$state_path'));assert j['plans'][0]['peer'].startswith('ev'), j"
+python3 -c "import json;j=json.load(open('$state_path'));assert j['plans'][0]['peer'].startswith('ev'), j"
 
 adv_noport=$(env "${env_base[@]}" "$binary" advertise || true)
-printf '%s' "$adv_noport" | python -c '
+printf '%s' "$adv_noport" | python3 -c '
 import json,sys
 j=json.load(sys.stdin)
 assert j["committed"] is False and j["reason"] in ("no-port","disabled","commit-failed","timeout"), j
@@ -948,10 +989,10 @@ expect_fail "$binary" transfer accept 'transfer-../../etc/passwd'
 rig_state="$root/rig-state"
 env "${env_base[@]}" SYNAPSE_CONTINUITY_STATE_DIR="$rig_state" "$binary" state --format json >/dev/null
 [[ -f "$rig_state/state.json" ]] || { echo 'rig state dir not used' >&2; exit 1; }
-env "${env_base[@]}" SYNAPSE_CONTINUITY_STATE_DIR="$rig_state" "$binary" transfer pending --format json | python -c 'import json,sys;assert json.load(sys.stdin)["count"]==0'
+env "${env_base[@]}" SYNAPSE_CONTINUITY_STATE_DIR="$rig_state" "$binary" transfer pending --format json | python3 -c 'import json,sys;assert json.load(sys.stdin)["count"]==0'
 expect_fail env "${env_base[@]}" SYNAPSE_CONTINUITY_PEER_ID='bad id' "$binary" advertise --port 44998
 
-python - "$binary" "$root" <<'PYE'
+python3 - "$binary" "$root" <<'PYE'
 import json, subprocess, socket, sys, os, struct
 binary, root = sys.argv[1:3]
 base = {**os.environ, 'XDG_RUNTIME_DIR': os.path.join(root, 'runtime'),
@@ -1003,7 +1044,7 @@ print('framing fixtures: OK')
 PYE
 
 # a hostile foreign peer must be refused before it can name a payload
-python - "$binary" "$root" <<'PYE'
+python3 - "$binary" "$root" <<'PYE'
 import json, os, socket, struct, subprocess, sys
 binary, root = sys.argv[1:3]
 base = {**os.environ, 'XDG_RUNTIME_DIR': os.path.join(root, 'runtime'),
@@ -1052,7 +1093,7 @@ PYE
 
 # route/lease model: plan -> apply -> conflict -> rollback (single-process scenario)
 scenario=$(env "${env_base[@]}" "$binary" route scenario)
-printf '%s' "$scenario" | python -c '
+printf '%s' "$scenario" | python3 -c '
 import json,sys
 j=json.load(sys.stdin)
 assert j["schema"]=="synapse.continuity.route-scenario/v1"
@@ -1064,7 +1105,7 @@ assert j["leasesAfter"]==0
 '
 # interactive surface: single-process plan/apply (model is in-memory until peer discovery)
 plan=$(env "${env_base[@]}" "$binary" route plan --peer loopback --capability clipboard.text.push/v1 --adapter clipboard-wayland --direction push --origin-proven)
-printf '%s' "$plan" | python -c '
+printf '%s' "$plan" | python3 -c '
 import json,sys
 j=json.load(sys.stdin)
 assert j["schema"]=="synapse.continuity.plan/v1"
@@ -1081,7 +1122,7 @@ RP="env ${env_base[@]} XDG_RUNTIME_DIR=$rtp"
 $RP "$binary" route plan --peer peer-abc --capability clipboard.text.push/v1 --adapter clipboard-wayland --direction push --origin-proven >/dev/null
 $RP "$binary" route apply --plan plan-1 --revision 0 >/dev/null
 state=$(env "${env_base[@]}" XDG_RUNTIME_DIR="$rtp" "$binary" state --format json)
-printf '%s' "$state" | python -c '
+printf '%s' "$state" | python3 -c '
 import json,sys
 j=json.load(sys.stdin)
 assert len(j["leases"])==1
@@ -1112,7 +1153,7 @@ fi
 # rollback plan-1 -> leases empty
 $RP "$binary" route rollback --plan plan-1 >/dev/null
 state=$(env "${env_base[@]}" XDG_RUNTIME_DIR="$rtp" "$binary" state --format json)
-printf '%s' "$state" | python -c '
+printf '%s' "$state" | python3 -c '
 import json,sys
 j=json.load(sys.stdin)
 assert j["leases"]==[]
@@ -1121,7 +1162,7 @@ rm -rf "$rtp"
 
 # scenario remains deterministic (in-memory cores, no persistence)
 scenario2=$(env "${env_base[@]}" "$binary" route scenario)
-printf '%s' "$scenario2" | python -c '
+printf '%s' "$scenario2" | python3 -c '
 import json,sys
 j=json.load(sys.stdin)
 assert j["applied"] is True and j["conflictDenied"] is True

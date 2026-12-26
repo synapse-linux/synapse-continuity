@@ -3,6 +3,9 @@
 
 ## 0.1.0-alpha.1 — unreleased
 
+- Retry interrupted and short clipboard payload file/descriptor I/O. A failed
+  copy to a compositor-provided descriptor reports `send-failed` rather than
+  false success.
 - Reconcile Continuity architecture and Phase 1 documentation with the implemented
   native peer transport and broker descriptor intake; explicitly retain the
   unauthenticated trust boundary and mark the older Phase 1 text as historical.
