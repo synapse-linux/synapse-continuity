@@ -5,6 +5,7 @@
 #include "trust.h"
 #include "crypto_channel.h"
 #include "touch_display.h"
+#include "touch_adapter.h"
 
 #include <synapse/core.h>
 
@@ -1230,6 +1231,59 @@ int main(int argc, char **argv) {
                        continuity_touch_power_name(cfg.power_state));
             }
             return admitted ? 0 : 3;
+        }
+        if (strcmp(sub, "adapter") == 0 && argc >= 4) {
+            const char *asub = argv[3];
+            touch_adapter_platform plat = continuity_touch_platform_detect();
+            bool dry_run = false;
+            const char *ack = NULL;
+            for (int i = 4; i < argc; ++i) {
+                if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
+                    if (!continuity_touch_platform_parse(argv[++i], &plat)) {
+                        fputs("synapse-continuity: invalid --target platform\n", stderr);
+                        return 2;
+                    }
+                } else if (strcmp(argv[i], "--dry-run") == 0) {
+                    dry_run = true;
+                } else if (strcmp(argv[i], "--ack") == 0 && i + 1 < argc) {
+                    ack = argv[++i];
+                } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
+                    ++i;
+                } else {
+                    fputs("synapse-continuity: invalid display adapter arguments\n", stderr);
+                    return 2;
+                }
+            }
+            touch_adapter_plan plan;
+            if (strcmp(asub, "probe") == 0) {
+                continuity_touch_adapter_probe(plat, &plan);
+                plan.display_configured = cfg.configured;
+                continuity_touch_adapter_print(&plan, json_fmt);
+                return 0;
+            }
+            if (strcmp(asub, "plan") == 0) {
+                if (continuity_touch_adapter_build_plan(&cfg, plat, &plan) != 0) {
+                    fputs("synapse-continuity: display adapter plan failed\n", stderr);
+                    return 2;
+                }
+                continuity_touch_adapter_print(&plan, json_fmt);
+                return 0;
+            }
+            if (strcmp(asub, "apply") == 0) {
+                if (continuity_touch_adapter_build_plan(&cfg, plat, &plan) != 0) {
+                    fputs("synapse-continuity: display adapter plan failed\n", stderr);
+                    return 2;
+                }
+                int rc = continuity_touch_adapter_apply(&plan, dry_run, ack);
+                if (rc != 0) {
+                    fputs("synapse-continuity: display adapter apply rejected or failed (requires native host + --ack or --dry-run)\n", stderr);
+                    return 2;
+                }
+                continuity_touch_adapter_print(&plan, json_fmt);
+                return 0;
+            }
+            fputs("synapse-continuity: unknown display adapter subcommand\n", stderr);
+            return 2;
         }
         fputs("synapse-continuity: unknown display subcommand\n", stderr);
         return 2;

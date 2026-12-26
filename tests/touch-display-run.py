@@ -24,10 +24,12 @@ class TouchAuxiliaryDisplayTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.state_dir = Path(tmp.name) / "state"
 
-    def run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def run_cli(self, *args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         env["LC_ALL"] = "C"
         env["SYNAPSE_CONTINUITY_STATE_DIR"] = str(self.state_dir)
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run([str(BIN), *args], env=env, capture_output=True, text=True, timeout=15)
 
     def register_default(self) -> dict:
@@ -204,6 +206,124 @@ class TouchAuxiliaryDisplayTests(unittest.TestCase):
             ).returncode,
             0,
         )
+
+    def _make_stub_tool(self, bin_dir: Path, name: str, log_file: Path) -> None:
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        tool = bin_dir / name
+        tool.write_text(
+            f"#!/bin/sh\nprintf '%s' '{name}' >> '{log_file}'\n"
+            f"for a in \"$@\"; do printf ' %s' \"$a\" >> '{log_file}'; done\n"
+            f"printf '\\n' >> '{log_file}'\nexit 0\n",
+            encoding="utf-8",
+        )
+        tool.chmod(0o755)
+
+    def test_td1_adapter_plans_across_linux_windows_macos(self) -> None:
+        self.register_default()
+        empty_bins = self.state_dir / "empty-bins"
+        empty_bins.mkdir(parents=True, exist_ok=True)
+
+        # Wayland without helpers -> explicit overlay fallback + non-activating surface
+        wl = self.run_cli(
+            "display", "adapter", "plan", "--target", "linux-wayland", "--format", "json",
+            extra_env={"SYNAPSE_TOUCH_BIN_DIR": str(empty_bins)},
+        )
+        self.assertEqual(wl.returncode, 0, wl.stderr)
+        wdoc = json.loads(wl.stdout)
+        self.assertEqual(wdoc["schema"], "synapse.continuity.touch-adapter/v1")
+        self.assertEqual(wdoc["platform"], "linux-wayland")
+        self.assertTrue(wdoc["nativeHost"])
+        self.assertTrue(wdoc["capabilities"]["nonActivatingSurface"])
+        ops = {a["operation"]: a for a in wdoc["actions"]}
+        self.assertEqual(ops["set_power"]["status"], "fallback-overlay")
+        self.assertEqual(ops["set_brightness"]["status"], "fallback-overlay")
+        self.assertEqual(ops["configure_non_activating_surface"]["backend"], "wayland-layer-shell")
+
+        # Windows plan -> Dxva2 + ClipCursor + WS_EX_NOACTIVATE (non-native on Linux host)
+        win = self.run_cli("display", "adapter", "plan", "--target", "windows", "--format", "json")
+        self.assertEqual(win.returncode, 0, win.stderr)
+        windoc = json.loads(win.stdout)
+        self.assertEqual(windoc["platform"], "windows")
+        self.assertFalse(windoc["nativeHost"])
+        wops = {a["operation"]: a for a in windoc["actions"]}
+        self.assertEqual(wops["set_power"]["backend"], "win32-dxva2")
+        self.assertEqual(wops["enforce_pointer_barrier"]["backend"], "win32-clipcursor")
+        self.assertEqual(wops["configure_non_activating_surface"]["backend"], "win32-noactivate")
+
+        # macOS plan -> CGEventTap requires-permission + non-activating NSPanel
+        mac = self.run_cli("display", "adapter", "plan", "--target", "macos", "--format", "json")
+        self.assertEqual(mac.returncode, 0, mac.stderr)
+        mdoc = json.loads(mac.stdout)
+        self.assertEqual(mdoc["platform"], "macos")
+        self.assertFalse(mdoc["nativeHost"])
+        mops = {a["operation"]: a for a in mdoc["actions"]}
+        self.assertEqual(mops["enforce_pointer_barrier"]["status"], "requires-permission")
+        self.assertEqual(mops["configure_non_activating_surface"]["backend"], "macos-nspanel")
+
+    def test_td1_adapter_apply_requires_ack_and_executes_allowlisted_linux_tools(self) -> None:
+        self.register_default()
+        self.assertEqual(
+            self.run_cli("display", "power", "--state", "sleep", "--brightness", "0").returncode, 0
+        )
+
+        bin_dir = self.state_dir / "stub-bins"
+        log_file = self.state_dir / "exec.log"
+        self._make_stub_tool(bin_dir, "hyprctl", log_file)
+        self._make_stub_tool(bin_dir, "ddcutil", log_file)
+        env = {"SYNAPSE_TOUCH_BIN_DIR": str(bin_dir)}
+
+        # Fail-closed without --ack or --dry-run
+        no_ack = self.run_cli("display", "adapter", "apply", "--target", "linux-wayland", extra_env=env)
+        self.assertNotEqual(no_ack.returncode, 0)
+        self.assertFalse(log_file.exists())
+
+        # Fail-closed when attempting real apply for non-native OS target
+        wrong_os = self.run_cli(
+            "display", "adapter", "apply", "--target", "windows",
+            "--ack", "synapse-continuity/touch-adapter/v1", extra_env=env,
+        )
+        self.assertNotEqual(wrong_os.returncode, 0)
+
+        # Dry-run succeeds without executing binaries
+        dry = self.run_cli(
+            "display", "adapter", "apply", "--target", "linux-wayland", "--dry-run", "--format", "json",
+            extra_env=env,
+        )
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        ddoc = json.loads(dry.stdout)
+        self.assertTrue(ddoc["dryRun"])
+        self.assertFalse(ddoc["applied"])
+        self.assertFalse(log_file.exists())
+
+        # Real apply with explicit ack executes allowlisted binaries directly (no shell)
+        real = self.run_cli(
+            "display", "adapter", "apply", "--target", "linux-wayland",
+            "--ack", "synapse-continuity/touch-adapter/v1", "--format", "json",
+            extra_env=env,
+        )
+        self.assertEqual(real.returncode, 0, real.stderr)
+        rdoc = json.loads(real.stdout)
+        self.assertTrue(rdoc["applied"])
+        lines = log_file.read_text(encoding="utf-8").splitlines()
+        self.assertIn("hyprctl dispatch dpms off HDMI-A-2", lines)
+        self.assertIn("ddcutil --terse setvcp 10 0", lines)
+        self.assertIn("hyprctl keyword input:touchdevice:output HDMI-A-2", lines)
+
+        # X11 apply with xrandr + xinput stubs
+        x11_log = self.state_dir / "x11.log"
+        x11_bins = self.state_dir / "x11-bins"
+        self._make_stub_tool(x11_bins, "xrandr", x11_log)
+        self._make_stub_tool(x11_bins, "xinput", x11_log)
+        x11_res = self.run_cli(
+            "display", "adapter", "apply", "--target", "linux-x11",
+            "--ack", "synapse-continuity/touch-adapter/v1", "--format", "json",
+            extra_env={"SYNAPSE_TOUCH_BIN_DIR": str(x11_bins)},
+        )
+        self.assertEqual(x11_res.returncode, 0, x11_res.stderr)
+        xlines = x11_log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("xrandr --output HDMI-A-2 --off", xlines)
+        self.assertIn("xrandr --output HDMI-A-2 --brightness 0.00", xlines)
+        self.assertIn("xinput map-to-output usb:04f3:2a1c HDMI-A-2", xlines)
 
 
 if __name__ == "__main__":
