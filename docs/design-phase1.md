@@ -1,7 +1,19 @@
 # Synapse Continuity — Phase 1 broker design
 
-Status: **design draft; partially implemented**  
+Status: **historical Phase 1 design draft; partially superseded by later implementation**
+
 Parent: [`docs/architecture.md`](architecture.md)
+
+> This document preserves the original Phase 1 design and acceptance boundary.
+> Later work implemented native TCP transport, broker-owned descriptor intake
+> (`SCM_RIGHTS`), persistent advertisement, consent-gated transfers, messages,
+> device status and notifications. Some statements below (including that native
+> transport or descriptor passing is not implemented) describe the earlier
+> design state and are not current implementation evidence. Use `README.md`,
+> `CHANGELOG.md`, `docs/architecture.md`, current source and tests for the
+> maintained state. Pairing, authenticated trust/revocation, Activity Handoff,
+> media, find/ring and input sharing remain incomplete; the capability roadmap
+> audit is at `.work/capability-roadmap-audit-20261018.md`.
 
 Implementation status (commit `HEAD`): `state`, `loopback`, `--self-test`, `daemon`,
 `route`, `clipboard`, `peers` CLI commands are implemented in C17 against

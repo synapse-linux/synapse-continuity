@@ -18,8 +18,11 @@ Transport adapters map those semantics onto existing ecosystems:
 For Synapse-to-Synapse peers (e.g. this PC and the MacBook, both running
 Synapse), the correct cross-device path is the **native Synapse continuity
 transport**, not KDE Connect. KDE Connect remains an optional interop adapter
-for non-Synapse peers. The native transport is future work and must be
-implemented before a PC<->MacBook physical test.
+for non-Synapse peers. The current tree implements bounded native TCP framing,
+peer-ID handshake and sealed-memfd transfer, with discovery/advertisement over
+mDNS. This transport is not authenticated: pairing, verified peer fingerprints,
+trust and revocation remain absent. Physical transport evidence is retained per
+run under `.work/`; transport tests do not establish trusted interoperability.
 
 ## Capability suite
 
