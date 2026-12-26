@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: MIT
+#ifndef SYNAPSE_CONTINUITY_CRYPTO_CHANNEL_H
+#define SYNAPSE_CONTINUITY_CRYPTO_CHANNEL_H
+
+#include "trust.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define CONTINUITY_CRYPTO_MAX_RECORD (64U * 1024U)
+#define CONTINUITY_AEAD_TAG_LEN 16U
+#define CONTINUITY_AEAD_KEY_LEN 32U
+#define CONTINUITY_AEAD_IV_LEN 12U
+
+typedef struct {
+    bool is_client;
+    bool established;
+    continuity_trust_verdict trust_verdict;
+    char remote_peer_id[64];
+    uint8_t remote_pub[CONTINUITY_ED25519_KEY_LEN];
+    char remote_fingerprint[CONTINUITY_FINGERPRINT_LEN];
+    char sas[CONTINUITY_SAS_LEN];
+
+    uint8_t tx_key[CONTINUITY_AEAD_KEY_LEN];
+    uint8_t rx_key[CONTINUITY_AEAD_KEY_LEN];
+    uint8_t tx_iv[CONTINUITY_AEAD_IV_LEN];
+    uint8_t rx_iv[CONTINUITY_AEAD_IV_LEN];
+    uint64_t tx_seq;
+    uint64_t rx_seq;
+} continuity_crypto_session;
+
+typedef struct {
+    bool handshake_ok;
+    bool trust_verified;
+    bool encrypted_ok;
+    bool sealed_ok;
+    bool content_ok;
+    bool tamper_rejected;
+    bool unknown_rejected;
+    bool revoked_rejected;
+    char remote_peer_id[64];
+    char remote_fingerprint[CONTINUITY_FINGERPRINT_LEN];
+    char sas[CONTINUITY_SAS_LEN];
+} continuity_crypto_loopback_report;
+
+/* Wipe all derived session keys and IVs. */
+void continuity_crypto_session_wipe(continuity_crypto_session *session);
+
+/* Perform mutually authenticated X25519 + Ed25519 handshake + HKDF-SHA256.
+ * When require_trusted is true, UNKNOWN / REVOKED / KEY_MISMATCH fail closed. */
+int continuity_crypto_handshake(int fd, bool is_client,
+                                const continuity_identity_key *local_id,
+                                const continuity_trust_store *trust_store,
+                                bool require_trusted,
+                                continuity_crypto_session *out,
+                                char *reason_out, size_t reason_cap);
+
+/* Send / receive ChaCha20-Poly1305 AEAD encrypted records with anti-replay seq. */
+int continuity_crypto_send_record(continuity_crypto_session *session, int fd,
+                                  const uint8_t *plaintext, size_t len);
+int continuity_crypto_recv_record(continuity_crypto_session *session, int fd,
+                                  uint8_t *out, size_t cap, size_t *out_len);
+
+/* End-to-end localhost TCP encrypted loopback + tamper/unknown/revoked checks. */
+int continuity_crypto_loopback_run(continuity_crypto_loopback_report *report);
+
+#endif

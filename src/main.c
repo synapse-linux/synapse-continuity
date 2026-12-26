@@ -2,6 +2,8 @@
 #define _GNU_SOURCE
 
 #include "continuity_internal.h"
+#include "trust.h"
+#include "crypto_channel.h"
 
 #include <synapse/core.h>
 
@@ -847,6 +849,183 @@ int main(int argc, char **argv) {
             return 2;
         }
         return continuity_print_native_peer_loopback(&report, format_after(argc, argv, 3));
+    }
+    if (strcmp(argv[1], "ntransport") == 0 && argc >= 3 && strcmp(argv[2], "cryptoloop") == 0) {
+        continuity_crypto_loopback_report report;
+        int rc = continuity_crypto_loopback_run(&report);
+        output_format fmt = format_after(argc, argv, 3);
+        if (fmt == OUTPUT_TEXT) {
+            printf("cryptoloop: handshake=%s trust=%s encrypted=%s sealed=%s content=%s tamper_rejected=%s unknown_rejected=%s revoked_rejected=%s sas=%s\n",
+                   report.handshake_ok ? "true" : "false",
+                   report.trust_verified ? "verified" : "unattested",
+                   report.encrypted_ok ? "true" : "false",
+                   report.sealed_ok ? "true" : "false",
+                   report.content_ok ? "true" : "false",
+                   report.tamper_rejected ? "true" : "false",
+                   report.unknown_rejected ? "true" : "false",
+                   report.revoked_rejected ? "true" : "false",
+                   report.sas);
+        } else {
+            printf("{\"schema\":\"synapse.continuity.crypto-loopback/v1\",\"handshake\":%s,"
+                   "\"trust\":\"%s\",\"originProven\":%s,\"encrypted\":%s,\"sealed\":%s,"
+                   "\"content\":%s,\"tamperRejected\":%s,\"unknownRejected\":%s,"
+                   "\"revokedRejected\":%s,\"remotePeerId\":\"%s\","
+                   "\"remoteFingerprint\":\"%s\",\"sas\":\"%s\"}\n",
+                   report.handshake_ok ? "true" : "false",
+                   report.trust_verified ? "verified" : "unattested",
+                   report.trust_verified ? "true" : "false",
+                   report.encrypted_ok ? "true" : "false",
+                   report.sealed_ok ? "true" : "false",
+                   report.content_ok ? "true" : "false",
+                   report.tamper_rejected ? "true" : "false",
+                   report.unknown_rejected ? "true" : "false",
+                   report.revoked_rejected ? "true" : "false",
+                   report.remote_peer_id,
+                   report.remote_fingerprint,
+                   report.sas);
+        }
+        return rc == 0 ? 0 : 1;
+    }
+    if (strcmp(argv[1], "identity") == 0) {
+        char state_dir[SYNAPSE_PATH_MAX];
+        continuity_identity_key id;
+        if (continuity_trust_state_dir(state_dir, sizeof(state_dir)) != 0 ||
+            continuity_trust_load_or_create_identity(state_dir, &id) != 0) {
+            fputs("synapse-continuity: identity load failed\n", stderr);
+            return 2;
+        }
+        output_format fmt = format_after(argc, argv, 2);
+        if (fmt == OUTPUT_TEXT) {
+            printf("peer_id: %s\npubkey: %s\nfingerprint: %s\n",
+                   id.peer_id, id.pub_hex, id.fingerprint);
+        } else {
+            printf("{\"schema\":\"synapse.continuity.identity/v1\",\"peerId\":\"%s\","
+                   "\"algorithm\":\"ed25519\",\"pubkeyHex\":\"%s\",\"fingerprint\":\"%s\"}\n",
+                   id.peer_id, id.pub_hex, id.fingerprint);
+        }
+        continuity_trust_wipe_identity(&id);
+        return 0;
+    }
+    if (strcmp(argv[1], "trust") == 0 && argc >= 3) {
+        char state_dir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(state_dir, sizeof(state_dir)) != 0) {
+            fputs("synapse-continuity: trust state dir failed\n", stderr);
+            return 2;
+        }
+        const char *sub = argv[2];
+        output_format fmt = format_after(argc, argv, 3);
+        if (strcmp(sub, "list") == 0) {
+            continuity_trust_store store;
+            if (continuity_trust_store_load(state_dir, &store) != 0) {
+                fputs("synapse-continuity: trust store load failed\n", stderr);
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) {
+                printf("trusted peers: %zu\n", store.count);
+                for (size_t i = 0; i < store.count; ++i) {
+                    printf("  %s\t%s\t%s\t%s\n",
+                           store.peers[i].peer_id,
+                           store.peers[i].revoked ? "revoked" : "trusted",
+                           store.peers[i].fingerprint,
+                           store.peers[i].label);
+                }
+            } else {
+                fputs("{\"schema\":\"synapse.continuity.trust-list/v1\",\"peers\":[", stdout);
+                for (size_t i = 0; i < store.count; ++i) {
+                    if (i > 0U) fputc(',', stdout);
+                    fputs("{\"peerId\":", stdout);
+                    synapse_json_string(stdout, store.peers[i].peer_id);
+                    fputs(",\"pubkeyHex\":", stdout);
+                    synapse_json_string(stdout, store.peers[i].pub_hex);
+                    fputs(",\"fingerprint\":", stdout);
+                    synapse_json_string(stdout, store.peers[i].fingerprint);
+                    fputs(",\"label\":", stdout);
+                    synapse_json_string(stdout, store.peers[i].label);
+                    fprintf(stdout, ",\"status\":\"%s\",\"pairedAt\":%llu,\"revokedAt\":%llu}",
+                            store.peers[i].revoked ? "revoked" : "trusted",
+                            (unsigned long long)store.peers[i].paired_at,
+                            (unsigned long long)store.peers[i].revoked_at);
+                }
+                fputs("]}\n", stdout);
+            }
+            return 0;
+        }
+        const char *peer_id = NULL, *pubkey = NULL, *label = "";
+        for (int i = 3; i < argc; ++i) {
+            if (strcmp(argv[i], "--peer") == 0 && i + 1 < argc) peer_id = argv[++i];
+            else if (strcmp(argv[i], "--pubkey") == 0 && i + 1 < argc) pubkey = argv[++i];
+            else if (strcmp(argv[i], "--label") == 0 && i + 1 < argc) label = argv[++i];
+            else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+            else { fputs("synapse-continuity: invalid trust arguments\n", stderr); return 2; }
+        }
+        if (strcmp(sub, "sas") == 0) {
+            uint8_t rpub[32];
+            continuity_identity_key local_id;
+            char sas[CONTINUITY_SAS_LEN];
+            if (!peer_id || !continuity_peer_id_valid(peer_id) || !pubkey ||
+                !continuity_hex_decode_32(pubkey, rpub) ||
+                continuity_trust_load_or_create_identity(state_dir, &local_id) != 0 ||
+                !continuity_trust_compute_sas(local_id.peer_id, local_id.pub, peer_id, rpub, sas)) {
+                fputs("synapse-continuity: trust sas failed\n", stderr);
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) printf("sas: %s\n", sas);
+            else printf("{\"schema\":\"synapse.continuity.trust-sas/v1\",\"localPeerId\":\"%s\","
+                        "\"remotePeerId\":\"%s\",\"sas\":\"%s\"}\n",
+                        local_id.peer_id, peer_id, sas);
+            continuity_trust_wipe_identity(&local_id);
+            return 0;
+        }
+        if (strcmp(sub, "add") == 0) {
+            continuity_identity_key local_id;
+            continuity_trusted_peer added;
+            char sas[CONTINUITY_SAS_LEN];
+            if (!peer_id || !pubkey ||
+                continuity_trust_load_or_create_identity(state_dir, &local_id) != 0 ||
+                continuity_trust_peer_add(state_dir, peer_id, pubkey, label, &added) != 0 ||
+                !continuity_trust_compute_sas(local_id.peer_id, local_id.pub, added.peer_id, added.pub, sas)) {
+                fputs("synapse-continuity: trust add rejected\n", stderr);
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) {
+                printf("trusted %s (%s) sas=%s\n", added.peer_id, added.fingerprint, sas);
+            } else {
+                printf("{\"schema\":\"synapse.continuity.trust-mutation/v1\",\"action\":\"add\","
+                       "\"status\":\"trusted\",\"peerId\":\"%s\",\"fingerprint\":\"%s\",\"sas\":\"%s\"}\n",
+                       added.peer_id, added.fingerprint, sas);
+            }
+            continuity_trust_wipe_identity(&local_id);
+            return 0;
+        }
+        if (strcmp(sub, "revoke") == 0) {
+            if (!peer_id || continuity_trust_peer_revoke(state_dir, peer_id) != 0) {
+                fputs("synapse-continuity: trust revoke failed\n", stderr);
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) printf("revoked %s\n", peer_id);
+            else printf("{\"schema\":\"synapse.continuity.trust-mutation/v1\",\"action\":\"revoke\","
+                        "\"status\":\"revoked\",\"peerId\":\"%s\"}\n", peer_id);
+            return 0;
+        }
+        fputs("synapse-continuity: unknown trust subcommand\n", stderr);
+        return 2;
+    }
+    if (strcmp(argv[1], "handoff") == 0 && argc >= 3 && strcmp(argv[2], "build") == 0) {
+        const char *app_id = NULL, *uri = NULL, *title = "";
+        for (int i = 3; i < argc; ++i) {
+            if (strcmp(argv[i], "--app") == 0 && i + 1 < argc) app_id = argv[++i];
+            else if (strcmp(argv[i], "--uri") == 0 && i + 1 < argc) uri = argv[++i];
+            else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) title = argv[++i];
+            else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+            else { fputs("synapse-continuity: invalid handoff arguments\n", stderr); return 2; }
+        }
+        char doc_buf[2048];
+        if (!app_id || !uri || continuity_handoff_build_json(app_id, uri, title, doc_buf, sizeof(doc_buf)) != 0) {
+            fputs("synapse-continuity: invalid handoff payload or unsafe URI scheme\n", stderr);
+            return 2;
+        }
+        printf("%s\n", doc_buf);
+        return 0;
     }
     if (strcmp(argv[1], "ntransport") == 0 && argc >= 5 && strcmp(argv[2], "serve") == 0 && strcmp(argv[3], "--out") == 0) {
         const char *out_path = argv[4];
