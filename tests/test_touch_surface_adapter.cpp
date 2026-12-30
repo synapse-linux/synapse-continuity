@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "localization.h"
 #include "touch_surface_adapter.h"
 
 #include <QDir>
@@ -10,6 +11,11 @@
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 class TestTouchSurfaceAdapter : public QObject {
     Q_OBJECT
 
@@ -18,13 +24,31 @@ private:
     QString m_daemonBin;
     QString m_exampleProfile;
 
+    static quint16 pickFreeLocalPort() {
+        const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) return 0;
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        socklen_t len = sizeof(addr);
+        quint16 port = 0;
+        if (::bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0 &&
+            ::getsockname(fd, reinterpret_cast<sockaddr *>(&addr), &len) == 0) {
+            port = ntohs(addr.sin_port);
+        }
+        ::close(fd);
+        return port;
+    }
+
     bool runCli(const QString &stateDir, const QString &peerId, const QStringList &args,
-                QByteArray *stdoutOut = nullptr) {
+                QByteArray *stdoutOut = nullptr, const QString &socketPath = QString()) {
         QProcess p;
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
         env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
         env.insert(QStringLiteral("SYNAPSE_CONTINUITY_STATE_DIR"), stateDir);
         if (!peerId.isEmpty()) env.insert(QStringLiteral("SYNAPSE_CONTINUITY_PEER_ID"), peerId);
+        if (!socketPath.isEmpty()) env.insert(QStringLiteral("SYNAPSE_CONTINUITY_SOCKET"), socketPath);
         p.setProcessEnvironment(env);
         p.start(m_cliBin, args);
         if (!p.waitForFinished(10000)) return false;
@@ -39,6 +63,45 @@ private slots:
         m_exampleProfile = qEnvironmentVariable("SYNAPSE_TEST_EXAMPLE_PROFILE");
         QVERIFY2(!m_cliBin.isEmpty(), "SYNAPSE_TEST_CLI_BIN required");
         QVERIFY2(!m_exampleProfile.isEmpty(), "SYNAPSE_TEST_EXAMPLE_PROFILE required");
+    }
+
+    void testLocalization64CatalogsFallbackAndRtl() {
+        ContinuityLocalization loc;
+        QVERIFY(loc.initialize(QStringLiteral("en_US")));
+        QCOMPARE(loc.availableLocales().size(), 64);
+        QCOMPARE(loc.localeId(), QStringLiteral("en_US"));
+        QVERIFY(!loc.rightToLeft());
+        QCOMPARE(loc.text("continuity.tab.quickShare"), QStringLiteral("Quick Share"));
+
+        // Italian complete catalog resolves Italian translation and maps "it" -> "it_IT"
+        QVERIFY(loc.setLocale(QStringLiteral("it")));
+        QCOMPARE(loc.localeId(), QStringLiteral("it_IT"));
+        QVERIFY(!loc.rightToLeft());
+        QCOMPARE(loc.text("continuity.tab.quickShare"), QStringLiteral("Condivisione Rapida"));
+
+        // RTL locales (ar, fa, he) enable rightToLeft while falling back per-message to en_US
+        for (const QString &rtl : {QStringLiteral("ar"), QStringLiteral("fa"), QStringLiteral("he")}) {
+            QVERIFY(loc.setLocale(rtl));
+            QCOMPARE(loc.localeId(), rtl);
+            QVERIFY(loc.rightToLeft());
+            QCOMPARE(loc.text("continuity.tab.quickShare"), QStringLiteral("Quick Share"));
+        }
+
+        // Every one of the 64 pinned locales must exist as an embedded .qm and load cleanly
+        for (const QString &pinned : loc.availableLocales()) {
+            QVERIFY2(QFile::exists(QStringLiteral(":/i18n/synapse-continuity_%1.qm").arg(pinned)),
+                     qPrintable(pinned));
+            QVERIFY2(loc.setLocale(pinned), qPrintable(pinned));
+            QCOMPARE(loc.localeId(), pinned);
+            QVERIFY(!loc.text("continuity.window.panelTitle").isEmpty());
+        }
+
+        // Unknown or malformed locale strings fall back deterministically to en_US
+        QVERIFY(loc.setLocale(QStringLiteral("zz_ZZ.UTF-8")));
+        QCOMPARE(loc.localeId(), QStringLiteral("en_US"));
+        QVERIFY(!loc.rightToLeft());
+        QVERIFY(loc.setLocale(QStringLiteral("bad;rm -rf /")));
+        QCOMPARE(loc.localeId(), QStringLiteral("en_US"));
     }
 
     void testTouchPolicyPowerAndInputLease() {
@@ -58,6 +121,8 @@ private slots:
 
         SynapseTouchSurfaceAdapter adapter(m_cliBin, sdir);
         QVERIFY(adapter.refresh());
+        QVERIFY(adapter.loaded());
+        QCOMPARE(adapter.surfaceApi(), QStringLiteral("synapse.continuity.panel/v1"));
         QVERIFY(adapter.configured());
         QCOMPARE(adapter.displayId(), QStringLiteral("HDMI-A-2"));
         QCOMPARE(adapter.displayLabel(), QStringLiteral("Desk Touch 14"));
@@ -127,32 +192,34 @@ private slots:
         QCOMPARE(adapter.activeProfileId(), QStringLiteral("mmorpg-companion"));
     }
 
-    void testFleetModeSeesAuthenticatedEncryptedPeer() {
+    void testFleetAndSuiteQuickShareHandoffRingMedia() {
         if (m_daemonBin.isEmpty()) QSKIP("daemon binary not provided");
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const QString dirA = tmp.filePath(QStringLiteral("peer-a"));
         const QString dirB = tmp.filePath(QStringLiteral("peer-b"));
+        const QString sockA = tmp.filePath(QStringLiteral("a-none.sock"));
         const QString sockB = tmp.filePath(QStringLiteral("b.sock"));
+        const quint16 port = pickFreeLocalPort();
+        QVERIFY(port > 0);
 
         QByteArray outA, outB;
         QVERIFY(runCli(dirA, QStringLiteral("peer-alpha0000001"),
-                       {QStringLiteral("identity"), QStringLiteral("--format"), QStringLiteral("json")}, &outA));
+                       {QStringLiteral("identity"), QStringLiteral("--format"), QStringLiteral("json")}, &outA, sockA));
         QVERIFY(runCli(dirB, QStringLiteral("peer-beta00000002"),
-                       {QStringLiteral("identity"), QStringLiteral("--format"), QStringLiteral("json")}, &outB));
+                       {QStringLiteral("identity"), QStringLiteral("--format"), QStringLiteral("json")}, &outB, sockB));
         const QString pubA = QJsonDocument::fromJson(outA).object().value(QStringLiteral("pubkeyHex")).toString();
         const QString pubB = QJsonDocument::fromJson(outB).object().value(QStringLiteral("pubkeyHex")).toString();
 
         QVERIFY(runCli(dirA, QStringLiteral("peer-alpha0000001"),
                        {QStringLiteral("trust"), QStringLiteral("add"),
                         QStringLiteral("--peer"), QStringLiteral("peer-beta00000002"),
-                        QStringLiteral("--pubkey"), pubB}));
+                        QStringLiteral("--pubkey"), pubB}, nullptr, sockA));
         QVERIFY(runCli(dirB, QStringLiteral("peer-beta00000002"),
                        {QStringLiteral("trust"), QStringLiteral("add"),
                         QStringLiteral("--peer"), QStringLiteral("peer-alpha0000001"),
-                        QStringLiteral("--pubkey"), pubA}));
+                        QStringLiteral("--pubkey"), pubA}, nullptr, sockB));
 
-        // Start encrypted daemon B on a fixed local test port
         QProcess daemon;
         QProcessEnvironment envB = QProcessEnvironment::systemEnvironment();
         envB.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
@@ -162,7 +229,7 @@ private slots:
         daemon.setProcessEnvironment(envB);
         daemon.start(m_daemonBin, {
             QStringLiteral("--socket"), sockB,
-            QStringLiteral("--tcp-port"), QStringLiteral("45891"),
+            QStringLiteral("--tcp-port"), QString::number(port),
             QStringLiteral("--bind"), QStringLiteral("127.0.0.1"),
             QStringLiteral("--mdns"), QStringLiteral("off"),
             QStringLiteral("--crypto"), QStringLiteral("required"),
@@ -171,20 +238,112 @@ private slots:
         QVERIFY(daemon.waitForReadyRead(5000));
         (void)daemon.readLine();
 
-        // Send encrypted device status from A -> B
+        // 1. Send encrypted device status from A -> B
         QVERIFY(runCli(dirA, QStringLiteral("peer-alpha0000001"), {
             QStringLiteral("ntransport"), QStringLiteral("send"), QStringLiteral("--crypto"),
-            QStringLiteral("127.0.0.1"), QStringLiteral("45891"), QStringLiteral("--device"),
-        }));
+            QStringLiteral("127.0.0.1"), QString::number(port), QStringLiteral("--device"),
+        }, nullptr, sockA));
         QVERIFY(daemon.waitForReadyRead(5000));
         (void)daemon.readLine();
 
+        SynapseTouchSurfaceAdapter adapterA(m_cliBin, dirA);
+        adapterA.setSocketPath(sockA);
+        adapterA.setPeerIdOverride(QStringLiteral("peer-alpha0000001"));
         SynapseTouchSurfaceAdapter adapterB(m_cliBin, dirB);
+        adapterB.setSocketPath(sockB);
+        adapterB.setPeerIdOverride(QStringLiteral("peer-beta00000002"));
+
         adapterB.setSelectedMode(QStringLiteral("fleet"));
         QCOMPARE(adapterB.selectedMode(), QStringLiteral("fleet"));
         QVERIFY(adapterB.refresh());
         QCOMPARE(adapterB.verifiedPeerCount(), 1);
         QCOMPARE(adapterB.remotePeers().size(), 1);
+        QCOMPARE(adapterB.selectedPeerId(), QStringLiteral("peer-alpha0000001"));
+
+        // 2. Quick Share encrypted file transfer + two-step consent latch
+        const QString srcFile = tmp.filePath(QStringLiteral("quick-share.txt"));
+        const QByteArray payload("SYNAPSE-GRAPHICAL-PLUGIN-SUITE-PAYLOAD\n");
+        {
+            QFile sf(srcFile);
+            QVERIFY(sf.open(QIODevice::WriteOnly));
+            QCOMPARE(sf.write(payload), payload.size());
+        }
+        QVERIFY(adapterA.sendFileToEndpoint(QStringLiteral("127.0.0.1"), port, srcFile, true));
+        QVERIFY(daemon.waitForReadyRead(5000));
+        (void)daemon.readLine();
+
+        QVERIFY(adapterB.refresh());
+        QCOMPARE(adapterB.pendingTransferCount(), 1);
+        const QString trxId = adapterB.pendingTransfers().first().toMap().value(QStringLiteral("id")).toString();
+        const QString destFile = tmp.filePath(QStringLiteral("saved-quick-share.txt"));
+
+        // Staging consent blocks requestHide()/requestUnload(); cancelling preserves transfer
+        QVERIFY(adapterB.stageTransferSave(trxId, destFile));
+        QVERIFY(adapterB.confirmationPending());
+        QVERIFY(!adapterB.requestHide());
+        QVERIFY(!adapterB.requestUnload());
+        adapterB.cancelStagedAction();
+        QVERIFY(!adapterB.confirmationPending());
+        QVERIFY(adapterB.requestHide());
+        QVERIFY(!QFile::exists(destFile));
+
+        // Confirming staged action verifies SHA-256 via broker and writes destination file
+        QVERIFY(adapterB.stageTransferSave(trxId, destFile));
+        QVERIFY(adapterB.confirmStagedAction());
+        QVERIFY(!adapterB.confirmationPending());
+        QFile rf(destFile);
+        QVERIFY(rf.open(QIODevice::ReadOnly));
+        QCOMPARE(rf.readAll(), payload);
+
+        // 3. Registered Activity Handoff: unsafe URI rejected, valid URI accepted via consent latch
+        QVERIFY(!adapterA.sendHandoffToEndpoint(QStringLiteral("127.0.0.1"), port,
+                                                QStringLiteral("org.synapse.files"),
+                                                QStringLiteral("javascript:alert(1)"),
+                                                QStringLiteral("Bad"), 120, true));
+        QCOMPARE(adapterA.lastError(), QStringLiteral("invalid-handoff-request"));
+
+        QVERIFY(adapterA.sendHandoffToEndpoint(QStringLiteral("127.0.0.1"), port,
+                                               QStringLiteral("org.synapse.files"),
+                                               QStringLiteral("https://synapse-linux.github.io/docs"),
+                                               QStringLiteral("Docs"), 180, true));
+        QVERIFY(daemon.waitForReadyRead(5000));
+        (void)daemon.readLine();
+
+        QVERIFY(adapterB.refreshSuite());
+        QCOMPARE(adapterB.handoffOfferCount(), 1);
+        const QString hid = adapterB.handoffOffers().first().toMap().value(QStringLiteral("id")).toString();
+
+        // Stage handoff confirmation, switch mode/tab, confirm latch survives navigation
+        QVERIFY(adapterB.stageHandoffAccept(hid, false));
+        adapterB.setSelectedMode(QStringLiteral("suite"));
+        adapterB.setSelectedSuiteTab(QStringLiteral("ring"));
+        QVERIFY(adapterB.confirmationPending());
+        QVERIFY(adapterB.confirmStagedAction());
+        QCOMPARE(adapterB.handoffOfferCount(), 0);
+
+        // 4. Opt-in Peer Attention Ring + Media Snapshot
+        QVERIFY(!adapterB.ringArmed());
+        QVERIFY(adapterB.armRing(600, true));
+        QVERIFY(adapterB.ringArmed());
+        QVERIFY(adapterA.sendRingToEndpoint(QStringLiteral("127.0.0.1"), port,
+                                            QStringLiteral("Locate Z13"), true));
+        QVERIFY(daemon.waitForReadyRead(5000));
+        (void)daemon.readLine();
+        QVERIFY(adapterB.refreshSuite());
+        QCOMPARE(adapterB.ringEventCount(), 1);
+        QVERIFY(adapterB.disarmRing());
+        QVERIFY(!adapterB.ringArmed());
+
+        // Media snapshot from A -> B (isolated empty session bus on A yields 0 players cleanly)
+        QVERIFY(runCli(dirA, QStringLiteral("peer-alpha0000001"), {
+            QStringLiteral("media"), QStringLiteral("send"),
+            QStringLiteral("127.0.0.1"), QString::number(port),
+            QStringLiteral("--crypto"), QStringLiteral("--format"), QStringLiteral("json"),
+        }, nullptr, sockA));
+        QVERIFY(daemon.waitForReadyRead(5000));
+        (void)daemon.readLine();
+        QVERIFY(adapterB.refreshSuite());
+        QCOMPARE(adapterB.peerMediaCount(), 1);
 
         daemon.terminate();
         daemon.waitForFinished(5000);

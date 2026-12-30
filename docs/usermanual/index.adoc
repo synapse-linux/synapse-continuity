@@ -294,7 +294,14 @@ build/synapse-continuity ring alert ring-1798605010-89abcdef
 # Portal-authorized native keyboard & pointer sharing (libei + XDG portals)
 build/synapse-continuity input receive --peer peer-0123456789abcdef --lease-ms 60000
 build/synapse-continuity input share --peer peer-0123456789abcdef --edge right --lease-ms 60000
+
+# First-party Qt6 graphical surfaces (non-activating Touch Surface & Continuity Panel)
+make CORE_ROOT=/path/to/staged-libsynapse-core MDNS_ROOT=/path/to/staged-libsynapse-mdns gui-all
+build/synapse-continuity-touch --backend "$PWD/build/synapse-continuity" --surface panel --locale it_IT
+build/synapse-continuity-touch --backend "$PWD/build/synapse-continuity" --surface touch --screen HDMI-A-2 --fullscreen
 ----
+
+NOTE: `TODO: capture screenshot of ContinuityPopupContent graphical panel (Quick Share / Media / Handoff / Locator Ring and two-step consent banner) in a native Wayland session`
 
 == 8. Route Planning, Broker Commands, and Self-Tests
 

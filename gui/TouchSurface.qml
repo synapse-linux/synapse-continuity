@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Presentation-only QML surface for Synapse Continuity Touch Auxiliary Display (TD2a + TD2b).
+// Presentation-only QML surface for Synapse Continuity Touch Auxiliary Display (TD2a + TD2b + Suite).
 // Consumes typed projections from SynapseTouchSurfaceAdapter; never parses backend transport,
 // never invokes commands directly, and is hosted in a non-activating window (zero focus-steal).
 import QtQuick
@@ -9,8 +9,14 @@ import QtQuick.Layouts
 Item {
     id: root
     required property var surfaceAdapter
+    property var localization: null
     implicitWidth: 1280
     implicitHeight: 720
+
+    LayoutMirroring.enabled: root.localization
+        ? root.localization.rightToLeft
+        : (Application.layoutDirection === Qt.RightToLeft)
+    LayoutMirroring.childrenInherit: true
 
     readonly property bool isAsleep: root.surfaceAdapter
                                      && (root.surfaceAdapter.powerState === "blank"
@@ -46,7 +52,7 @@ Item {
                 Label {
                     text: root.surfaceAdapter && root.surfaceAdapter.displayLabel.length > 0
                           ? root.surfaceAdapter.displayLabel
-                          : qsTr("Synapse Touch Surface")
+                          : qsTrId("continuity.header.touchDefault")
                     color: "#e6edf3"
                     font.pixelSize: 16
                     font.bold: true
@@ -65,8 +71,8 @@ Item {
                         id: badgeLabel
                         anchors.centerIn: parent
                         text: root.surfaceAdapter && root.surfaceAdapter.touchOnlyActive
-                              ? qsTr("TOUCH ONLY")
-                              : qsTr("INPUT LEASE ACTIVE")
+                              ? qsTrId("continuity.badge.touchOnly")
+                              : qsTrId("continuity.badge.inputLease")
                         color: root.surfaceAdapter && root.surfaceAdapter.touchOnlyActive ? "#7ee787" : "#f2cc60"
                         font.pixelSize: 12
                         font.bold: true
@@ -74,9 +80,11 @@ Item {
                 }
 
                 Button {
+                    activeFocusOnTab: true
                     text: root.surfaceAdapter && root.surfaceAdapter.touchOnlyActive
-                          ? qsTr("Unlock Mouse/KB (5m)")
-                          : qsTr("Lock Touch-Only")
+                          ? qsTrId("continuity.action.unlockInput")
+                          : qsTrId("continuity.action.lockTouchOnly")
+                    Accessible.name: text
                     onClicked: {
                         if (!root.surfaceAdapter) return;
                         if (root.surfaceAdapter.touchOnlyActive) {
@@ -89,21 +97,35 @@ Item {
 
                 Item { Layout.fillWidth: true }
 
-                // Switch between TD2a Local Host Companion Dashboard and TD2b Remote Synapse Fleet
+                // Switch between TD2a Local Host Deck, TD2b Remote Synapse Fleet, and Continuity Suite
                 Button {
-                    text: qsTr("Host Deck")
+                    activeFocusOnTab: true
+                    text: qsTrId("continuity.tab.hostDeck")
+                    Accessible.name: qsTrId("continuity.tab.hostDeck")
                     highlighted: root.surfaceAdapter && root.surfaceAdapter.selectedMode === "host"
                     onClicked: if (root.surfaceAdapter) root.surfaceAdapter.selectedMode = "host"
                 }
 
                 Button {
-                    text: qsTr("Synapse Fleet (%1)").arg(root.surfaceAdapter ? root.surfaceAdapter.verifiedPeerCount : 0)
+                    activeFocusOnTab: true
+                    text: qsTrId("continuity.tab.fleetCount").arg(root.surfaceAdapter ? root.surfaceAdapter.verifiedPeerCount : 0)
+                    Accessible.name: text
                     highlighted: root.surfaceAdapter && root.surfaceAdapter.selectedMode === "fleet"
                     onClicked: if (root.surfaceAdapter) root.surfaceAdapter.selectedMode = "fleet"
                 }
 
                 Button {
-                    text: root.isDimmed ? qsTr("Bright") : qsTr("Dim")
+                    activeFocusOnTab: true
+                    text: qsTrId("continuity.tab.suite")
+                    Accessible.name: qsTrId("continuity.tab.suite")
+                    highlighted: root.surfaceAdapter && root.surfaceAdapter.selectedMode === "suite"
+                    onClicked: if (root.surfaceAdapter) root.surfaceAdapter.selectedMode = "suite"
+                }
+
+                Button {
+                    activeFocusOnTab: true
+                    text: root.isDimmed ? qsTrId("continuity.action.bright") : qsTrId("continuity.action.dim")
+                    Accessible.name: text
                     onClicked: {
                         if (!root.surfaceAdapter) return;
                         root.surfaceAdapter.setPowerState(root.isDimmed ? "active" : "dimmed",
@@ -112,7 +134,9 @@ Item {
                 }
 
                 Button {
-                    text: qsTr("Sleep")
+                    activeFocusOnTab: true
+                    text: qsTrId("continuity.action.sleep")
+                    Accessible.name: qsTrId("continuity.action.sleep")
                     onClicked: {
                         if (root.surfaceAdapter) root.surfaceAdapter.setPowerState("sleep", 0);
                     }
@@ -137,7 +161,7 @@ Item {
                     Label {
                         text: root.surfaceAdapter && root.surfaceAdapter.activeProfileTitle.length > 0
                               ? root.surfaceAdapter.activeProfileTitle
-                              : qsTr("No active companion profile")
+                              : qsTrId("continuity.deck.noActiveProfile")
                         color: "#c9d1d9"
                         font.pixelSize: 15
                         font.bold: true
@@ -154,7 +178,9 @@ Item {
                     Item { Layout.fillWidth: true }
 
                     Button {
-                        text: qsTr("Auto Profile")
+                        activeFocusOnTab: true
+                        text: qsTrId("continuity.deck.autoProfile")
+                        Accessible.name: qsTrId("continuity.deck.autoProfile")
                         enabled: root.surfaceAdapter && root.surfaceAdapter.manualPin
                         onClicked: if (root.surfaceAdapter) root.surfaceAdapter.setAutoDashboard()
                     }
@@ -202,7 +228,9 @@ Item {
                                     model: widgetCard.modelData.items ? widgetCard.modelData.items : []
                                     delegate: CheckBox {
                                         required property string modelData
+                                        activeFocusOnTab: true
                                         text: modelData
+                                        Accessible.name: modelData
                                         palette.windowText: "#c9d1d9"
                                     }
                                 }
@@ -223,7 +251,7 @@ Item {
             visible: root.surfaceAdapter && root.surfaceAdapter.selectedMode === "fleet"
 
             Label {
-                text: qsTr("Authenticated Synapse Nodes (Phase 4 Encrypted Channel)")
+                text: qsTrId("continuity.fleet.heading")
                 color: "#c9d1d9"
                 font.pixelSize: 15
                 font.bold: true
@@ -263,9 +291,10 @@ Item {
                                 font.bold: true
                             }
                             Label {
-                                text: qsTr("Trust: %1 | OS: %2 %3").arg(peerCard.modelData.trust)
-                                                                   .arg(peerCard.modelData.os)
-                                                                   .arg(peerCard.modelData.arch)
+                                text: qsTrId("continuity.fleet.peerMeta")
+                                          .arg(peerCard.modelData.trust)
+                                          .arg(peerCard.modelData.os)
+                                          .arg(peerCard.modelData.arch)
                                 color: "#8b949e"
                                 font.pixelSize: 12
                             }
@@ -275,11 +304,21 @@ Item {
             }
 
             Label {
-                text: qsTr("Pending Verified Transfers & Handoffs: %1")
+                text: qsTrId("continuity.fleet.pendingSummary")
                           .arg(root.surfaceAdapter ? root.surfaceAdapter.pendingTransferCount : 0)
                 color: "#8b949e"
                 font.pixelSize: 13
             }
+        }
+
+        // Continuity Suite interactive view (Quick Share / Media / Handoff / Ring)
+        ContinuityPopupContent {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: root.surfaceAdapter && root.surfaceAdapter.selectedMode === "suite"
+            active: visible
+            surfaceAdapter: root.surfaceAdapter
+            localization: root.localization
         }
     }
 
@@ -301,8 +340,8 @@ Item {
         Label {
             anchors.centerIn: parent
             text: root.surfaceAdapter && root.surfaceAdapter.wakeOnTouch
-                  ? qsTr("Auxiliary Screen Asleep — Touch to Wake")
-                  : qsTr("Auxiliary Screen Asleep")
+                  ? qsTrId("continuity.sleep.wakeOnTouch")
+                  : qsTrId("continuity.sleep.asleep")
             color: "#30363d"
             font.pixelSize: 15
         }

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Standalone non-activating Qt6 host for Synapse Continuity Touch Auxiliary Surface.
+// Standalone Qt6 host for Synapse Continuity graphical surfaces (non-activating Touch Surface
+// and Desktop Continuity Panel) with 64-locale pinned localization.
+#include "localization.h"
 #include "touch_surface_adapter.h"
 
 #include <QCommandLineOption>
@@ -51,7 +53,7 @@ int main(int argc, char *argv[]) {
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
-        QStringLiteral("Non-activating Touch Auxiliary Surface for Synapse Continuity"));
+        QStringLiteral("Qt6 Graphical Surface Host for Synapse Continuity"));
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -65,6 +67,15 @@ int main(int argc, char *argv[]) {
         QStringLiteral("state-dir"),
         QStringLiteral("Optional state directory for isolated testing"),
         QStringLiteral("dir"));
+    QCommandLineOption surfaceOpt(
+        QStringLiteral("surface"),
+        QStringLiteral("Surface to host: touch (default) or panel"),
+        QStringLiteral("kind"),
+        QStringLiteral("touch"));
+    QCommandLineOption localeOpt(
+        QStringLiteral("locale"),
+        QStringLiteral("Requested locale from the 64 pinned Synapse locales (fallback en_US)"),
+        QStringLiteral("id"));
     QCommandLineOption screenOpt(
         QStringLiteral("screen"),
         QStringLiteral("Optional target monitor/output name (e.g. HDMI-A-2)"),
@@ -79,15 +90,23 @@ int main(int argc, char *argv[]) {
         QStringLiteral("2000"));
     QCommandLineOption smokeOpt(
         QStringLiteral("smoke-exit"),
-        QStringLiteral("Verify QML load and initial refresh then exit cleanly"));
+        QStringLiteral("Verify QML load, localization, and initial refresh then exit cleanly"));
 
     parser.addOption(backendOpt);
     parser.addOption(stateDirOpt);
+    parser.addOption(surfaceOpt);
+    parser.addOption(localeOpt);
     parser.addOption(screenOpt);
     parser.addOption(fullscreenOpt);
     parser.addOption(pollOpt);
     parser.addOption(smokeOpt);
     parser.process(app);
+
+    const QString surfaceKind = parser.value(surfaceOpt);
+    if (surfaceKind != QLatin1String("touch") && surfaceKind != QLatin1String("panel")) {
+        qCritical("synapse-continuity-touch: --surface must be touch or panel");
+        return 2;
+    }
 
     const QString backendPath = parser.value(backendOpt);
     QFileInfo backendInfo(backendPath);
@@ -97,10 +116,19 @@ int main(int argc, char *argv[]) {
         return 2;
     }
 
+    ContinuityLocalization localization;
+    if (!localization.initialize(parser.value(localeOpt))) {
+        qCritical("synapse-continuity-touch: failed to initialize 64-locale catalog inventory");
+        return 2;
+    }
+
     SynapseTouchSurfaceAdapter adapter(backendPath, parser.value(stateDirOpt));
     adapter.refresh();
 
     QQmlApplicationEngine engine;
+    QObject::connect(&localization, &ContinuityLocalization::localeChanged,
+                     &engine, &QQmlEngine::retranslate);
+
     bool loadFailed = false;
     QObject::connect(
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app,
@@ -110,14 +138,22 @@ int main(int argc, char *argv[]) {
         },
         Qt::QueuedConnection);
 
-    engine.setInitialProperties(QVariantMap{
+    QVariantMap initialProps{
         {QStringLiteral("surfaceAdapter"), QVariant::fromValue(&adapter)},
-        {QStringLiteral("fullscreenSurface"), parser.isSet(fullscreenOpt)},
-    });
-    engine.load(QUrl(QStringLiteral("qrc:/gui/TouchHostWindow.qml")));
+        {QStringLiteral("localization"), QVariant::fromValue(&localization)},
+    };
+    const QUrl entryUrl = (surfaceKind == QLatin1String("panel"))
+        ? QUrl(QStringLiteral("qrc:/gui/PanelHostWindow.qml"))
+        : QUrl(QStringLiteral("qrc:/gui/TouchHostWindow.qml"));
+    if (surfaceKind == QLatin1String("touch")) {
+        initialProps.insert(QStringLiteral("fullscreenSurface"), parser.isSet(fullscreenOpt));
+    }
+
+    engine.setInitialProperties(initialProps);
+    engine.load(entryUrl);
 
     if (loadFailed || engine.rootObjects().isEmpty()) {
-        qCritical("synapse-continuity-touch: failed to instantiate TouchHostWindow.qml");
+        qCritical("synapse-continuity-touch: failed to instantiate QML surface");
         return 3;
     }
 
@@ -134,7 +170,9 @@ int main(int argc, char *argv[]) {
             win->resize(targetScreen->geometry().size());
         }
     }
-    applyPlatformNonActivatingPolicy(win);
+    if (surfaceKind == QLatin1String("touch")) {
+        applyPlatformNonActivatingPolicy(win);
+    }
 
     if (parser.isSet(smokeOpt)) {
         QTimer::singleShot(0, &app, [&]() { app.exit(0); });

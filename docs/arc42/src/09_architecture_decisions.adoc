@@ -43,4 +43,9 @@ Architecture Decision Records (ADRs) under `docs/adr/` and indexed below.
 |Cross-platform touch auxiliary display, local companion dashboards, and Qt6 touch surface (TD0–TD2)
 |Accepted
 |2026-12-26
+
+|link:../../adr/0008-first-party-graphical-plugin-and-64-locale-surface.md[0008]
+|First-party graphical plugin contract v1 (`ContinuityPopupContent` + `TouchHostWindow`), two-step consent latch, and 64 pinned GUI locale catalogs
+|Accepted
+|2026-12-30
 |===

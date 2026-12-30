@@ -3,6 +3,8 @@
   <qresource prefix="/gui">
     <file>TouchHostWindow.qml</file>
     <file>TouchSurface.qml</file>
+    <file>PanelHostWindow.qml</file>
+    <file>ContinuityPopupContent.qml</file>
     <file>plugin.json</file>
   </qresource>
 </RCC>

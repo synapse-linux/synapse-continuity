@@ -82,9 +82,14 @@
 * Human-readable CLI output is deterministic `en_US` regardless of session
   locale, preserving exact observable literals (`synapse-continuity`,
   `synapse-continuityd`, `_synapse-continuity._tcp`, `synapse.continuity.*/v1`).
-* Machine contracts are locale-neutral versioned JSON so future first-party
-  Synapse graphical plugins (Qt/QML bridges) consume typed projections without
-  ever parsing human CLI prose.
+* Machine contracts are locale-neutral versioned JSON consumed by the owned
+  typed Qt6 bridge (`gui/touch_surface_adapter.{h,cpp}`), never by parsing human
+  CLI prose.
+* Graphical surfaces (`gui/ContinuityPopupContent.qml`, `gui/TouchSurface.qml`)
+  use typed `continuity.*` translation IDs (`qsTrId` / `qtTrId`), ship all 64
+  pinned Synapse release locale `.qm` catalogs (`en_US` and `it_IT` complete, 62
+  explicit `en_US` fallback catalogs), support RTL layout mirroring (`ar`, `fa`,
+  `he`), and conform to `synapse.graphical-plugin-manifest/v1` (ADR-0008).
 
 === Testability & Verification Strategy
 
