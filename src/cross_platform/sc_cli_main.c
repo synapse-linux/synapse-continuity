@@ -4,6 +4,7 @@
 // graphical surfaces and the standalone Win32 native GUI.
 
 #include "capability_registry.h"
+#include "pairing_grants.h"
 #include "sc_crypto.h"
 #include "sc_json.h"
 #include "sc_platform.h"
@@ -115,6 +116,119 @@ static bool save_peer_endpoint(const char *state_dir, const char *peer_id,
     bool ok = save_store(state_dir, "endpoints.json", doc);
     sc_json_free(doc);
     return ok;
+}
+
+/* ---- M04: Graphical pairing invite / accept and per-peer capability grants ---- */
+static void print_json_and_free(sc_json *doc);
+
+static int sc_trust_invite(const char *state_dir, int argc, char **argv, bool as_json) {
+    sc_identity id;
+    if (!sc_load_or_create_identity(state_dir, &id)) return print_err(as_json, "identity-unavailable");
+    const char *host = opt_val(argc, argv, "--host", "");
+    const char *port_s = opt_val(argc, argv, "--port", "0");
+    const char *label = opt_val(argc, argv, "--label", "");
+    const char *qr = opt_val(argc, argv, "--qr", "none");
+    char *endp = NULL;
+    long port = strtol(port_s, &endp, 10);
+    if ((endp && *endp) || port < 0 || port > 65535 ||
+        (strcmp(qr, "svg") != 0 && strcmp(qr, "utf8") != 0 && strcmp(qr, "none") != 0)) {
+        sc_secure_zero(&id, sizeof(id));
+        return print_err(as_json, "invalid-invite-arguments");
+    }
+    char uri[CONTINUITY_PAIR_URI_MAX];
+    int brc = continuity_pair_uri_build(id.peer_id, id.pub, host, (uint16_t)port, label, uri, sizeof(uri));
+    char peer_id[48], fp[72];
+    snprintf(peer_id, sizeof(peer_id), "%s", id.peer_id);
+    snprintf(fp, sizeof(fp), "%s", id.fingerprint);
+    sc_secure_zero(&id, sizeof(id));
+    if (brc != 0) return print_err(as_json, "invite-build-failed");
+    uint8_t modules[CONTINUITY_QR_MAX_SIZE * CONTINUITY_QR_MAX_SIZE];
+    int dim = continuity_qr_encode_bytes((const uint8_t *)uri, strlen(uri), modules);
+    if (!as_json) {
+        printf("pairing invite for %s (%s)\n%s\n", peer_id, fp, uri);
+        if (dim > 0 && strcmp(qr, "none") != 0) (void)continuity_qr_render_utf8(modules, dim, stdout);
+        return 0;
+    }
+    sc_json *doc = sc_json_new_object();
+    sc_json_object_set(doc, "schema", sc_json_new_string(CONTINUITY_PAIR_URI_SCHEMA));
+    sc_json_object_set(doc, "peerId", sc_json_new_string(peer_id));
+    sc_json_object_set(doc, "fingerprint", sc_json_new_string(fp));
+    sc_json_object_set(doc, "uri", sc_json_new_string(uri));
+    sc_json_object_set(doc, "qrModules", sc_json_new_int(dim > 0 ? dim : 0));
+    if (strcmp(qr, "svg") == 0 && dim > 0) {
+        static char svg[96 * 1024];
+        if (continuity_qr_render_svg(modules, dim, svg, sizeof(svg)) == 0)
+            sc_json_object_set(doc, "qrSvg", sc_json_new_string(svg));
+    }
+    print_json_and_free(doc);
+    return 0;
+}
+
+static int sc_trust_accept_uri(const char *state_dir, int argc, char **argv, bool as_json) {
+    const char *uri = opt_val(argc, argv, "--uri", NULL);
+    const char *label_override = opt_val(argc, argv, "--label", NULL);
+    if (!uri) return print_err(as_json, "missing-uri");
+    sc_identity id;
+    if (!sc_load_or_create_identity(state_dir, &id)) return print_err(as_json, "identity-unavailable");
+    continuity_pair_invite inv;
+    char reason[64] = {0};
+    if (continuity_pair_uri_parse(uri, id.peer_id, &inv, reason, sizeof(reason)) != 0 ||
+        !sc_peer_id_valid(inv.peer_id)) {
+        sc_secure_zero(&id, sizeof(id));
+        return print_err(as_json, reason[0] ? reason : "invalid-uri");
+    }
+    const char *lbl = label_override ? label_override : inv.label;
+    if (!sc_trust_add_peer(state_dir, inv.peer_id, inv.pub_hex, lbl)) {
+        sc_secure_zero(&id, sizeof(id));
+        return print_err(as_json, "invalid-trust-add");
+    }
+    if (inv.host[0] && inv.port > 0U) (void)save_peer_endpoint(state_dir, inv.peer_id, inv.host, inv.port);
+    (void)continuity_grants_init_peer_defaults(state_dir, inv.peer_id, sc_now_epoch());
+    char sas[16] = {0};
+    sc_compute_sas(id.peer_id, id.pub, inv.peer_id, inv.pub, sas);
+    sc_secure_zero(&id, sizeof(id));
+    sc_json *doc = sc_json_new_object();
+    sc_json_object_set(doc, "schema", sc_json_new_string("synapse.continuity.trust-mutation/v1"));
+    sc_json_object_set(doc, "action", sc_json_new_string("accept-uri"));
+    sc_json_object_set(doc, "status", sc_json_new_string("trusted"));
+    sc_json_object_set(doc, "peerId", sc_json_new_string(inv.peer_id));
+    sc_json_object_set(doc, "fingerprint", sc_json_new_string(inv.fingerprint));
+    sc_json_object_set(doc, "sas", sc_json_new_string(sas));
+    sc_json_object_set(doc, "host", sc_json_new_string(inv.host));
+    sc_json_object_set(doc, "port", sc_json_new_int(inv.port));
+    print_json_and_free(doc);
+    return 0;
+}
+
+static int sc_grants_cli(const char *state_dir, int argc, char **argv, bool as_json) {
+    const char *sub = argc >= 3 ? argv[2] : "list";
+    const char *peer = opt_val(argc, argv, "--peer", NULL);
+    uint64_t now = sc_now_epoch();
+    if (strcmp(sub, "set") == 0) {
+        continuity_grant_scope scope;
+        const char *scope_s = opt_val(argc, argv, "--scope", "");
+        const char *ttl_s = opt_val(argc, argv, "--ttl", "0");
+        char *endp = NULL;
+        unsigned long long ttl = strtoull(ttl_s, &endp, 10);
+        bool allow = has_flag(argc, argv, "--allow"), deny = has_flag(argc, argv, "--deny");
+        if (!peer || !sc_peer_id_valid(peer) || !continuity_grant_scope_parse(scope_s, &scope) ||
+            allow == deny || (endp && *endp) || ttl > 31536000ULL) {
+            return print_err(as_json, "invalid-grants-arguments");
+        }
+        if (continuity_grants_set(state_dir, peer, scope, allow, (uint64_t)ttl, now) != 0)
+            return print_err(as_json, "grants-set-failed");
+    } else if (strcmp(sub, "revoke") == 0) {
+        if (!peer || !sc_peer_id_valid(peer)) return print_err(as_json, "invalid-grants-arguments");
+        if (continuity_grants_revoke_all(state_dir, peer, now) != 0)
+            return print_err(as_json, "grants-revoke-failed");
+    } else if (strcmp(sub, "list") != 0) {
+        return print_err(as_json, "unknown-grants-subcommand");
+    }
+    continuity_grants_store store;
+    if (continuity_grants_load(state_dir, &store) != 0) return print_err(as_json, "grants-store-corrupt");
+    int wrc = as_json ? continuity_grants_write_json(stdout, &store, peer, now)
+                      : continuity_grants_write_text(stdout, &store, peer, now);
+    return wrc == 0 ? 0 : 1;
 }
 
 static bool resolve_target(const char *state_dir, int argc, char **argv, int start_idx,
@@ -628,6 +742,7 @@ static int sc_cli_dispatch(int argc, char **argv) {
             if (!sc_trust_add_peer(state_dir, pid, pub, lbl)) {
                 rc = print_err(as_json, "invalid-trust-add");
             } else {
+                (void)continuity_grants_init_peer_defaults(state_dir, pid, sc_now_epoch());
                 long pnum = strtol(ep_port, NULL, 10);
                 if (ep_host[0] && pnum > 0 && pnum <= 65535) {
                     (void)save_peer_endpoint(state_dir, pid, ep_host, (uint16_t)pnum);
@@ -647,6 +762,7 @@ static int sc_cli_dispatch(int argc, char **argv) {
             if (!sc_trust_revoke_peer(state_dir, pid)) {
                 rc = print_err(as_json, "trust-revoke-failed");
             } else {
+                (void)continuity_grants_revoke_all(state_dir, pid, sc_now_epoch());
                 sc_json *doc = sc_json_new_object();
                 sc_json_object_set(doc, "schema", sc_json_new_string("synapse.continuity.trust-revoke/v1"));
                 sc_json_object_set(doc, "revoked", sc_json_new_bool(true));
@@ -662,9 +778,15 @@ static int sc_cli_dispatch(int argc, char **argv) {
             } else {
                 printf("{\"schema\":\"synapse.continuity.endpoint-set/v1\",\"saved\":true}\n");
             }
+        } else if (strcmp(sub, "invite") == 0) {
+            rc = sc_trust_invite(state_dir, argc, argv, as_json);
+        } else if (strcmp(sub, "accept-uri") == 0) {
+            rc = sc_trust_accept_uri(state_dir, argc, argv, as_json);
         } else {
             rc = print_err(as_json, "unknown-trust-subcommand");
         }
+    } else if (strcmp(cmd, "grants") == 0) {
+        rc = sc_grants_cli(state_dir, argc, argv, as_json);
     } else if (strcmp(cmd, "peers") == 0) {
         if (argc >= 3 && strcmp(argv[2], "status") == 0) {
             sc_json *st = load_store(state_dir, "state.json", "synapse.continuity.state/v1");

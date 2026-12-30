@@ -1905,6 +1905,138 @@ bool SynapseTouchSurfaceAdapter::pairTrustedPeer(const QString &peerId, const QS
     return true;
 }
 
+// ---- M04: Graphical pairing invite / import and per-peer capability grants ----
+namespace {
+bool isKnownGrantScope(const QString &scope) {
+    static const QStringList scopes = {
+        QStringLiteral("files"), QStringLiteral("clipboard"), QStringLiteral("clipboard-sync"),
+        QStringLiteral("handoff"), QStringLiteral("input"), QStringLiteral("media"),
+        QStringLiteral("ring"), QStringLiteral("ai-agent")};
+    return scopes.contains(scope);
+}
+
+bool isSafePairUri(const QString &uri) {
+    if (!uri.startsWith(QStringLiteral("synapse://pair/v1?")) || uri.size() > 384) return false;
+    for (const QChar c : uri) {
+        const ushort u = c.unicode();
+        if (u < 0x21 || u > 0x7E) return false; // printable ASCII only, no spaces/controls
+    }
+    return true;
+}
+
+bool isSafeHost(const QString &host) {
+    if (host.size() > 63) return false;
+    for (const QChar c : host) {
+        if (!(c.isLetterOrNumber() && c.unicode() < 0x80) && c != QLatin1Char('.') &&
+            c != QLatin1Char('-') && c != QLatin1Char(':'))
+            return false;
+    }
+    return true;
+}
+} // namespace
+
+bool SynapseTouchSurfaceAdapter::createPairInvite(const QString &host, int port, const QString &label) {
+    const QString cleanHost = host.trimmed();
+    const QString cleanLabel = label.trimmed();
+    if (!isSafeHost(cleanHost) || port < 0 || port > 65535 || !isSafeBoundedText(cleanLabel, 31)) {
+        setError(QStringLiteral("invalid-invite-request"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("trust"), QStringLiteral("invite"),
+                        QStringLiteral("--qr"), QStringLiteral("svg"),
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (!cleanHost.isEmpty()) args << QStringLiteral("--host") << cleanHost;
+    if (port > 0) args << QStringLiteral("--port") << QString::number(port);
+    if (!cleanLabel.isEmpty()) args << QStringLiteral("--label") << cleanLabel;
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    const QString uri = doc.value(QStringLiteral("uri")).toString();
+    const QString svg = doc.value(QStringLiteral("qrSvg")).toString();
+    if (doc.value(QStringLiteral("schema")).toString() != QStringLiteral("synapse.continuity.pair-invite/v1") ||
+        !isSafePairUri(uri) || !svg.startsWith(QStringLiteral("<svg"))) {
+        setError(QStringLiteral("backend-schema-incompatible"));
+        return false;
+    }
+    m_pairInviteUri = uri;
+    m_pairInviteQrDataUri = QStringLiteral("data:image/svg+xml;base64,") +
+                            QString::fromLatin1(svg.toUtf8().toBase64());
+    emit pairingChanged();
+    setStatus(QStringLiteral("pair-invite-ready"));
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::acceptPairUri(const QString &uri, const QString &label) {
+    const QString cleanUri = uri.trimmed();
+    const QString cleanLabel = label.trimmed();
+    if (!isSafePairUri(cleanUri) || !isSafeBoundedText(cleanLabel, 64)) {
+        setError(QStringLiteral("invalid-pair-uri"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("trust"), QStringLiteral("accept-uri"),
+                        QStringLiteral("--uri"), cleanUri,
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (!cleanLabel.isEmpty()) args << QStringLiteral("--label") << cleanLabel;
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    if (doc.value(QStringLiteral("status")).toString() != QStringLiteral("trusted")) {
+        setError(doc.value(QStringLiteral("reason"), QStringLiteral("pair-uri-rejected")).toString());
+        return false;
+    }
+    m_lastPairSas = doc.value(QStringLiteral("sas")).toString();
+    m_lastPairedPeerId = doc.value(QStringLiteral("peerId")).toString();
+    emit pairingChanged();
+    setStatus(QStringLiteral("peer-paired"));
+    refreshFleet();
+    (void)refreshPeerGrants(m_lastPairedPeerId);
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::refreshPeerGrants(const QString &peerId) {
+    if (!isValidPeerId(peerId)) {
+        setError(QStringLiteral("invalid-peer-id"));
+        return false;
+    }
+    QVariantMap doc;
+    if (!runBackendJson({QStringLiteral("grants"), QStringLiteral("list"),
+                         QStringLiteral("--peer"), peerId,
+                         QStringLiteral("--format"), QStringLiteral("json")},
+                        &doc)) {
+        return false;
+    }
+    QVariantMap grants;
+    const QVariantList peers = doc.value(QStringLiteral("peers")).toList();
+    for (const QVariant &p : peers) {
+        const QVariantMap pm = p.toMap();
+        if (pm.value(QStringLiteral("peerId")).toString() == peerId) {
+            grants = pm.value(QStringLiteral("grants")).toMap();
+            break;
+        }
+    }
+    m_peerGrants = grants;
+    m_peerGrantsPeerId = peerId;
+    emit pairingChanged();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::setPeerGrant(const QString &peerId, const QString &scope,
+                                              bool allowed, int ttlSeconds) {
+    if (!isValidPeerId(peerId) || !isKnownGrantScope(scope) || ttlSeconds < 0 ||
+        ttlSeconds > 31536000) {
+        setError(QStringLiteral("invalid-grant-request"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("grants"), QStringLiteral("set"),
+                        QStringLiteral("--peer"), peerId,
+                        QStringLiteral("--scope"), scope,
+                        allowed ? QStringLiteral("--allow") : QStringLiteral("--deny"),
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (allowed && ttlSeconds > 0) args << QStringLiteral("--ttl") << QString::number(ttlSeconds);
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    setStatus(allowed ? QStringLiteral("grant-allowed") : QStringLiteral("grant-denied"));
+    return refreshPeerGrants(peerId);
+}
+
 bool SynapseTouchSurfaceAdapter::revokeTrustedPeer(const QString &peerId) {
     if (!isValidPeerId(peerId)) {
         setError(QStringLiteral("invalid-peer-id"));

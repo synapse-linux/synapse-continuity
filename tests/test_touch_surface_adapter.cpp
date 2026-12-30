@@ -395,6 +395,59 @@ private slots:
         daemon.waitForFinished(5000);
     }
 
+    void testGraphicalPairingQrAndCapabilityGrantsM04() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString dirA = tmp.filePath(QStringLiteral("pair-a"));
+        const QString dirB = tmp.filePath(QStringLiteral("pair-b"));
+        SynapseTouchSurfaceAdapter a(m_cliBin, dirA);
+        a.setSocketPath(tmp.filePath(QStringLiteral("a.sock")));
+        a.setPeerIdOverride(QStringLiteral("peer-qralpha00001"));
+        SynapseTouchSurfaceAdapter b(m_cliBin, dirB);
+        b.setSocketPath(tmp.filePath(QStringLiteral("b.sock")));
+        b.setPeerIdOverride(QStringLiteral("peer-qrbeta000002"));
+
+        // Hostile inputs are refused before any backend process is spawned.
+        const int spawnedBefore = a.processesSpawnedTotal();
+        QVERIFY(!a.createPairInvite(QStringLiteral("evil;rm -rf"), 52419, QString()));
+        QVERIFY(!a.acceptPairUri(QStringLiteral("javascript:alert(1)")));
+        QVERIFY(!a.acceptPairUri(QStringLiteral("synapse://pair/v1?p=peer-x&l=a b")));
+        QVERIFY(!a.setPeerGrant(QStringLiteral("peer-qrbeta000002"), QStringLiteral("root"), true));
+        QCOMPARE(a.processesSpawnedTotal(), spawnedBefore);
+
+        QVERIFY(a.createPairInvite(QStringLiteral("127.0.0.1"), 52419, QStringLiteral("Desk")));
+        QVERIFY(a.pairInviteUri().startsWith(QStringLiteral("synapse://pair/v1?p=peer-qralpha00001")));
+        QVERIFY(a.pairInviteQrDataUri().startsWith(QStringLiteral("data:image/svg+xml;base64,")));
+        QVERIFY(b.createPairInvite());
+
+        // Self-import is rejected; cross-import pairs both sides with identical SAS.
+        QVERIFY(!a.acceptPairUri(a.pairInviteUri()));
+        QVERIFY(b.acceptPairUri(a.pairInviteUri()));
+        QVERIFY(a.acceptPairUri(b.pairInviteUri()));
+        QCOMPARE(b.lastPairedPeerId(), QStringLiteral("peer-qralpha00001"));
+        QCOMPARE(a.lastPairedPeerId(), QStringLiteral("peer-qrbeta000002"));
+        QVERIFY(!a.lastPairSas().isEmpty());
+        QCOMPARE(a.lastPairSas(), b.lastPairSas());
+
+        // Default grants: files on, input off; toggling persists through the backend.
+        QCOMPARE(a.peerGrantsPeerId(), QStringLiteral("peer-qrbeta000002"));
+        QVERIFY(a.peerGrants().value(QStringLiteral("files")).toMap().value(QStringLiteral("effective")).toBool());
+        QVERIFY(!a.peerGrants().value(QStringLiteral("input")).toMap().value(QStringLiteral("effective")).toBool());
+        QVERIFY(a.setPeerGrant(QStringLiteral("peer-qrbeta000002"), QStringLiteral("files"), false));
+        QVERIFY(!a.peerGrants().value(QStringLiteral("files")).toMap().value(QStringLiteral("effective")).toBool());
+        QVERIFY(a.setPeerGrant(QStringLiteral("peer-qrbeta000002"), QStringLiteral("input"), true, 600));
+        const QVariantMap input = a.peerGrants().value(QStringLiteral("input")).toMap();
+        QVERIFY(input.value(QStringLiteral("effective")).toBool());
+        QVERIFY(input.value(QStringLiteral("expiresAt")).toLongLong() > 0);
+
+        // Revoking trust revokes every grant.
+        QVERIFY(a.revokeTrustedPeer(QStringLiteral("peer-qrbeta000002")));
+        QVERIFY(a.refreshPeerGrants(QStringLiteral("peer-qrbeta000002")));
+        for (const QVariant &g : a.peerGrants()) {
+            QVERIFY(!g.toMap().value(QStringLiteral("effective")).toBool());
+        }
+    }
+
     void testReactiveWatchAndDynamicCapabilityRegistryV2() {
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());

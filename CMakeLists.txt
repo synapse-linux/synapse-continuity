@@ -22,6 +22,7 @@ option(SYNAPSE_BUILD_TESTS "Enable CTest crypto and SYC4 selftest suite" ON)
 
 set(SC_COMMON_SOURCES
     src/capability_registry.c
+    src/pairing_grants.c
     src/cross_platform/sc_crypto.c
     src/cross_platform/sc_json.c
     src/cross_platform/sc_platform.c

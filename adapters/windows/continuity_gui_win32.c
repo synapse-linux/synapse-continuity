@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "../../src/cross_platform/sc_json.h"
+#include "../../src/pairing_grants.h"
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
@@ -70,6 +71,7 @@ enum {
     ID_BTN_ARM_RING,
     ID_BTN_SEND_RING,
     ID_BTN_PAIR_ADD,
+    ID_BTN_SHOW_QR,
 
     ID_EDIT_PEER_HOST = 301,
     ID_EDIT_PEER_PORT,
@@ -118,6 +120,12 @@ static HWND g_list_items = NULL;
 static HWND g_btn_map[32];
 static int g_btn_ids[32];
 static int g_btn_count = 0;
+
+/* M04: in-process QR rendering of the local pairing link (no extra process, no DLL). */
+static char g_invite_uri[CONTINUITY_PAIR_URI_MAX] = "";
+static uint8_t g_qr_modules[CONTINUITY_QR_MAX_SIZE * CONTINUITY_QR_MAX_SIZE];
+static int g_qr_dim = 0;
+static HWND g_qr_wnd = NULL;
 
 static const wchar_t *trw(const wchar_t *en, const wchar_t *it) {
     return g_lang_it ? it : en;
@@ -264,7 +272,8 @@ static void update_localized_labels(HWND hwnd) {
         {ID_NAV_RING,        L"5. Device Locator",       L"5. Trova Dispositivo"},
         {ID_NAV_DEVICES,     L"6. Devices && Keys",      L"6. Dispositivi e Chiavi"},
         {ID_BTN_REFRESH,     L"Refresh Status",          L"Aggiorna Stato"},
-        {ID_BTN_COPY_MY_KEY, L"Copy My ID + Key",        L"Copia Mio ID + Chiave"},
+        {ID_BTN_COPY_MY_KEY, L"Copy Pairing Link",       L"Copia link associazione"},
+        {ID_BTN_SHOW_QR,     L"Show Pairing QR",         L"Mostra QR associazione"},
         {ID_BTN_TOGGLE_LANG, L"Language: EN -> IT",      L"Lingua: IT -> EN"},
         {ID_BTN_SEND_CLIP,   L"Send Clipboard",          L"Invia Appunti"},
         {ID_BTN_SEND_FILE,   L"Choose && Send File…",    L"Scegli e Invia File…"},
@@ -288,8 +297,8 @@ static void update_localized_labels(HWND hwnd) {
     }
     if (g_lbl_pair) {
         SetWindowTextW(g_lbl_pair, trw(
-            L"Pair Peer (ID / Ed25519 Public Key / Label):",
-            L"Associa PC (ID / Chiave Ed25519 / Nome):"));
+            L"Pair: paste a synapse://pair link, or ID / Ed25519 key / label:",
+            L"Associa: incolla un link synapse://pair, oppure ID / chiave / nome:"));
     }
 
     static const wchar_t *const titles_en[6] = {
@@ -504,6 +513,105 @@ static bool save_window_bmp(HWND hwnd, const wchar_t *out_path) {
     return ok;
 }
 
+static bool pair_link_safe(const wchar_t *w) {
+    size_t n = wcslen(w);
+    if (n < 20U || n >= CONTINUITY_PAIR_URI_MAX || wcsncmp(w, L"synapse://pair/v1?", 18) != 0) return false;
+    for (size_t i = 0; i < n; ++i) {
+        if (w[i] < 0x21 || w[i] > 0x7E || w[i] == L'"') return false;
+    }
+    return true;
+}
+
+static bool load_invite_uri(void) {
+    char *res = run_cli_capture(L"trust invite --format json");
+    sc_json *doc = res ? sc_json_parse(res, strlen(res)) : NULL;
+    const char *uri = doc ? sc_json_obj_str(doc, "uri", "") : "";
+    bool ok = strncmp(uri, "synapse://pair/v1?", 18) == 0 && strlen(uri) < sizeof(g_invite_uri);
+    if (ok) {
+        snprintf(g_invite_uri, sizeof(g_invite_uri), "%s", uri);
+        g_qr_dim = continuity_qr_encode_bytes((const uint8_t *)g_invite_uri, strlen(g_invite_uri),
+                                              g_qr_modules);
+        ok = g_qr_dim > 0;
+    }
+    sc_json_free(doc);
+    free(res);
+    return ok;
+}
+
+static LRESULT CALLBACK qr_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        HBRUSH white = CreateSolidBrush(RGB(0xff, 0xff, 0xff));
+        HBRUSH black = CreateSolidBrush(RGB(0x00, 0x00, 0x00));
+        FillRect(hdc, &rc, white);
+        if (g_qr_dim > 0) {
+            int avail = (rc.right < rc.bottom - 40 ? rc.right : rc.bottom - 40);
+            int scale = avail / (g_qr_dim + 8);
+            if (scale < 2) scale = 2;
+            int origin_x = (rc.right - scale * g_qr_dim) / 2;
+            int origin_y = scale * 4;
+            for (int y = 0; y < g_qr_dim; ++y) {
+                for (int x = 0; x < g_qr_dim; ++x) {
+                    if (!g_qr_modules[y * g_qr_dim + x]) continue;
+                    RECT m = {origin_x + x * scale, origin_y + y * scale,
+                              origin_x + (x + 1) * scale, origin_y + (y + 1) * scale};
+                    FillRect(hdc, &m, black);
+                }
+            }
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, RGB(0x1a, 0x1b, 0x26));
+            SelectObject(hdc, g_font_ui);
+            RECT t = {8, rc.bottom - 36, rc.right - 8, rc.bottom - 6};
+            DrawTextW(hdc, trw(L"Scan or paste this link on the other device, then compare the code.",
+                               L"Scansiona o incolla il link sull'altro dispositivo e confronta il codice."),
+                      -1, &t, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+        }
+        DeleteObject(white);
+        DeleteObject(black);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_DESTROY) {
+        g_qr_wnd = NULL;
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void show_qr_window(HWND owner) {
+    if (!load_invite_uri()) {
+        snprintf(g_status_msg, sizeof(g_status_msg), "%s",
+                 trc("Pairing QR unavailable.", "QR di associazione non disponibile."));
+        return;
+    }
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW qc;
+        ZeroMemory(&qc, sizeof(qc));
+        qc.cbSize = sizeof(qc);
+        qc.lpfnWndProc = qr_wnd_proc;
+        qc.hInstance = GetModuleHandleW(NULL);
+        qc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        qc.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);
+        qc.lpszClassName = L"SynapseContinuityQrClass";
+        RegisterClassExW(&qc);
+        registered = true;
+    }
+    if (g_qr_wnd) DestroyWindow(g_qr_wnd);
+    g_qr_wnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"SynapseContinuityQrClass",
+                               trw(L"Synapse Continuity — Pairing QR", L"Synapse Continuity — QR associazione"),
+                               WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+                               CW_USEDEFAULT, CW_USEDEFAULT, 420, 470, owner, NULL,
+                               GetModuleHandleW(NULL), NULL);
+    if (g_qr_wnd) {
+        ShowWindow(g_qr_wnd, SW_SHOW);
+        UpdateWindow(g_qr_wnd);
+    }
+}
+
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
@@ -520,6 +628,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         add_btn(hwnd, L"", ID_BTN_REFRESH,     16, 298, 200, 34);
         add_btn(hwnd, L"", ID_BTN_COPY_MY_KEY, 16, 338, 200, 34);
         add_btn(hwnd, L"", ID_BTN_TOGGLE_LANG, 16, 378, 200, 34);
+        add_btn(hwnd, L"", ID_BTN_SHOW_QR,     16, 418, 200, 34);
 
         g_lbl_header = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
                                        236, 18, 690, 28, hwnd, NULL, NULL, NULL);
@@ -629,12 +738,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                      trc("State refreshed.", "Stato aggiornato."));
             refresh_state();
         } else if (id == ID_BTN_COPY_MY_KEY) {
-            char pair_txt[256];
-            snprintf(pair_txt, sizeof(pair_txt),
-                     "synapse-continuity trust add --peer %s --pubkey %s --label \"Windows PC\"",
-                     g_my_peer_id, g_my_pub_hex);
-            wchar_t wpair[256];
-            utf8_to_wide(pair_txt, wpair, 256);
+            if (!load_invite_uri()) {
+                snprintf(g_status_msg, sizeof(g_status_msg), "%s",
+                         trc("Pairing link unavailable.", "Link di associazione non disponibile."));
+                refresh_state();
+                return 0;
+            }
+            wchar_t wpair[CONTINUITY_PAIR_URI_MAX];
+            utf8_to_wide(g_invite_uri, wpair, CONTINUITY_PAIR_URI_MAX);
             if (OpenClipboard(hwnd)) {
                 EmptyClipboard();
                 size_t cb = (wcslen(wpair) + 1U) * sizeof(wchar_t);
@@ -649,10 +760,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 CloseClipboard();
                 snprintf(g_status_msg, sizeof(g_status_msg), "%s",
-                         trc("Copied Ed25519 pairing command to clipboard.",
-                             "Copiato comando di associazione Ed25519 negli appunti."));
+                         trc("Pairing link copied. Paste it on the other device and compare the code.",
+                             "Link copiato. Incollalo sull'altro dispositivo e confronta il codice."));
             }
             refresh_state();
+        } else if (id == ID_BTN_SHOW_QR) {
+            show_qr_window(hwnd);
         } else if (id == ID_BTN_SEND_CLIP) {
             wchar_t args[512];
             _snwprintf(args, 511, L"clipboard send %ls %ls --crypto --format json", host_w, port_w);
@@ -756,6 +869,43 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             GetWindowTextW(g_edit_pair_id, pid_w, 64);
             GetWindowTextW(g_edit_pair_pub, pub_w, 128);
             GetWindowTextW(g_edit_pair_lbl, lbl_w, 64);
+            const wchar_t *link = NULL;
+            static wchar_t link_buf[CONTINUITY_PAIR_URI_MAX];
+            if (wcsncmp(pub_w, L"synapse://pair/v1?", 18) == 0) link = pub_w;
+            if (wcsncmp(pid_w, L"synapse://pair/v1?", 18) == 0) link = pid_w;
+            if (link) {
+                /* Edit controls truncate at their buffer size; re-read the full link. */
+                GetWindowTextW(link == pub_w ? g_edit_pair_pub : g_edit_pair_id, link_buf,
+                               CONTINUITY_PAIR_URI_MAX);
+                if (!pair_link_safe(link_buf)) {
+                    snprintf(g_status_msg, sizeof(g_status_msg), "%s",
+                             trc("Invalid pairing link.", "Link di associazione non valido."));
+                    refresh_state();
+                    return 0;
+                }
+                wchar_t largs[CONTINUITY_PAIR_URI_MAX + 64];
+                _snwprintf(largs, CONTINUITY_PAIR_URI_MAX + 63, L"trust accept-uri --uri \"%ls\" --format json",
+                           link_buf);
+                largs[CONTINUITY_PAIR_URI_MAX + 63] = L'\0';
+                char *res = run_cli_capture(largs);
+                sc_json *doc = res ? sc_json_parse(res, strlen(res)) : NULL;
+                const char *sas = doc ? sc_json_obj_str(doc, "sas", "") : "";
+                const char *err = doc ? sc_json_obj_str(doc, "error", "") : "no-response";
+                if (sas[0]) {
+                    snprintf(g_status_msg, sizeof(g_status_msg),
+                             trc("Paired %s. Verification code %s must match on both devices.",
+                                 "Associato %s. Il codice %s deve coincidere su entrambi i dispositivi."),
+                             sc_json_obj_str(doc, "peerId", ""), sas);
+                    SetWindowTextW(g_edit_pair_pub, L"");
+                } else {
+                    snprintf(g_status_msg, sizeof(g_status_msg), "%s: %s",
+                             trc("Pairing link rejected", "Link rifiutato"), err[0] ? err : "error");
+                }
+                sc_json_free(doc);
+                free(res);
+                refresh_state();
+                return 0;
+            }
             _snwprintf(args, 1023,
                        L"trust add --peer %ls --pubkey %ls --label \"%ls\" --host %ls --port %ls --format json",
                        pid_w, pub_w, lbl_w, host_w, port_w);

@@ -3,6 +3,7 @@
 
 #include "continuity_internal.h"
 #include "capability_registry.h"
+#include "pairing_grants.h"
 #include "input_capture_ei.h"
 #include "input_capture_portal.h"
 #include "input_lease.h"
@@ -37,6 +38,215 @@
 #endif
 
 static int cli_dispatch_command(int argc, char **argv);
+static bool parse_u64_strict(const char *s, uint64_t *out);
+
+static const char *opt_value_after(int argc, char **argv, int start, const char *key) {
+    for (int i = start; i + 1 < argc; ++i) {
+        if (strcmp(argv[i], key) == 0) return argv[i + 1];
+    }
+    return NULL;
+}
+
+static bool opt_known_only(int argc, char **argv, int start, const char *const *keys, size_t nkeys) {
+    for (int i = start; i < argc; ++i) {
+        bool ok = false;
+        for (size_t k = 0; k < nkeys; ++k) {
+            if (strcmp(argv[i], keys[k]) == 0 && i + 1 < argc) {
+                ok = true;
+                ++i;
+                break;
+            }
+        }
+        if (!ok) return false;
+    }
+    return true;
+}
+
+/* M04: `trust invite` emits a pairing URI (+ optional QR); `trust accept-uri` imports
+ * one after local confirmation, records default capability grants and prints the SAS. */
+static int run_trust_invite_or_accept(const char *state_dir, const char *sub,
+                                      int argc, char **argv, output_format fmt) {
+    continuity_identity_key local_id;
+    if (continuity_trust_load_or_create_identity(state_dir, &local_id) != 0) {
+        fputs("synapse-continuity: identity unavailable\n", stderr);
+        return 2;
+    }
+    if (strcmp(sub, "invite") == 0) {
+        static const char *const keys[] = {"--host", "--port", "--label", "--qr", "--format"};
+        if (!opt_known_only(argc, argv, 3, keys, sizeof(keys) / sizeof(keys[0]))) {
+            continuity_trust_wipe_identity(&local_id);
+            fputs("synapse-continuity: invalid trust invite arguments\n", stderr);
+            return 2;
+        }
+        const char *host = opt_value_after(argc, argv, 3, "--host");
+        const char *port_s = opt_value_after(argc, argv, 3, "--port");
+        const char *label = opt_value_after(argc, argv, 3, "--label");
+        const char *qr = opt_value_after(argc, argv, 3, "--qr");
+        uint64_t port = 0U;
+        if (port_s && (!parse_u64_strict(port_s, &port) || port == 0U || port > 65535U)) {
+            continuity_trust_wipe_identity(&local_id);
+            fputs("synapse-continuity: invalid --port\n", stderr);
+            return 2;
+        }
+        if (qr && strcmp(qr, "svg") != 0 && strcmp(qr, "utf8") != 0 && strcmp(qr, "none") != 0) {
+            continuity_trust_wipe_identity(&local_id);
+            fputs("synapse-continuity: --qr accepts svg|utf8|none\n", stderr);
+            return 2;
+        }
+        char uri[CONTINUITY_PAIR_URI_MAX];
+        int brc = continuity_pair_uri_build(local_id.peer_id, local_id.pub, host, (uint16_t)port,
+                                            label, uri, sizeof(uri));
+        char fingerprint[CONTINUITY_FINGERPRINT_LEN];
+        snprintf(fingerprint, sizeof(fingerprint), "%s", local_id.fingerprint);
+        char peer_id[64];
+        snprintf(peer_id, sizeof(peer_id), "%s", local_id.peer_id);
+        continuity_trust_wipe_identity(&local_id);
+        if (brc != 0) {
+            fputs("synapse-continuity: invite build failed\n", stderr);
+            return 2;
+        }
+        uint8_t modules[CONTINUITY_QR_MAX_SIZE * CONTINUITY_QR_MAX_SIZE];
+        int dim = continuity_qr_encode_bytes((const uint8_t *)uri, strlen(uri), modules);
+        if (fmt == OUTPUT_TEXT) {
+            printf("pairing invite for %s (%s)\n%s\n", peer_id, fingerprint, uri);
+            if (dim > 0 && (!qr || strcmp(qr, "none") != 0)) (void)continuity_qr_render_utf8(modules, dim, stdout);
+            return 0;
+        }
+        fputs("{\"schema\":\"" CONTINUITY_PAIR_URI_SCHEMA "\",\"peerId\":", stdout);
+        synapse_json_string(stdout, peer_id);
+        fputs(",\"fingerprint\":", stdout);
+        synapse_json_string(stdout, fingerprint);
+        fputs(",\"uri\":", stdout);
+        synapse_json_string(stdout, uri);
+        printf(",\"qrModules\":%d", dim > 0 ? dim : 0);
+        if (qr && strcmp(qr, "svg") == 0 && dim > 0) {
+            static char svg[96 * 1024];
+            if (continuity_qr_render_svg(modules, dim, svg, sizeof(svg)) == 0) {
+                fputs(",\"qrSvg\":", stdout);
+                synapse_json_string(stdout, svg);
+            }
+        }
+        fputs("}\n", stdout);
+        return 0;
+    }
+
+    static const char *const akeys[] = {"--uri", "--label", "--format"};
+    const char *uri = opt_value_after(argc, argv, 3, "--uri");
+    const char *label_override = opt_value_after(argc, argv, 3, "--label");
+    if (!uri || !opt_known_only(argc, argv, 3, akeys, sizeof(akeys) / sizeof(akeys[0]))) {
+        continuity_trust_wipe_identity(&local_id);
+        fputs("synapse-continuity: trust accept-uri requires --uri <synapse://pair/v1?...>\n", stderr);
+        return 2;
+    }
+    continuity_pair_invite inv;
+    char reason[64] = {0};
+    if (continuity_pair_uri_parse(uri, local_id.peer_id, &inv, reason, sizeof(reason)) != 0 ||
+        !continuity_peer_id_valid(inv.peer_id)) {
+        continuity_trust_wipe_identity(&local_id);
+        if (fmt == OUTPUT_JSON) {
+            printf("{\"schema\":\"synapse.continuity.trust-mutation/v1\",\"action\":\"accept-uri\","
+                   "\"status\":\"rejected\",\"reason\":\"%s\"}\n", reason[0] ? reason : "invalid-uri");
+        } else {
+            fprintf(stderr, "synapse-continuity: pairing URI rejected: %s\n", reason[0] ? reason : "invalid-uri");
+        }
+        return 2;
+    }
+    continuity_trusted_peer added;
+    char sas[CONTINUITY_SAS_LEN];
+    const char *lbl = label_override ? label_override : inv.label;
+    if (continuity_trust_peer_add(state_dir, inv.peer_id, inv.pub_hex, lbl, &added) != 0 ||
+        !continuity_trust_compute_sas(local_id.peer_id, local_id.pub, added.peer_id, added.pub, sas)) {
+        continuity_trust_wipe_identity(&local_id);
+        fputs("synapse-continuity: trust accept-uri rejected\n", stderr);
+        return 2;
+    }
+    continuity_trust_wipe_identity(&local_id);
+    (void)continuity_grants_init_peer_defaults(state_dir, added.peer_id, (uint64_t)time(NULL));
+    if (fmt == OUTPUT_TEXT) {
+        printf("trusted %s (%s) sas=%s endpoint=%s:%u\n", added.peer_id, added.fingerprint, sas,
+               inv.host[0] ? inv.host : "-", (unsigned)inv.port);
+        return 0;
+    }
+    fputs("{\"schema\":\"synapse.continuity.trust-mutation/v1\",\"action\":\"accept-uri\","
+          "\"status\":\"trusted\",\"peerId\":", stdout);
+    synapse_json_string(stdout, added.peer_id);
+    fputs(",\"fingerprint\":", stdout);
+    synapse_json_string(stdout, added.fingerprint);
+    fputs(",\"sas\":", stdout);
+    synapse_json_string(stdout, sas);
+    fputs(",\"host\":", stdout);
+    synapse_json_string(stdout, inv.host);
+    printf(",\"port\":%u}\n", (unsigned)inv.port);
+    return 0;
+}
+
+/* M04: `grants list [--peer id]`, `grants set --peer id --scope s --allow|--deny [--ttl sec]`,
+ * `grants revoke --peer id`. */
+static int run_grants_cli(int argc, char **argv) {
+    char state_dir[SYNAPSE_PATH_MAX];
+    if (continuity_trust_state_dir(state_dir, sizeof(state_dir)) != 0) {
+        fputs("synapse-continuity: state dir failed\n", stderr);
+        return 2;
+    }
+    const char *sub = argc >= 3 ? argv[2] : "list";
+    output_format fmt = OUTPUT_TEXT;
+    const char *peer = NULL, *scope_s = NULL, *ttl_s = NULL;
+    int decision = -1;
+    for (int i = 3; i < argc; ++i) {
+        if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
+            const char *f = argv[++i];
+            if (strcmp(f, "json") == 0) fmt = OUTPUT_JSON;
+            else if (strcmp(f, "text") != 0) return 2;
+        } else if (strcmp(argv[i], "--peer") == 0 && i + 1 < argc) peer = argv[++i];
+        else if (strcmp(argv[i], "--scope") == 0 && i + 1 < argc) scope_s = argv[++i];
+        else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc) ttl_s = argv[++i];
+        else if (strcmp(argv[i], "--allow") == 0) decision = 1;
+        else if (strcmp(argv[i], "--deny") == 0) decision = 0;
+        else {
+            fputs("synapse-continuity: invalid grants arguments\n", stderr);
+            return 2;
+        }
+    }
+    uint64_t now = (uint64_t)time(NULL);
+    if (strcmp(sub, "list") == 0) {
+        continuity_grants_store store;
+        if (continuity_grants_load(state_dir, &store) != 0) {
+            fputs("synapse-continuity: grants store corrupt\n", stderr);
+            return 2;
+        }
+        return (fmt == OUTPUT_JSON ? continuity_grants_write_json(stdout, &store, peer, now)
+                                   : continuity_grants_write_text(stdout, &store, peer, now)) == 0 ? 0 : 2;
+    }
+    if (!peer || !continuity_peer_id_valid(peer)) {
+        fputs("synapse-continuity: grants requires a valid --peer\n", stderr);
+        return 2;
+    }
+    if (strcmp(sub, "set") == 0) {
+        continuity_grant_scope scope;
+        uint64_t ttl = 0U;
+        if (!scope_s || !continuity_grant_scope_parse(scope_s, &scope) || decision < 0 ||
+            (ttl_s && (!parse_u64_strict(ttl_s, &ttl) || ttl > 31536000ULL))) {
+            fputs("synapse-continuity: grants set requires --scope <name> --allow|--deny [--ttl sec]\n", stderr);
+            return 2;
+        }
+        if (continuity_grants_set(state_dir, peer, scope, decision == 1, ttl, now) != 0) {
+            fputs("synapse-continuity: grants set failed\n", stderr);
+            return 2;
+        }
+    } else if (strcmp(sub, "revoke") == 0) {
+        if (continuity_grants_revoke_all(state_dir, peer, now) != 0) {
+            fputs("synapse-continuity: grants revoke failed\n", stderr);
+            return 2;
+        }
+    } else {
+        fputs("synapse-continuity: unknown grants subcommand\n", stderr);
+        return 2;
+    }
+    continuity_grants_store store;
+    if (continuity_grants_load(state_dir, &store) != 0) return 2;
+    return (fmt == OUTPUT_JSON ? continuity_grants_write_json(stdout, &store, peer, now)
+                               : continuity_grants_write_text(stdout, &store, peer, now)) == 0 ? 0 : 2;
+}
 
 static uint64_t now_epoch_ms(void) {
     struct timespec ts;
@@ -2293,6 +2503,9 @@ static int cli_dispatch_command(int argc, char **argv) {
         continuity_trust_wipe_identity(&id);
         return 0;
     }
+    if (strcmp(argv[1], "grants") == 0) {
+        return run_grants_cli(argc, argv);
+    }
     if (strcmp(argv[1], "trust") == 0 && argc >= 3) {
         char state_dir[SYNAPSE_PATH_MAX];
         if (continuity_trust_state_dir(state_dir, sizeof(state_dir)) != 0) {
@@ -2336,6 +2549,9 @@ static int cli_dispatch_command(int argc, char **argv) {
                 fputs("]}\n", stdout);
             }
             return 0;
+        }
+        if (strcmp(sub, "invite") == 0 || strcmp(sub, "accept-uri") == 0) {
+            return run_trust_invite_or_accept(state_dir, sub, argc, argv, fmt);
         }
         const char *peer_id = NULL, *pubkey = NULL, *label = "";
         for (int i = 3; i < argc; ++i) {
@@ -2381,6 +2597,7 @@ static int cli_dispatch_command(int argc, char **argv) {
                        "\"status\":\"trusted\",\"peerId\":\"%s\",\"fingerprint\":\"%s\",\"sas\":\"%s\"}\n",
                        added.peer_id, added.fingerprint, sas);
             }
+            (void)continuity_grants_init_peer_defaults(state_dir, added.peer_id, (uint64_t)time(NULL));
             continuity_trust_wipe_identity(&local_id);
             return 0;
         }
@@ -2389,6 +2606,7 @@ static int cli_dispatch_command(int argc, char **argv) {
                 fputs("synapse-continuity: trust revoke failed\n", stderr);
                 return 2;
             }
+            (void)continuity_grants_revoke_all(state_dir, peer_id, (uint64_t)time(NULL));
             if (fmt == OUTPUT_TEXT) printf("revoked %s\n", peer_id);
             else printf("{\"schema\":\"synapse.continuity.trust-mutation/v1\",\"action\":\"revoke\","
                         "\"status\":\"revoked\",\"peerId\":\"%s\"}\n", peer_id);

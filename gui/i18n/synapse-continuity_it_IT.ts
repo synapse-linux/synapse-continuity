@@ -551,5 +551,81 @@
       <source>Synapse Auxiliary Touch Screen</source>
       <translation>Schermo Touch Ausiliario Synapse</translation>
     </message>
+    <message id="continuity.pairing.qrHeading">
+      <source>Pair with a QR Code</source>
+      <translation>Associa con codice QR</translation>
+    </message>
+    <message id="continuity.pairing.qrHint">
+      <source>Show this code on this device and scan or paste it on the other one. Compare the six-digit code on both screens before sharing anything.</source>
+      <translation>Mostra questo codice su questo dispositivo e scansionalo o incollalo sull&apos;altro. Confronta il codice a sei cifre su entrambi gli schermi prima di condividere.</translation>
+    </message>
+    <message id="continuity.pairing.showInvite">
+      <source>Show My Pairing Code</source>
+      <translation>Mostra il mio codice</translation>
+    </message>
+    <message id="continuity.pairing.copyInvite">
+      <source>Copy Link</source>
+      <translation>Copia link</translation>
+    </message>
+    <message id="continuity.pairing.uriPlaceholder">
+      <source>Paste a synapse://pair link</source>
+      <translation>Incolla un link synapse://pair</translation>
+    </message>
+    <message id="continuity.pairing.acceptAction">
+      <source>Pair from Link</source>
+      <translation>Associa da link</translation>
+    </message>
+    <message id="continuity.pairing.sasLabel">
+      <source>Verification code: %1 — it must match on both devices.</source>
+      <translation>Codice di verifica: %1 — deve coincidere su entrambi i dispositivi.</translation>
+    </message>
+    <message id="continuity.grants.heading">
+      <source>Permissions for %1</source>
+      <translation>Autorizzazioni per %1</translation>
+    </message>
+    <message id="continuity.grants.files">
+      <source>Receive files</source>
+      <translation>Ricevere file</translation>
+    </message>
+    <message id="continuity.grants.clipboard">
+      <source>Receive clipboard and messages</source>
+      <translation>Ricevere appunti e messaggi</translation>
+    </message>
+    <message id="continuity.grants.clipboard-sync">
+      <source>Automatic clipboard sync</source>
+      <translation>Sincronizzazione automatica appunti</translation>
+    </message>
+    <message id="continuity.grants.handoff">
+      <source>Continue activities</source>
+      <translation>Continuare le attività</translation>
+    </message>
+    <message id="continuity.grants.input">
+      <source>Control this keyboard and pointer</source>
+      <translation>Controllare tastiera e puntatore</translation>
+    </message>
+    <message id="continuity.grants.media">
+      <source>Media status and controls</source>
+      <translation>Stato e controlli multimediali</translation>
+    </message>
+    <message id="continuity.grants.ring">
+      <source>Ring this device</source>
+      <translation>Far squillare questo dispositivo</translation>
+    </message>
+    <message id="continuity.grants.ai-agent">
+      <source>Local automation and AI agents</source>
+      <translation>Automazione locale e agenti AI</translation>
+    </message>
+    <message id="continuity.grants.on">
+      <source>Allowed</source>
+      <translation>Consentito</translation>
+    </message>
+    <message id="continuity.grants.off">
+      <source>Blocked</source>
+      <translation>Bloccato</translation>
+    </message>
+    <message id="continuity.grants.manage">
+      <source>Permissions</source>
+      <translation>Autorizzazioni</translation>
+    </message>
   </context>
 </TS>

@@ -471,3 +471,50 @@ unverified display data with `trust: "unattested"`.
   `org.freedesktop.portal.InputCapture` EIS stream and streams keyboard/pointer
   frames over `SC1` `input/v1` with a 500 ms heartbeat and 2 s fail-closed
   key/button neutralization.
+
+## `synapse.continuity.capabilities/v2`, `snapshot/v1`, `watch-heartbeat/v1`
+
+- `capabilities registry [--peer <id>] --format json` returns the shared C17 registry
+  (ADR-0009): `platform`, `summary{total,implemented,locallyAvailable,readyAndAuthorized,sessionActive}`
+  and `capabilities[]` with `id`, `slug`, `contract`, `implemented`, `compiled`,
+  `locallyAvailable`, `remoteSupported`, `userAuthorized`, `sessionActive`,
+  `testQualified`, `releaseQualified`, `temporarilyUnavailable`, `unavailableReason`.
+  Bare `capabilities` keeps `synapse.continuity.capabilities/v1`.
+- `snapshot --format json [--peer <id>] [--process <name>] [--title <text>]` aggregates
+  `display`, `dashboards`, `dashboardResolve`, `identity`, `device`, `providers`, `trust`,
+  `peersStatus`, `transfers`, `messages`, `handoffs`, `peerMedia`, `ringStatus`, `rings`,
+  `localMedia` and `capabilityRegistry` (a section is `null` when its handler fails).
+- `watch [--interval-ms 100..10000]` streams NDJSON snapshots on change plus
+  `{"schema":"synapse.continuity.watch-heartbeat/v1","seq":N,"generatedAtMs":T}`.
+
+## `synapse.continuity.pair-invite/v1`
+
+`trust invite [--host H] [--port P] [--label L] [--qr svg|utf8|none] --format json`:
+
+```json
+{"schema":"synapse.continuity.pair-invite/v1","peerId":"peer-…","fingerprint":"sha256:…",
+ "uri":"synapse://pair/v1?p=peer-…&k=<43 base64url>&f=<8 hex>&h=…&t=52419&l=…",
+ "qrModules":37,"qrSvg":"<svg …>"}
+```
+
+`trust accept-uri --uri <link> [--label L] --format json` returns
+`trust-mutation/v1` with `action:"accept-uri"`, `status:"trusted"`, `peerId`,
+`fingerprint`, `sas`, `host`, `port`; rejection reasons include `invalid-scheme`,
+`unknown-parameter`, `invalid-pubkey`, `fingerprint-mismatch`, `invalid-host`,
+`invalid-port`, `self-pair-rejected`.
+
+## `synapse.continuity.capability-grants/v1`, `peer-receive-denied/v1`
+
+- `grants list [--peer <id>]`, `grants set --peer <id> --scope <files|clipboard|clipboard-sync|handoff|input|media|ring|ai-agent> --allow|--deny [--ttl <s>]`,
+  `grants revoke --peer <id>`:
+
+```json
+{"schema":"synapse.continuity.capability-grants/v1","peers":[{"peerId":"peer-…","grants":{
+ "files":{"allowed":true,"effective":true,"explicit":false,"expiresAt":0,"updatedAt":1798700000}, …}}]}
+```
+
+- Receivers enforce grants before storing a payload. The Linux daemon prints
+  `{"schema":"synapse.continuity.peer-receive-denied/v1","peer":"…","scope":"files","reason":"capability-denied-by-user"}`;
+  the portable receiver answers the sender with `{"ok":false,"error":"<reason>","scope":"<scope>"}`
+  and the sending CLI reports that reason. Reasons: `capability-denied-by-user`,
+  `capability-grant-expired`, `explicit-grant-required`, `grant-store-corrupt`.

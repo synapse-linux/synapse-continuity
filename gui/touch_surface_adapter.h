@@ -98,6 +98,12 @@ class SynapseTouchSurfaceAdapter : public QObject {
     Q_PROPERTY(QString draftPairPeerId READ draftPairPeerId WRITE setDraftPairPeerId NOTIFY draftsChanged)
     Q_PROPERTY(QString draftPairPubkey READ draftPairPubkey WRITE setDraftPairPubkey NOTIFY draftsChanged)
     Q_PROPERTY(QString draftPairLabel READ draftPairLabel WRITE setDraftPairLabel NOTIFY draftsChanged)
+    Q_PROPERTY(QString pairInviteUri READ pairInviteUri NOTIFY pairingChanged)
+    Q_PROPERTY(QString pairInviteQrDataUri READ pairInviteQrDataUri NOTIFY pairingChanged)
+    Q_PROPERTY(QString lastPairSas READ lastPairSas NOTIFY pairingChanged)
+    Q_PROPERTY(QString lastPairedPeerId READ lastPairedPeerId NOTIFY pairingChanged)
+    Q_PROPERTY(QVariantMap peerGrants READ peerGrants NOTIFY pairingChanged)
+    Q_PROPERTY(QString peerGrantsPeerId READ peerGrantsPeerId NOTIFY pairingChanged)
 
     // Read-only themed in-window file chooser state
     Q_PROPERTY(QString browserDir READ browserDir NOTIFY browserChanged)
@@ -270,6 +276,20 @@ public:
                                      const QString &label);
     Q_INVOKABLE bool revokeTrustedPeer(const QString &peerId);
 
+    // M04: Graphical pairing invite (URI + QR SVG), URI import and per-peer capability grants
+    Q_INVOKABLE bool createPairInvite(const QString &host = QString(), int port = 0,
+                                      const QString &label = QString());
+    Q_INVOKABLE bool acceptPairUri(const QString &uri, const QString &label = QString());
+    Q_INVOKABLE bool refreshPeerGrants(const QString &peerId);
+    Q_INVOKABLE bool setPeerGrant(const QString &peerId, const QString &scope, bool allowed,
+                                  int ttlSeconds = 0);
+    QString pairInviteUri() const { return m_pairInviteUri; }
+    QString pairInviteQrDataUri() const { return m_pairInviteQrDataUri; }
+    QString lastPairSas() const { return m_lastPairSas; }
+    QString lastPairedPeerId() const { return m_lastPairedPeerId; }
+    QVariantMap peerGrants() const { return m_peerGrants; }
+    QString peerGrantsPeerId() const { return m_peerGrantsPeerId; }
+
     // Themed in-window file browser
     Q_INVOKABLE bool browseDirectory(const QString &dirPath = QString());
     Q_INVOKABLE bool browseParentDirectory();
@@ -344,6 +364,7 @@ signals:
     void telemetryChanged();
     void errorChanged();
     void statusChanged();
+    void pairingChanged();
 
 private:
     bool runBackendJson(const QStringList &args, QVariantMap *outObj,
@@ -426,6 +447,12 @@ private:
     QString m_draftPairPeerId;
     QString m_draftPairPubkey;
     QString m_draftPairLabel;
+    QString m_pairInviteUri;
+    QString m_pairInviteQrDataUri;
+    QString m_lastPairSas;
+    QString m_lastPairedPeerId;
+    QVariantMap m_peerGrants;
+    QString m_peerGrantsPeerId;
 
     QString m_selectedInputEdge = QStringLiteral("right");
     QString m_inputSessionMode;

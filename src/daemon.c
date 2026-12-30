@@ -6,6 +6,7 @@
 #include "trust.h"
 #include "crypto_channel.h"
 #include "peer_suite.h"
+#include "pairing_grants.h"
 
 #include <synapse/core.h>
 
@@ -1232,6 +1233,15 @@ static int daemon_crypto_input_stream_accept(int stream_local_fd,
         !continuity_input_ei_sink_ready(receiver->sink) || !verified_peer_id ||
         strcmp(verified_peer_id, receiver->selected_peer_id) != 0)
         return -1;
+    {
+        /* The armed lease is the local consent; an explicit user denial or a
+         * revoked/expired grant still wins immediately. */
+        char gdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(gdir, sizeof(gdir)) != 0 ||
+            continuity_grants_explicitly_denied(gdir, verified_peer_id, CONTINUITY_SCOPE_INPUT,
+                                                (uint64_t)time(NULL)))
+            return -1;
+    }
     continuity_input_session_result result = CONTINUITY_INPUT_SESSION_ARGUMENT;
     continuity_input_session *session = continuity_input_session_accept(
         stream_local_fd, receiver->sink, receiver->selected_peer_id,
@@ -1335,6 +1345,29 @@ static int handle_native_peer(int peer, const char *source_addr, bool crypto_req
         }
     }
     close(peer);
+
+    /* M04: per-peer capability grants are enforced before anything is spooled or
+     * recorded. Device status needs no grant; high-risk scopes fail closed. */
+    {
+        continuity_grant_scope gscope;
+        char gdir[SYNAPSE_PATH_MAX];
+        if (peer_id[0] && continuity_grant_scope_for_mime(mime, file_name[0] != '\0', &gscope)) {
+            const char *greason = "grant-store-unavailable";
+            bool allowed = continuity_trust_state_dir(gdir, sizeof(gdir)) == 0 &&
+                           continuity_grants_check(gdir, peer_id, gscope, (uint64_t)time(NULL), &greason);
+            if (!allowed) {
+                fprintf(stderr, "synapse-continuityd: payload denied peer=%s scope=%s reason=%s\n",
+                        peer_id, continuity_grant_scope_name(gscope), greason);
+                printf("{\"schema\":\"synapse.continuity.peer-receive-denied/v1\",\"peer\":");
+                synapse_json_string(stdout, peer_id);
+                printf(",\"scope\":\"%s\",\"reason\":\"%s\"}\n",
+                       continuity_grant_scope_name(gscope), greason);
+                fflush(stdout);
+                close(pfd);
+                return -1;
+            }
+        }
+    }
 
     /* A token must be unique and unguessable enough to survive same-second
      * arrivals; a timestamp alone silently overwrote earlier payloads. */

@@ -71,6 +71,30 @@ Item {
         : (Application.layoutDirection === Qt.RightToLeft)
     LayoutMirroring.childrenInherit: true
 
+    // M04 pairing projections (tolerate hosts/mocks that predate the pairing API)
+    readonly property string pairInviteUri: root.surfaceCompatible && root.surfaceAdapter.pairInviteUri
+        ? root.surfaceAdapter.pairInviteUri : ""
+    readonly property string pairInviteQr: root.surfaceCompatible && root.surfaceAdapter.pairInviteQrDataUri
+        ? root.surfaceAdapter.pairInviteQrDataUri : ""
+    readonly property string pairSas: root.surfaceCompatible && root.surfaceAdapter.lastPairSas
+        ? root.surfaceAdapter.lastPairSas : ""
+    readonly property string grantsPeerId: root.surfaceCompatible && root.surfaceAdapter.peerGrantsPeerId
+        ? root.surfaceAdapter.peerGrantsPeerId : ""
+
+    function grantScopeLabel(scope) {
+        switch (scope) {
+        case "files": return qsTrId("continuity.grants.files");
+        case "clipboard": return qsTrId("continuity.grants.clipboard");
+        case "clipboard-sync": return qsTrId("continuity.grants.clipboard-sync");
+        case "handoff": return qsTrId("continuity.grants.handoff");
+        case "input": return qsTrId("continuity.grants.input");
+        case "media": return qsTrId("continuity.grants.media");
+        case "ring": return qsTrId("continuity.grants.ring");
+        case "ai-agent": return qsTrId("continuity.grants.ai-agent");
+        default: return scope;
+        }
+    }
+
     function requestHide() {
         return root.gestureOwners.length === 0
             && (!root.surfaceCompatible || root.surfaceAdapter.requestHide() === true);
@@ -2148,6 +2172,18 @@ Item {
 
                                             ContinuityButton {
                                                 theme: root.pal
+                                                visible: Boolean(peerRowCard.modelData.verified)
+                                                text: qsTrId("continuity.grants.manage")
+                                                Accessible.name: qsTrId("continuity.grants.manage")
+                                                onClicked: {
+                                                    if (root.surfaceCompatible) {
+                                                        root.surfaceAdapter.refreshPeerGrants(peerRowCard.modelData.peerId);
+                                                    }
+                                                }
+                                            }
+
+                                            ContinuityButton {
+                                                theme: root.pal
                                                 danger: true
                                                 visible: Boolean(peerRowCard.modelData.verified)
                                                 text: qsTrId("continuity.devices.revokeAction")
@@ -2250,6 +2286,171 @@ Item {
                                                     root.surfaceAdapter.draftPairPubkey,
                                                     root.surfaceAdapter.draftPairLabel);
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // D. M04: Pair with a QR code / link, SAS confirmation and per-peer permissions
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: qrPairCol.implicitHeight + 24
+                            radius: root.pal.radius
+                            color: root.pal.surface
+                            border.color: root.pal.border
+                            border.width: 1
+
+                            ColumnLayout {
+                                id: qrPairCol
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                spacing: 8
+
+                                Text {
+                                    text: qsTrId("continuity.pairing.qrHeading")
+                                    color: root.pal.text
+                                    font.family: root.pal.fontFamily
+                                    font.pixelSize: 14
+                                    font.bold: true
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    text: qsTrId("continuity.pairing.qrHint")
+                                    color: root.pal.muted
+                                    font.family: root.pal.fontFamily
+                                    font.pixelSize: 11
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    ContinuityButton {
+                                        theme: root.pal
+                                        emphasized: true
+                                        enabled: root.surfaceCompatible
+                                        text: qsTrId("continuity.pairing.showInvite")
+                                        Accessible.name: qsTrId("continuity.pairing.showInvite")
+                                        onClicked: if (root.surfaceCompatible) root.surfaceAdapter.createPairInvite("", 0, "")
+                                    }
+
+                                    ContinuityButton {
+                                        theme: root.pal
+                                        visible: root.pairInviteUri.length > 0
+                                        text: qsTrId("continuity.pairing.copyInvite")
+                                        Accessible.name: qsTrId("continuity.pairing.copyInvite")
+                                        onClicked: {
+                                            inviteUriField.selectAll();
+                                            inviteUriField.copy();
+                                            inviteUriField.deselect();
+                                        }
+                                    }
+                                }
+
+                                Image {
+                                    id: inviteQr
+                                    Layout.alignment: Qt.AlignHCenter
+                                    Layout.preferredWidth: 196
+                                    Layout.preferredHeight: 196
+                                    visible: root.pairInviteQr.length > 0
+                                    source: root.pairInviteQr
+                                    sourceSize.width: 392
+                                    sourceSize.height: 392
+                                    smooth: false
+                                    fillMode: Image.PreserveAspectFit
+                                    Accessible.role: Accessible.Graphic
+                                    Accessible.name: qsTrId("continuity.pairing.qrHeading")
+                                }
+
+                                ContinuityTextField {
+                                    id: inviteUriField
+                                    Layout.fillWidth: true
+                                    theme: root.pal
+                                    visible: root.pairInviteUri.length > 0
+                                    readOnly: true
+                                    text: root.pairInviteUri
+                                    Accessible.name: qsTrId("continuity.pairing.copyInvite")
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    ContinuityTextField {
+                                        id: acceptUriField
+                                        Layout.fillWidth: true
+                                        theme: root.pal
+                                        placeholderText: qsTrId("continuity.pairing.uriPlaceholder")
+                                        Accessible.name: qsTrId("continuity.pairing.uriPlaceholder")
+                                    }
+
+                                    ContinuityButton {
+                                        theme: root.pal
+                                        emphasized: true
+                                        enabled: root.surfaceCompatible && acceptUriField.text.length > 0
+                                        text: qsTrId("continuity.pairing.acceptAction")
+                                        Accessible.name: qsTrId("continuity.pairing.acceptAction")
+                                        onClicked: {
+                                            if (root.surfaceCompatible
+                                                    && root.surfaceAdapter.acceptPairUri(acceptUriField.text, "")) {
+                                                acceptUriField.text = "";
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    visible: root.pairSas.length > 0
+                                    text: qsTrId("continuity.pairing.sasLabel").arg(root.pairSas)
+                                    color: root.pal.accent
+                                    font.family: root.pal.fontFamily
+                                    font.pixelSize: 13
+                                    font.bold: true
+                                }
+
+                                Text {
+                                    visible: root.grantsPeerId.length > 0
+                                    text: qsTrId("continuity.grants.heading").arg(root.grantsPeerId)
+                                    color: root.pal.text
+                                    font.family: root.pal.fontFamily
+                                    font.pixelSize: 13
+                                    font.bold: true
+                                }
+
+                                Repeater {
+                                    model: root.grantsPeerId.length > 0
+                                        ? ["files", "clipboard", "handoff", "media", "ring", "clipboard-sync", "input", "ai-agent"]
+                                        : []
+
+                                    delegate: RowLayout {
+                                        id: grantRow
+                                        required property string modelData
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                            text: root.grantScopeLabel(grantRow.modelData)
+                                            color: root.pal.text
+                                            font.family: root.pal.fontFamily
+                                            font.pixelSize: 12
+                                        }
+
+                                        ContinuityButton {
+                                            readonly property var grantEntry: root.surfaceAdapter.peerGrants ? root.surfaceAdapter.peerGrants[grantRow.modelData] : undefined
+                                            readonly property bool grantOn: Boolean(grantEntry && grantEntry.effective)
+                                            theme: root.pal
+                                            emphasized: grantOn
+                                            text: grantOn ? qsTrId("continuity.grants.on") : qsTrId("continuity.grants.off")
+                                            Accessible.name: root.grantScopeLabel(grantRow.modelData)
+                                            onClicked: root.surfaceAdapter.setPeerGrant(
+                                                root.grantsPeerId, grantRow.modelData, !grantOn, 0)
                                         }
                                     }
                                 }

@@ -5,6 +5,7 @@
 #include "sc_wire.h"
 #include "sc_crypto.h"
 #include "sc_json.h"
+#include "pairing_grants.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -584,7 +585,22 @@ bool sc_syc4_send_payload(const char *state_dir, const char *host, uint16_t port
     }
     ack[ack_len] = '\0';
     if (!strstr((const char *)ack, "\"ok\":true")) {
-        set_reason(reason_out, reason_cap, "ack-rejected");
+        /* Surface the receiver's refusal code (e.g. capability-denied-by-user) when it is a
+         * bounded [a-z0-9-] token; otherwise keep the generic reason. */
+        char peer_err[48] = {0};
+        const char *ep = strstr((const char *)ack, "\"error\":\"");
+        if (ep) {
+            ep += 9;
+            size_t n = 0U;
+            while (ep[n] && ep[n] != '"' && n + 1U < sizeof(peer_err)) {
+                char c = ep[n];
+                if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) { n = 0U; break; }
+                peer_err[n] = c;
+                ++n;
+            }
+            peer_err[n] = '\0';
+        }
+        set_reason(reason_out, reason_cap, peer_err[0] ? peer_err : "ack-rejected");
         sc_secure_zero(&sess, sizeof(sess));
         sc_socket_close(sock);
         return false;
@@ -714,6 +730,25 @@ bool sc_syc4_handle_incoming(const char *state_dir, sc_socket_t peer_sock,
     }
 
     const char ack[] = "{\"ok\":true}";
+    {
+        /* M04: per-peer capability grants are checked before the payload is acknowledged,
+         * so a denied sender receives an explicit refusal instead of a silent drop. */
+        continuity_grant_scope gscope;
+        const char *greason = "authorized";
+        if (continuity_grant_scope_for_mime(mime, file_name[0] != '\0', &gscope) &&
+            !continuity_grants_check(state_dir, sess.remote_peer_id, gscope, sc_now_epoch(), &greason)) {
+            char nack[128];
+            int nl = snprintf(nack, sizeof(nack), "{\"ok\":false,\"error\":\"%s\",\"scope\":\"%s\"}",
+                              greason, continuity_grant_scope_name(gscope));
+            if (nl > 0 && (size_t)nl < sizeof(nack)) {
+                (void)syc4_send_record(&sess, peer_sock, (const uint8_t *)nack, (size_t)nl);
+            }
+            free(payload);
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, greason);
+            return false;
+        }
+    }
     (void)syc4_send_record(&sess, peer_sock, (const uint8_t *)ack, sizeof(ack) - 1U);
 
     bool verified = (sess.trust_verdict == SC_TRUST_VERIFIED);

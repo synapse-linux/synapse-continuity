@@ -551,5 +551,81 @@
       <source>Synapse Auxiliary Touch Screen</source>
       <translation>Synapse Auxiliary Touch Screen</translation>
     </message>
+    <message id="continuity.pairing.qrHeading">
+      <source>Pair with a QR Code</source>
+      <translation>Pair with a QR Code</translation>
+    </message>
+    <message id="continuity.pairing.qrHint">
+      <source>Show this code on this device and scan or paste it on the other one. Compare the six-digit code on both screens before sharing anything.</source>
+      <translation>Show this code on this device and scan or paste it on the other one. Compare the six-digit code on both screens before sharing anything.</translation>
+    </message>
+    <message id="continuity.pairing.showInvite">
+      <source>Show My Pairing Code</source>
+      <translation>Show My Pairing Code</translation>
+    </message>
+    <message id="continuity.pairing.copyInvite">
+      <source>Copy Link</source>
+      <translation>Copy Link</translation>
+    </message>
+    <message id="continuity.pairing.uriPlaceholder">
+      <source>Paste a synapse://pair link</source>
+      <translation>Paste a synapse://pair link</translation>
+    </message>
+    <message id="continuity.pairing.acceptAction">
+      <source>Pair from Link</source>
+      <translation>Pair from Link</translation>
+    </message>
+    <message id="continuity.pairing.sasLabel">
+      <source>Verification code: %1 — it must match on both devices.</source>
+      <translation>Verification code: %1 — it must match on both devices.</translation>
+    </message>
+    <message id="continuity.grants.heading">
+      <source>Permissions for %1</source>
+      <translation>Permissions for %1</translation>
+    </message>
+    <message id="continuity.grants.files">
+      <source>Receive files</source>
+      <translation>Receive files</translation>
+    </message>
+    <message id="continuity.grants.clipboard">
+      <source>Receive clipboard and messages</source>
+      <translation>Receive clipboard and messages</translation>
+    </message>
+    <message id="continuity.grants.clipboard-sync">
+      <source>Automatic clipboard sync</source>
+      <translation>Automatic clipboard sync</translation>
+    </message>
+    <message id="continuity.grants.handoff">
+      <source>Continue activities</source>
+      <translation>Continue activities</translation>
+    </message>
+    <message id="continuity.grants.input">
+      <source>Control this keyboard and pointer</source>
+      <translation>Control this keyboard and pointer</translation>
+    </message>
+    <message id="continuity.grants.media">
+      <source>Media status and controls</source>
+      <translation>Media status and controls</translation>
+    </message>
+    <message id="continuity.grants.ring">
+      <source>Ring this device</source>
+      <translation>Ring this device</translation>
+    </message>
+    <message id="continuity.grants.ai-agent">
+      <source>Local automation and AI agents</source>
+      <translation>Local automation and AI agents</translation>
+    </message>
+    <message id="continuity.grants.on">
+      <source>Allowed</source>
+      <translation>Allowed</translation>
+    </message>
+    <message id="continuity.grants.off">
+      <source>Blocked</source>
+      <translation>Blocked</translation>
+    </message>
+    <message id="continuity.grants.manage">
+      <source>Permissions</source>
+      <translation>Permissions</translation>
+    </message>
   </context>
 </TS>
