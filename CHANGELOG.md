@@ -3,6 +3,26 @@
 
 ## 0.1.0-alpha.1 — unreleased
 
+- Integrate first-party Synapse graphical plugin surface and 64-locale GUI
+  localization (`feature/continuity-graphical-plugin`, ADR-0008):
+  - Upgrade `gui/plugin.json` to strict `synapse.graphical-plugin-manifest/v1`
+    (`org.synapse.continuity`, `synapse.shell.graphical-plugin` v1, surfaces
+    `shell-panel` -> `ContinuityPopupContent` and `window` -> `TouchHostWindow`)
+    with offline positive and negative rejection tests (`tests/test-plugin-manifest.py`).
+  - Add presentation-only `ContinuityPopupContent.qml` and `PanelHostWindow.qml`
+    (`--surface panel` alongside `--surface touch`) covering Quick Share
+    (clipboard & SHA-256 file send, pending transfers, inbox messages), Media
+    Control (local MPRIS2 players & remote peer snapshots), Registered Activity
+    Handoff, and Peer Attention Ring with an adapter-owned two-step operator
+    consent latch that blocks hide/unload while pending.
+  - Add `ContinuityTheme` (`gui/theme.{h,cpp}`) consuming `synapse-theme current --format json`
+    (`synapse.theme.current/v3`) with live session theme reload and owned themed
+    controls (`ContinuityButton.qml`, `ContinuityTextField.qml`), plus
+    `ContinuityLocalization` (`gui/localization.{h,cpp}`), typed `continuity.*`
+    translation IDs (`tools/check-i18n.py`), complete `en_US` and `it_IT`
+    catalogs, 62 generated `en_US` fallback `.qm` catalogs across all 64 pinned
+    Synapse release locales, RTL layout mirroring, and QML lifecycle tests
+    (`tests/qml/tst_continuity_plugin_lifecycle.qml`).
 - Complete self-contained desktop and multi-node capability suite
   (`feature/continuity-desktop-suite`):
   - Add MPRIS2 media inventory (`media players`), capability-verified local

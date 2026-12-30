@@ -1,32 +1,43 @@
 {
-  "schema": "synapse.graphics.plugin-manifest/v1",
-  "id": "org.synapse.continuity.touch-surface",
+  "schema": "synapse.graphical-plugin-manifest/v1",
+  "id": "org.synapse.continuity",
   "version": "0.1.0-alpha.1",
-  "supportedHostApi": ">=0.1 <1.0",
-  "license": "MIT",
-  "titleId": "continuity.touchSurface.title",
-  "descriptionId": "continuity.touchSurface.description",
-  "surfaces": ["auxiliary-touch-window"],
-  "focusPolicy": "non-activating",
-  "entryPoint": "TouchSurface.qml",
-  "bridgeType": "SynapseTouchSurfaceAdapter",
-  "dependencies": {
-    "backends": [
-      {
-        "name": "synapse-continuity",
-        "schemas": [
-          "synapse.continuity.touch-display/v1",
-          "synapse.continuity.touch-adapter/v1",
-          "synapse.continuity.touch-dashboard/v1",
-          "synapse.continuity.touch-dashboard-catalog/v1",
-          "synapse.continuity.touch-dashboard-resolve/v1",
-          "synapse.continuity.transfers/v1"
-        ]
-      }
-    ]
+  "hostApi": {
+    "id": "synapse.shell.graphical-plugin",
+    "minimumVersion": 1,
+    "maximumVersion": 1
   },
-  "localization": {
-    "policy": "synapse-pinned-64-locales",
-    "fallbackLocale": "en_US"
+  "dependencies": [
+    {
+      "id": "synapse.continuity",
+      "api": "synapse.continuity/v1",
+      "required": true
+    }
+  ],
+  "surfaces": ["shell-panel", "window"],
+  "entryPoints": [
+    {
+      "surface": "shell-panel",
+      "component": "ContinuityPopupContent"
+    },
+    {
+      "surface": "window",
+      "component": "TouchHostWindow"
+    }
+  ],
+  "labels": {
+    "title": "continuityTitle",
+    "description": "continuityDescription"
+  },
+  "accessibility": {
+    "keyboardNavigation": true,
+    "screenReaderNames": true,
+    "rightToLeftLayout": true,
+    "focusPolicy": "non-activating"
+  },
+  "statePolicy": {
+    "hidden": "retain",
+    "reload": "defer-while-interaction-owner",
+    "backendOwner": "synapse.continuity"
   }
 }

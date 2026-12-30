@@ -68,12 +68,17 @@ interoperable transport adapters.
   per-node `Ed25519` identity (`0600`), symmetric SAS verification, atomic
   trust/revocation store, ephemeral `X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`
   AEAD peer channel (`--crypto required`), and Activity Handoff (`handoff`).
-- **Cross-platform touch auxiliary display & companion dashboards (TD0–TD2)** —
+- **Cross-platform touch auxiliary display, desktop Continuity panel & first-party graphical plugin (TD0–TD2, ADR-0007/0008)** —
   portable C17 policy core (`touch-display`), touch-only default with opt-in
   time-bounded input leases, independent power/screen states, thin Linux /
   Windows / macOS adapters (`touch-adapter`), anti-cheat-safe local companion
-  dashboards (`touch-dashboard`), and a non-activating Qt6 Touch Surface host
-  (`synapse-continuity-touch` via `make gui-all` / `gui/CMakeLists.txt`).
+  dashboards (`touch-dashboard`), and a Qt6 graphical host
+  (`synapse-continuity-touch --surface touch|panel` via `make gui-all` /
+  `gui/CMakeLists.txt`) conforming to `synapse.graphical-plugin-manifest/v1`
+  (`ContinuityPopupContent` for Quick Share / Media / Handoff / Locator Ring and
+  `TouchHostWindow` for auxiliary touch screens) with all 64 pinned Synapse
+  release locale catalogs (`en_US` + `it_IT` complete, deterministic `en_US`
+  fallback, and RTL layout mirroring).
 - **Strict baseline portability** — `make isa-check` verifies `x86-64-baseline`
   per artifact on `x86_64`, with `armv8-a` targeted for `aarch64` hosts such as
   NVIDIA DGX Spark.

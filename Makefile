@@ -2,6 +2,7 @@
 CC ?= cc
 CXX ?= c++
 PKG_CONFIG ?= pkg-config
+PYTHON ?= python3
 PREFIX ?= /usr
 BINDIR ?= $(PREFIX)/bin
 DATADIR ?= $(PREFIX)/share
@@ -11,10 +12,26 @@ BUILD_GUI ?= 0
 VERSION := 0.1.0-alpha.1
 MOC6 ?= /usr/lib/qt6/moc
 RCC6 ?= /usr/lib/qt6/rcc
+LRELEASE6 ?= lrelease6
 QMLLINT ?= /usr/lib/qt6/bin/qmllint
+QMLTESTRUNNER ?= /usr/lib/qt6/bin/qmltestrunner
 TOUCH_GUI_PKGS = Qt6Core Qt6Gui Qt6Qml Qt6Quick Qt6QuickControls2
+TOUCH_GUI_CXX_COMPAT := $(if $(findstring clang,$(shell $(CXX) --version 2>/dev/null)),-Wno-c++26-extensions,)
 TOUCH_GUI_TARGET = $(BUILD_DIR)/synapse-continuity-touch
 TOUCH_GUI_TEST = $(BUILD_DIR)/test-touch-surface-adapter
+GUI_QML = gui/ContinuityIcon.qml gui/ContinuityButton.qml gui/ContinuityTextField.qml gui/TouchSurface.qml gui/TouchHostWindow.qml gui/ContinuityPopupContent.qml gui/PanelHostWindow.qml
+
+GUI_LOCALES := ar as ast az az_AZ be bg bn ca ca@valencia cs_CZ da de el \
+	en_US en_GB eo es es_AR es_MX et eu fa fi_FI fr fur gl he hi hr hu \
+	ia id is it_IT ja ka ko lt ml mr nb nl oc pl pt_BR pt_PT ro ru si sk \
+	sl sq sr sr@latin sv tg th tr_TR uk uz vi zh_CN zh_TW
+GUI_COMPLETE_LOCALES := en_US it_IT
+GUI_FALLBACK_LOCALES := $(filter-out $(GUI_COMPLETE_LOCALES),$(GUI_LOCALES))
+GUI_COMPLETE_QM := $(addprefix $(BUILD_DIR)/i18n/synapse-continuity_,$(addsuffix .qm,$(GUI_COMPLETE_LOCALES)))
+GUI_FALLBACK_QM := $(addprefix $(BUILD_DIR)/i18n/synapse-continuity_,$(addsuffix .qm,$(GUI_FALLBACK_LOCALES)))
+GUI_QM := $(GUI_COMPLETE_QM) $(GUI_FALLBACK_QM)
+GUI_I18N_QRC := $(BUILD_DIR)/continuity_i18n.qrc
+GUI_I18N_RCC := $(BUILD_DIR)/qrc_continuity_i18n.cpp
 
 BASE_CPPFLAGS = -D_FORTIFY_SOURCE=3 -DSYNAPSE_CONTINUITY_VERSION='"$(VERSION)"'
 COMPILER_TARGET := $(shell $(CC) -dumpmachine 2>/dev/null)
@@ -92,7 +109,7 @@ DAEMON_OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(DAEMON_SOURCES))
 TARGET = $(BUILD_DIR)/synapse-continuity
 DAEMON_TARGET = $(BUILD_DIR)/synapse-continuityd
 
-.PHONY: all gui-all clean test mdns-test media-test trust-test suite-test display-test input-lease-test input-ei-test input-ei-capture-test input-wire-test input-native-handshake-test input-receiver-owner-test input-portal-test input-capture-portal-test clipboard-io-test gui-test build-directory-test check-mdns check-input-runtime check-input-ei check-input-portal install isa-check gate
+.PHONY: all gui-all clean test mdns-test media-test trust-test suite-test display-test input-lease-test input-ei-test input-ei-capture-test input-wire-test input-native-handshake-test input-receiver-owner-test input-portal-test input-capture-portal-test clipboard-io-test gui-test test-plugin-manifest test-i18n build-directory-test check-mdns check-input-runtime check-input-ei check-input-portal install isa-check gate
 all: $(TARGET) $(DAEMON_TARGET) | check-mdns
 
 check-mdns:
@@ -199,13 +216,13 @@ check-input-portal:
 	@$(PKG_CONFIG) --exists $(INPUT_PORTAL_TEST_PKGS) || { echo 'libsystemd development metadata is required for portal tests' >&2; exit 1; }
 	@command -v dbus-run-session >/dev/null || { echo 'dbus-run-session is required for portal tests' >&2; exit 1; }
 
-$(BUILD_DIR)/input-portal-test: tests/input-portal.c src/input_portal.c src/input_portal.h | $(BUILD_DIR) check-input-portal
+$(BUILD_DIR)/input-portal-test: tests/input-portal.c src/input_portal.c src/input_portal.h | $(BUILD_DIR)
 	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(INPUT_PORTAL_TEST_CFLAGS) -Isrc -pthread -o "$@" tests/input-portal.c src/input_portal.c $(BASE_LDFLAGS) $(LDFLAGS) $(INPUT_PORTAL_TEST_LIBS) -pthread $(LDLIBS)
 
 input-portal-test: $(BUILD_DIR)/input-portal-test
 	dbus-run-session -- "$(BUILD_DIR)/input-portal-test"
 
-$(BUILD_DIR)/input-capture-portal-test: tests/input-capture-portal.c src/input_capture_portal.c src/input_capture_portal.h | $(BUILD_DIR) check-input-portal
+$(BUILD_DIR)/input-capture-portal-test: tests/input-capture-portal.c src/input_capture_portal.c src/input_capture_portal.h | $(BUILD_DIR)
 	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(INPUT_PORTAL_TEST_CFLAGS) -Isrc -pthread -o "$@" tests/input-capture-portal.c src/input_capture_portal.c $(BASE_LDFLAGS) $(LDFLAGS) $(INPUT_PORTAL_TEST_LIBS) -pthread $(LDLIBS)
 
 input-capture-portal-test: $(BUILD_DIR)/input-capture-portal-test
@@ -219,15 +236,43 @@ $(BUILD_DIR)/clipboard-io-test: tests/clipboard-io.c src/clipboard.c src/continu
 clipboard-io-test: $(BUILD_DIR)/clipboard-io-test
 	$(TEST_ENV) "$(BUILD_DIR)/clipboard-io-test"
 
+$(GUI_COMPLETE_QM): $(BUILD_DIR)/i18n/%.qm: gui/i18n/%.ts | $(BUILD_DIR)
+	install -d -m 0755 "$(BUILD_DIR)/i18n"
+	"$(LRELEASE6)" -silent -fail-on-unfinished -fail-on-invalid "$<" -qm "$@"
+
+$(GUI_FALLBACK_QM): $(BUILD_DIR)/i18n/synapse-continuity_%.qm: gui/i18n/locales.txt gui/i18n/synapse-continuity_en_US.ts tools/generate-fallback-catalog.py | $(BUILD_DIR)
+	install -d -m 0755 "$(BUILD_DIR)/i18n/ts"
+	"$(PYTHON)" -I -B tools/generate-fallback-catalog.py --locale "$*" \
+		--base gui/i18n/synapse-continuity_en_US.ts \
+		--output "$(BUILD_DIR)/i18n/ts/synapse-continuity_$*.ts"
+	"$(LRELEASE6)" -silent -fail-on-invalid "$(BUILD_DIR)/i18n/ts/synapse-continuity_$*.ts" -qm "$@"
+
+$(GUI_I18N_QRC): gui/i18n/locales.txt $(GUI_QM) | $(BUILD_DIR)
+	{ printf '%s\n' '<!DOCTYPE RCC><RCC version="1.0"><qresource prefix="/i18n">'; \
+	  printf '%s\n' '<file alias="locales.txt">$(abspath gui/i18n/locales.txt)</file>'; \
+	  for locale in $(GUI_LOCALES); do \
+	    printf '%s\n' "<file alias=\"synapse-continuity_$${locale}.qm\">$(abspath $(BUILD_DIR))/i18n/synapse-continuity_$${locale}.qm</file>"; \
+	  done; \
+	  printf '%s\n' '</qresource></RCC>'; } >"$@"
+
+$(GUI_I18N_RCC): $(GUI_I18N_QRC) | $(BUILD_DIR)
+	"$(RCC6)" -name continuity_i18n "$<" -o "$@"
+
+$(BUILD_DIR)/moc_localization.cpp: gui/localization.h | $(BUILD_DIR)
+	"$(MOC6)" gui/localization.h -o "$@"
+
+$(BUILD_DIR)/moc_theme.cpp: gui/theme.h | $(BUILD_DIR)
+	"$(MOC6)" gui/theme.h -o "$@"
+
 $(BUILD_DIR)/moc_touch_surface_adapter.cpp: gui/touch_surface_adapter.h | $(BUILD_DIR)
 	"$(MOC6)" gui/touch_surface_adapter.h -o "$@"
 
-$(BUILD_DIR)/qrc_touch_surface.cpp: gui/touch_surface.qrc gui/TouchHostWindow.qml gui/TouchSurface.qml gui/plugin.json | $(BUILD_DIR)
+$(BUILD_DIR)/qrc_touch_surface.cpp: gui/touch_surface.qrc $(GUI_QML) gui/plugin.json | $(BUILD_DIR)
 	"$(RCC6)" -name touch_surface gui/touch_surface.qrc -o "$@"
 
-$(TOUCH_GUI_TARGET): gui/main.cpp gui/touch_surface_adapter.cpp gui/touch_surface_adapter.h $(BUILD_DIR)/moc_touch_surface_adapter.cpp $(BUILD_DIR)/qrc_touch_surface.cpp | $(BUILD_DIR)
-	$(CXX) -D_FORTIFY_SOURCE=3 -O2 -g -std=c++20 -Wall -Wextra -Wpedantic -Werror -fstack-protector-strong -fPIC $(TARGET_CFLAGS) -Igui $$($(PKG_CONFIG) --cflags $(TOUCH_GUI_PKGS)) \
-		-o "$@" gui/main.cpp gui/touch_surface_adapter.cpp "$(BUILD_DIR)/moc_touch_surface_adapter.cpp" "$(BUILD_DIR)/qrc_touch_surface.cpp" \
+$(TOUCH_GUI_TARGET): gui/main.cpp gui/localization.cpp gui/localization.h gui/theme.cpp gui/theme.h gui/touch_surface_adapter.cpp gui/touch_surface_adapter.h $(BUILD_DIR)/moc_localization.cpp $(BUILD_DIR)/moc_theme.cpp $(BUILD_DIR)/moc_touch_surface_adapter.cpp $(BUILD_DIR)/qrc_touch_surface.cpp $(GUI_I18N_RCC) | $(BUILD_DIR)
+	$(CXX) -D_FORTIFY_SOURCE=3 -O2 -g -std=c++20 -Wall -Wextra -Wpedantic -Werror $(TOUCH_GUI_CXX_COMPAT) $(CXXFLAGS) -fstack-protector-strong -fPIC $(TARGET_CFLAGS) -Igui $$($(PKG_CONFIG) --cflags $(TOUCH_GUI_PKGS)) \
+		-o "$@" gui/main.cpp gui/localization.cpp gui/theme.cpp gui/touch_surface_adapter.cpp "$(BUILD_DIR)/moc_localization.cpp" "$(BUILD_DIR)/moc_theme.cpp" "$(BUILD_DIR)/moc_touch_surface_adapter.cpp" "$(BUILD_DIR)/qrc_touch_surface.cpp" "$(GUI_I18N_RCC)" \
 		$(BASE_LDFLAGS) $(LDFLAGS) $$($(PKG_CONFIG) --libs $(TOUCH_GUI_PKGS)) $(LDLIBS)
 
 gui-all: $(TOUCH_GUI_TARGET)
@@ -235,16 +280,24 @@ gui-all: $(TOUCH_GUI_TARGET)
 $(BUILD_DIR)/test_touch_surface_adapter.moc: tests/test_touch_surface_adapter.cpp | $(BUILD_DIR)
 	"$(MOC6)" tests/test_touch_surface_adapter.cpp -o "$@"
 
-$(TOUCH_GUI_TEST): tests/test_touch_surface_adapter.cpp gui/touch_surface_adapter.cpp gui/touch_surface_adapter.h $(BUILD_DIR)/moc_touch_surface_adapter.cpp $(BUILD_DIR)/test_touch_surface_adapter.moc | $(BUILD_DIR)
-	$(CXX) -D_FORTIFY_SOURCE=3 -O2 -g -std=c++20 -Wall -Wextra -Werror -fstack-protector-strong -fPIC $(TARGET_CFLAGS) -Igui -I"$(BUILD_DIR)" $$($(PKG_CONFIG) --cflags Qt6Core Qt6Test) \
-		-o "$@" gui/touch_surface_adapter.cpp "$(BUILD_DIR)/moc_touch_surface_adapter.cpp" tests/test_touch_surface_adapter.cpp \
-		$(BASE_LDFLAGS) $(LDFLAGS) $$($(PKG_CONFIG) --libs Qt6Core Qt6Test) $(LDLIBS)
+$(TOUCH_GUI_TEST): tests/test_touch_surface_adapter.cpp gui/localization.cpp gui/localization.h gui/theme.cpp gui/theme.h gui/touch_surface_adapter.cpp gui/touch_surface_adapter.h $(BUILD_DIR)/moc_localization.cpp $(BUILD_DIR)/moc_theme.cpp $(BUILD_DIR)/moc_touch_surface_adapter.cpp $(GUI_I18N_RCC) $(BUILD_DIR)/test_touch_surface_adapter.moc | $(BUILD_DIR)
+	$(CXX) -D_FORTIFY_SOURCE=3 -O2 -g -std=c++20 -Wall -Wextra -Werror $(TOUCH_GUI_CXX_COMPAT) $(CXXFLAGS) -fstack-protector-strong -fPIC $(TARGET_CFLAGS) -Igui -I"$(BUILD_DIR)" $$($(PKG_CONFIG) --cflags Qt6Core Qt6Gui Qt6Test) \
+		-o "$@" gui/localization.cpp gui/theme.cpp gui/touch_surface_adapter.cpp "$(BUILD_DIR)/moc_localization.cpp" "$(BUILD_DIR)/moc_theme.cpp" "$(BUILD_DIR)/moc_touch_surface_adapter.cpp" "$(GUI_I18N_RCC)" tests/test_touch_surface_adapter.cpp \
+		$(BASE_LDFLAGS) $(LDFLAGS) $$($(PKG_CONFIG) --libs Qt6Core Qt6Gui Qt6Test) $(LDLIBS)
 
-gui-test: $(TARGET) $(DAEMON_TARGET) $(TOUCH_GUI_TARGET) $(TOUCH_GUI_TEST)
-	"$(QMLLINT)" --max-warnings 0 gui/TouchSurface.qml gui/TouchHostWindow.qml
-	python3 -I -B -c "import json; d=json.load(open('gui/plugin.json')); assert d['schema']=='synapse.graphics.plugin-manifest/v1' and d['id']=='org.synapse.continuity.touch-surface'"
+test-plugin-manifest:
+	"$(PYTHON)" -I -B tests/test-plugin-manifest.py
+
+test-i18n:
+	"$(PYTHON)" -I -B tools/check-i18n.py
+
+gui-test: test-plugin-manifest test-i18n $(TARGET) $(DAEMON_TARGET) $(TOUCH_GUI_TARGET) $(TOUCH_GUI_TEST)
+	"$(QMLLINT)" --max-warnings 0 $(GUI_QML) tests/qml/tst_continuity_plugin_lifecycle.qml
 	$(TEST_ENV) QT_QPA_PLATFORM=offscreen SYNAPSE_TEST_CLI_BIN="$(abspath $(TARGET))" SYNAPSE_TEST_DAEMON_BIN="$(abspath $(DAEMON_TARGET))" SYNAPSE_TEST_EXAMPLE_PROFILE="$(abspath examples/dashboards/mmorpg-companion.json)" "$(TOUCH_GUI_TEST)"
-	$(TEST_ENV) QT_QPA_PLATFORM=offscreen "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --smoke-exit
+	QT_QPA_PLATFORM=offscreen "$(QMLTESTRUNNER)" -translation "$(BUILD_DIR)/i18n/synapse-continuity_en_US.qm" -input tests/qml/tst_continuity_plugin_lifecycle.qml
+	$(TEST_ENV) QT_QPA_PLATFORM=offscreen "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --surface touch --locale en_US --smoke-exit
+	$(TEST_ENV) QT_QPA_PLATFORM=offscreen "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --surface panel --locale it_IT --smoke-exit
+	$(TEST_ENV) QT_QPA_PLATFORM=offscreen "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --surface panel --locale ar --smoke-exit
 
 # Copy only source inputs into an owned temporary directory, never lib sources.
 build-directory-test: | check-mdns
@@ -255,12 +308,15 @@ test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-policy $(BUILD_DIR)/clipboard
 	$(TEST_ENV) "$(BUILD_DIR)/clipboard-io-test"
 	$(TEST_ENV) ./tests/run.sh "$(abspath $(TARGET))" "$(abspath $(DAEMON_TARGET))" "$(abspath $(BUILD_DIR)/input-receiver-owner-test)"
 
-install: $(TARGET) $(DAEMON_TARGET) $(if $(filter 1,$(BUILD_GUI)),$(TOUCH_GUI_TARGET))
+install: $(TARGET) $(DAEMON_TARGET) $(if $(filter 1,$(BUILD_GUI)),$(TOUCH_GUI_TARGET) $(GUI_QM))
 	install -D -m 0755 "$(TARGET)" "$(DESTDIR)$(BINDIR)/synapse-continuity"
 	install -D -m 0755 "$(DAEMON_TARGET)" "$(DESTDIR)$(BINDIR)/synapse-continuityd"
 ifeq ($(BUILD_GUI),1)
 	install -D -m 0755 "$(TOUCH_GUI_TARGET)" "$(DESTDIR)$(BINDIR)/synapse-continuity-touch"
 	install -D -m 0644 gui/plugin.json "$(DESTDIR)$(DATADIR)/synapse/plugins/synapse-continuity-touch/plugin.json"
+	for catalog in $(GUI_QM); do \
+		install -D -m 0644 "$$catalog" "$(DESTDIR)$(DATADIR)/synapse-continuity/i18n/$${catalog##*/}"; \
+	done
 endif
 	install -D -m 0644 README.md "$(DESTDIR)$(DATADIR)/doc/synapse-continuity/README.md"
 	install -D -m 0644 CHANGELOG.md "$(DESTDIR)$(DATADIR)/doc/synapse-continuity/CHANGELOG.md"

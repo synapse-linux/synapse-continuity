@@ -1,26 +1,54 @@
 // SPDX-License-Identifier: MIT
-// Presentation-only QML surface for Synapse Continuity Touch Auxiliary Display (TD2a + TD2b).
-// Consumes typed projections from SynapseTouchSurfaceAdapter; never parses backend transport,
-// never invokes commands directly, and is hosted in a non-activating window (zero focus-steal).
+pragma ComponentBehavior: Bound
+// Presentation-only QML surface for Synapse Continuity Touch Auxiliary Display (TD0 + TD2a + TD2b + Suite).
+// Styled with live Synapse / Omarchy theme tokens (ContinuityTheme) and owned controls.
+// When no secondary touch monitor is registered on the host, clearly explains its role and
+// exposes Continuity directly without confusing placeholder widgets.
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 
 Item {
     id: root
     required property var surfaceAdapter
-    implicitWidth: 1280
+    property var localization: null
+    property var theme: null
+
+    property var fallbackTheme: ({
+        "background": "#1a1b26",
+        "surface": "#13141c",
+        "surfaceHover": "#24283b",
+        "border": "#414868",
+        "accent": "#7aa2f7",
+        "accentSoft": "#307aa2f7",
+        "onAccent": "#0d1117",
+        "urgent": "#f7768e",
+        "urgentSoft": "#2cf7768e",
+        "onUrgent": "#0d1117",
+        "text": "#a9b1d6",
+        "muted": "#565f89",
+        "fontFamily": "monospace",
+        "radius": 8
+    })
+    readonly property var pal: root.theme ? root.theme : root.fallbackTheme
+
+    implicitWidth: 1120
     implicitHeight: 720
 
-    readonly property bool isAsleep: root.surfaceAdapter
+    LayoutMirroring.enabled: root.localization
+        ? root.localization.rightToLeft
+        : (Application.layoutDirection === Qt.RightToLeft)
+    LayoutMirroring.childrenInherit: true
+
+    readonly property bool hasTouchMonitor: root.surfaceAdapter && root.surfaceAdapter.configured
+    readonly property bool isAsleep: root.hasTouchMonitor
                                      && (root.surfaceAdapter.powerState === "blank"
                                          || root.surfaceAdapter.powerState === "sleep")
-    readonly property bool isDimmed: root.surfaceAdapter
+    readonly property bool isDimmed: root.hasTouchMonitor
                                      && root.surfaceAdapter.powerState === "dimmed"
 
     Rectangle {
         anchors.fill: parent
-        color: "#0b0e13"
+        color: root.pal.background
     }
 
     ColumnLayout {
@@ -28,13 +56,13 @@ Item {
         anchors.margins: 16
         spacing: 12
 
-        // Compact status & mode bar
+        // Top control bar (only shows auxiliary hardware controls when a secondary touch screen is actually registered)
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 56
-            radius: 10
-            color: "#151a23"
-            border.color: "#2b3445"
+            implicitHeight: 54
+            radius: root.pal.radius
+            color: root.pal.surface
+            border.color: root.pal.border
             border.width: 1
 
             RowLayout {
@@ -43,40 +71,59 @@ Item {
                 anchors.rightMargin: 14
                 spacing: 10
 
-                Label {
-                    text: root.surfaceAdapter && root.surfaceAdapter.displayLabel.length > 0
+                Rectangle {
+                    Layout.preferredWidth: 4
+                    Layout.preferredHeight: 24
+                    radius: 2
+                    color: root.pal.accent
+                }
+
+                Text {
+                    text: root.hasTouchMonitor && root.surfaceAdapter.displayLabel.length > 0
                           ? root.surfaceAdapter.displayLabel
-                          : qsTr("Synapse Touch Surface")
-                    color: "#e6edf3"
-                    font.pixelSize: 16
+                          : qsTrId("continuity.header.touchDefault")
+                    color: root.pal.text
+                    font.family: root.pal.fontFamily
+                    font.pixelSize: 15
                     font.bold: true
                 }
 
-                // Input isolation indicator (Touch-only by default)
                 Rectangle {
+                    visible: root.hasTouchMonitor
                     radius: 6
-                    color: root.surfaceAdapter && root.surfaceAdapter.touchOnlyActive ? "#173326" : "#3d2b12"
-                    border.color: root.surfaceAdapter && root.surfaceAdapter.touchOnlyActive ? "#2ea043" : "#d29922"
+                    color: root.surfaceAdapter && root.surfaceAdapter.touchOnlyActive
+                        ? root.pal.accentSoft
+                        : root.pal.urgentSoft
+                    border.color: root.surfaceAdapter && root.surfaceAdapter.touchOnlyActive
+                        ? root.pal.accent
+                        : root.pal.urgent
                     border.width: 1
-                    implicitHeight: 30
-                    implicitWidth: badgeLabel.implicitWidth + 18
+                    implicitHeight: 26
+                    implicitWidth: badgeLabel.implicitWidth + 16
 
-                    Label {
+                    Text {
                         id: badgeLabel
                         anchors.centerIn: parent
                         text: root.surfaceAdapter && root.surfaceAdapter.touchOnlyActive
-                              ? qsTr("TOUCH ONLY")
-                              : qsTr("INPUT LEASE ACTIVE")
-                        color: root.surfaceAdapter && root.surfaceAdapter.touchOnlyActive ? "#7ee787" : "#f2cc60"
-                        font.pixelSize: 12
+                              ? qsTrId("continuity.badge.touchOnly")
+                              : qsTrId("continuity.badge.inputLease")
+                        color: root.surfaceAdapter && root.surfaceAdapter.touchOnlyActive
+                            ? root.pal.accent
+                            : root.pal.urgent
+                        font.family: root.pal.fontFamily
+                        font.pixelSize: 11
                         font.bold: true
                     }
                 }
 
-                Button {
+                ContinuityButton {
+                    id: touchLeaseBtn
+                    visible: root.hasTouchMonitor
+                    theme: root.pal
                     text: root.surfaceAdapter && root.surfaceAdapter.touchOnlyActive
-                          ? qsTr("Unlock Mouse/KB (5m)")
-                          : qsTr("Lock Touch-Only")
+                          ? qsTrId("continuity.action.unlockInput")
+                          : qsTrId("continuity.action.lockTouchOnly")
+                    Accessible.name: touchLeaseBtn.text
                     onClicked: {
                         if (!root.surfaceAdapter) return;
                         if (root.surfaceAdapter.touchOnlyActive) {
@@ -89,21 +136,38 @@ Item {
 
                 Item { Layout.fillWidth: true }
 
-                // Switch between TD2a Local Host Companion Dashboard and TD2b Remote Synapse Fleet
-                Button {
-                    text: qsTr("Host Deck")
-                    highlighted: root.surfaceAdapter && root.surfaceAdapter.selectedMode === "host"
+                ContinuityButton {
+                    visible: root.hasTouchMonitor
+                    theme: root.pal
+                    selected: root.surfaceAdapter && root.surfaceAdapter.selectedMode === "host"
+                    text: qsTrId("continuity.tab.hostDeck")
+                    Accessible.name: qsTrId("continuity.tab.hostDeck")
                     onClicked: if (root.surfaceAdapter) root.surfaceAdapter.selectedMode = "host"
                 }
 
-                Button {
-                    text: qsTr("Synapse Fleet (%1)").arg(root.surfaceAdapter ? root.surfaceAdapter.verifiedPeerCount : 0)
-                    highlighted: root.surfaceAdapter && root.surfaceAdapter.selectedMode === "fleet"
+                ContinuityButton {
+                    id: touchFleetBtn
+                    theme: root.pal
+                    selected: root.surfaceAdapter && root.surfaceAdapter.selectedMode === "fleet"
+                    text: qsTrId("continuity.tab.fleetCount").arg(root.surfaceAdapter ? root.surfaceAdapter.verifiedPeerCount : 0)
+                    Accessible.name: touchFleetBtn.text
                     onClicked: if (root.surfaceAdapter) root.surfaceAdapter.selectedMode = "fleet"
                 }
 
-                Button {
-                    text: root.isDimmed ? qsTr("Bright") : qsTr("Dim")
+                ContinuityButton {
+                    theme: root.pal
+                    selected: !root.surfaceAdapter || root.surfaceAdapter.selectedMode === "suite"
+                    text: qsTrId("continuity.tab.suite")
+                    Accessible.name: qsTrId("continuity.tab.suite")
+                    onClicked: if (root.surfaceAdapter) root.surfaceAdapter.selectedMode = "suite"
+                }
+
+                ContinuityButton {
+                    id: touchDimBtn
+                    visible: root.hasTouchMonitor
+                    theme: root.pal
+                    text: root.isDimmed ? qsTrId("continuity.action.bright") : qsTrId("continuity.action.dim")
+                    Accessible.name: touchDimBtn.text
                     onClicked: {
                         if (!root.surfaceAdapter) return;
                         root.surfaceAdapter.setPowerState(root.isDimmed ? "active" : "dimmed",
@@ -111,8 +175,11 @@ Item {
                     }
                 }
 
-                Button {
-                    text: qsTr("Sleep")
+                ContinuityButton {
+                    visible: root.hasTouchMonitor
+                    theme: root.pal
+                    text: qsTrId("continuity.action.sleep")
+                    Accessible.name: qsTrId("continuity.action.sleep")
                     onClicked: {
                         if (root.surfaceAdapter) root.surfaceAdapter.setPowerState("sleep", 0);
                     }
@@ -120,11 +187,11 @@ Item {
             }
         }
 
-        // TD2a Local Host Companion Dashboard view
+        // TD2a Local Companion Widgets (only when a physical touch screen is registered and selected)
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: !root.surfaceAdapter || root.surfaceAdapter.selectedMode === "host"
+            visible: root.hasTouchMonitor && root.surfaceAdapter.selectedMode === "host"
 
             ColumnLayout {
                 anchors.fill: parent
@@ -134,27 +201,22 @@ Item {
                     Layout.fillWidth: true
                     spacing: 8
 
-                    Label {
+                    Text {
                         text: root.surfaceAdapter && root.surfaceAdapter.activeProfileTitle.length > 0
                               ? root.surfaceAdapter.activeProfileTitle
-                              : qsTr("No active companion profile")
-                        color: "#c9d1d9"
-                        font.pixelSize: 15
+                              : qsTrId("continuity.deck.noActiveProfile")
+                        color: root.pal.text
+                        font.family: root.pal.fontFamily
+                        font.pixelSize: 14
                         font.bold: true
-                    }
-
-                    Label {
-                        text: root.surfaceAdapter && root.surfaceAdapter.resolveReason.length > 0
-                              ? "(" + root.surfaceAdapter.resolveReason + ")"
-                              : ""
-                        color: "#8b949e"
-                        font.pixelSize: 12
                     }
 
                     Item { Layout.fillWidth: true }
 
-                    Button {
-                        text: qsTr("Auto Profile")
+                    ContinuityButton {
+                        theme: root.pal
+                        text: qsTrId("continuity.deck.autoProfile")
+                        Accessible.name: qsTrId("continuity.deck.autoProfile")
                         enabled: root.surfaceAdapter && root.surfaceAdapter.manualPin
                         onClicked: if (root.surfaceAdapter) root.surfaceAdapter.setAutoDashboard()
                     }
@@ -179,9 +241,9 @@ Item {
                             Layout.rowSpan: Math.max(1, widgetCard.modelData.rowSpan)
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            radius: 10
-                            color: "#161b22"
-                            border.color: "#30363d"
+                            radius: root.pal.radius
+                            color: root.pal.surface
+                            border.color: root.pal.border
                             border.width: 1
 
                             ColumnLayout {
@@ -189,10 +251,11 @@ Item {
                                 anchors.margins: 12
                                 spacing: 8
 
-                                Label {
+                                Text {
                                     text: widgetCard.modelData.title
-                                    color: "#f0f6fc"
-                                    font.pixelSize: 14
+                                    color: root.pal.text
+                                    font.family: root.pal.fontFamily
+                                    font.pixelSize: 13
                                     font.bold: true
                                     elide: Text.ElideRight
                                     Layout.fillWidth: true
@@ -200,10 +263,12 @@ Item {
 
                                 Repeater {
                                     model: widgetCard.modelData.items ? widgetCard.modelData.items : []
-                                    delegate: CheckBox {
+                                    delegate: Text {
                                         required property string modelData
-                                        text: modelData
-                                        palette.windowText: "#c9d1d9"
+                                        text: "• " + modelData
+                                        color: root.pal.muted
+                                        font.family: root.pal.fontFamily
+                                        font.pixelSize: 12
                                     }
                                 }
 
@@ -215,16 +280,17 @@ Item {
             }
         }
 
-        // TD2b Remote Synapse Fleet view
+        // TD2b Remote Synapse Fleet overview
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 12
             visible: root.surfaceAdapter && root.surfaceAdapter.selectedMode === "fleet"
 
-            Label {
-                text: qsTr("Authenticated Synapse Nodes (Phase 4 Encrypted Channel)")
-                color: "#c9d1d9"
+            Text {
+                text: qsTrId("continuity.fleet.heading")
+                color: root.pal.text
+                font.family: root.pal.fontFamily
                 font.pixelSize: 15
                 font.bold: true
             }
@@ -240,10 +306,10 @@ Item {
                     id: peerCard
                     required property var modelData
                     width: ListView.view ? ListView.view.width : 400
-                    height: 76
-                    radius: 10
-                    color: "#161b22"
-                    border.color: peerCard.modelData.originProven ? "#2ea043" : "#30363d"
+                    height: 74
+                    radius: root.pal.radius
+                    color: root.pal.surface
+                    border.color: peerCard.modelData.originProven ? root.pal.accent : root.pal.border
                     border.width: 1
 
                     RowLayout {
@@ -254,19 +320,24 @@ Item {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 4
-                            Label {
-                                text: peerCard.modelData.hostname && peerCard.modelData.hostname.length > 0
-                                      ? peerCard.modelData.hostname + " (" + peerCard.modelData.peer + ")"
-                                      : peerCard.modelData.peer
-                                color: "#f0f6fc"
+                            Text {
+                                text: root.surfaceAdapter
+                                    ? root.surfaceAdapter.peerDisplayName(peerCard.modelData.peer)
+                                    : peerCard.modelData.peer
+                                color: root.pal.text
+                                font.family: root.pal.fontFamily
                                 font.pixelSize: 14
                                 font.bold: true
                             }
-                            Label {
-                                text: qsTr("Trust: %1 | OS: %2 %3").arg(peerCard.modelData.trust)
-                                                                   .arg(peerCard.modelData.os)
-                                                                   .arg(peerCard.modelData.arch)
-                                color: "#8b949e"
+                            Text {
+                                text: qsTrId("continuity.fleet.peerMeta")
+                                          .arg(peerCard.modelData.trust === "verified"
+                                               ? qsTrId("continuity.badge.verified")
+                                               : qsTrId("continuity.badge.unverified"))
+                                          .arg(peerCard.modelData.os)
+                                          .arg(peerCard.modelData.arch)
+                                color: root.pal.muted
+                                font.family: root.pal.fontFamily
                                 font.pixelSize: 12
                             }
                         }
@@ -274,16 +345,30 @@ Item {
                 }
             }
 
-            Label {
-                text: qsTr("Pending Verified Transfers & Handoffs: %1")
+            Text {
+                text: qsTrId("continuity.fleet.pendingSummary")
                           .arg(root.surfaceAdapter ? root.surfaceAdapter.pendingTransferCount : 0)
-                color: "#8b949e"
-                font.pixelSize: 13
+                color: root.pal.muted
+                font.family: root.pal.fontFamily
+                font.pixelSize: 12
             }
+        }
+
+        // Continuity Suite interactive view (default when no secondary touch display is attached)
+        ContinuityPopupContent {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: !root.surfaceAdapter
+                || root.surfaceAdapter.selectedMode === "suite"
+                || (!root.hasTouchMonitor && root.surfaceAdapter.selectedMode === "host")
+            active: visible
+            surfaceAdapter: root.surfaceAdapter
+            localization: root.localization
+            theme: root.theme
         }
     }
 
-    // Software dimming fallback overlay (independent from primary monitor)
+    // Software dimming fallback overlay
     Rectangle {
         anchors.fill: parent
         color: "#000000"
@@ -292,18 +377,19 @@ Item {
         Behavior on opacity { NumberAnimation { duration: 150 } }
     }
 
-    // Software blank/sleep overlay with Wake-on-Touch (never grants mouse/keyboard lease)
+    // Software blank/sleep overlay with Wake-on-Touch
     Rectangle {
         anchors.fill: parent
         color: "#000000"
         visible: root.isAsleep
 
-        Label {
+        Text {
             anchors.centerIn: parent
             text: root.surfaceAdapter && root.surfaceAdapter.wakeOnTouch
-                  ? qsTr("Auxiliary Screen Asleep — Touch to Wake")
-                  : qsTr("Auxiliary Screen Asleep")
-            color: "#30363d"
+                  ? qsTrId("continuity.sleep.wakeOnTouch")
+                  : qsTrId("continuity.sleep.asleep")
+            color: root.pal.muted
+            font.family: root.pal.fontFamily
             font.pixelSize: 15
         }
 

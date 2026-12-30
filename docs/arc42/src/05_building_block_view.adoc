@@ -96,6 +96,6 @@ image::../../c4/images/02-containers.svg[Container diagram separating synapse-co
 |Both
 
 |`touch_display.c`, `touch_adapter.c`, `touch_dashboard.c`
-|Cross-platform auxiliary touch display policy (`TD0`), platform adapter planners (`TD1`), and anti-cheat-safe local companion dashboards (`TD2a`), paired with standalone Qt6 host `gui/`.
-|Both
+|Cross-platform auxiliary touch display policy (`TD0`), platform adapter planners (`TD1`), and anti-cheat-safe local companion dashboards (`TD2a`), paired with standalone Qt6 host `gui/` (`TouchHostWindow.qml`, `TouchSurface.qml`, `ContinuityPopupContent.qml`, `PanelHostWindow.qml`, `touch_surface_adapter.{h,cpp}`, `localization.{h,cpp}`, `plugin.json`).
+|Both (Qt6 surfaces in `synapse-continuity-touch`)
 |===

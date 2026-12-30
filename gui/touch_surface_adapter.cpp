@@ -9,15 +9,40 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QUrl>
 
 namespace {
 
 constexpr int kBackendTimeoutMs = 5000;
 constexpr qint64 kMaxJsonBytes = 256 * 1024;
+constexpr qint64 kMaxTransferBytes = 8 * 1024 * 1024;
 
 bool isValidPowerState(const QString &s) {
     return s == QLatin1String("active") || s == QLatin1String("dimmed") ||
            s == QLatin1String("blank") || s == QLatin1String("sleep");
+}
+
+bool isValidMode(const QString &s) {
+    return s == QLatin1String("host") || s == QLatin1String("fleet") ||
+           s == QLatin1String("suite");
+}
+
+bool isValidSuiteTab(const QString &s) {
+    return s == QLatin1String("share") || s == QLatin1String("input") ||
+           s == QLatin1String("media") || s == QLatin1String("handoff") ||
+           s == QLatin1String("ring") || s == QLatin1String("devices");
+}
+
+bool isValidInputEdge(const QString &s) {
+    return s == QLatin1String("left") || s == QLatin1String("right") ||
+           s == QLatin1String("top") || s == QLatin1String("bottom");
+}
+
+bool isValidHexPubkey(const QString &s) {
+    static const QRegularExpression re(QStringLiteral("^[0-9A-Fa-f]{64}$"));
+    return re.match(s.trimmed()).hasMatch();
 }
 
 bool isValidSlug(const QString &s) {
@@ -33,12 +58,88 @@ bool isValidSlug(const QString &s) {
     return true;
 }
 
+bool isValidPeerId(const QString &s) {
+    static const QRegularExpression re(QStringLiteral("^peer-[a-z0-9-]{4,58}$"));
+    return re.match(s).hasMatch();
+}
+
+bool isValidToken(const QString &s, const QString &prefix) {
+    if (!s.startsWith(prefix) || s.size() > 64) return false;
+    static const QRegularExpression re(QStringLiteral("^[a-z]+-[0-9]+-[a-f0-9]{4,16}$"));
+    return re.match(s).hasMatch();
+}
+
+bool isValidPlayerId(const QString &s) {
+    static const QRegularExpression re(QStringLiteral("^player-[0-9a-f]{16}$"));
+    return re.match(s).hasMatch();
+}
+
+bool isValidMediaAction(const QString &s) {
+    return s == QLatin1String("play") || s == QLatin1String("pause") ||
+           s == QLatin1String("play-pause") || s == QLatin1String("stop") ||
+           s == QLatin1String("next") || s == QLatin1String("previous");
+}
+
+bool isValidHostLiteral(const QString &host, int port) {
+    if (host.isEmpty() || host.size() > 128 || port < 1 || port > 65535) return false;
+    static const QRegularExpression re(QStringLiteral("^[A-Za-z0-9.:_-]+$"));
+    return re.match(host).hasMatch();
+}
+
+bool isValidAppId(const QString &appId) {
+    static const QRegularExpression re(QStringLiteral("^[A-Za-z0-9._-]{3,128}$"));
+    return re.match(appId).hasMatch();
+}
+
+bool isAllowedHandoffUri(const QString &uriText) {
+    if (uriText.isEmpty() || uriText.size() > 1024) return false;
+    for (const QChar c : uriText) {
+        if (c.unicode() < 0x20 || c.unicode() == 0x7f) return false;
+    }
+    const QUrl url(uriText, QUrl::StrictMode);
+    if (!url.isValid()) return false;
+    const QString scheme = url.scheme().toLower();
+    return (scheme == QLatin1String("https") || scheme == QLatin1String("http") ||
+            scheme == QLatin1String("synapse")) &&
+           !url.host().isEmpty();
+}
+
+bool isSafeBoundedText(const QString &text, int maxLen) {
+    if (text.size() > maxLen) return false;
+    for (const QChar c : text) {
+        if (c.unicode() < 0x20 || c.unicode() == 0x7f) return false;
+    }
+    return true;
+}
+
+bool isAbsoluteCleanPath(const QString &path) {
+    if (path.isEmpty() || path.size() > 2048 || !QDir::isAbsolutePath(path)) {
+        return false;
+    }
+    for (const QChar c : path) {
+        if (c.unicode() < 0x20 || c == QChar::Null) return false;
+    }
+    return true;
+}
+
+QString sanitizeFileName(const QString &raw, const QString &fallback) {
+    QString base = QFileInfo(raw).fileName().trimmed();
+    base.replace(QLatin1Char('/'), QLatin1Char('_'));
+    base.replace(QLatin1Char('\\'), QLatin1Char('_'));
+    if (base.isEmpty() || base == QLatin1String(".") || base == QLatin1String("..")) {
+        return fallback;
+    }
+    return base;
+}
+
 } // namespace
 
 SynapseTouchSurfaceAdapter::SynapseTouchSurfaceAdapter(const QString &backendBinary,
                                                        const QString &stateDir,
                                                        QObject *parent)
-    : QObject(parent), m_backendBinary(backendBinary), m_stateDir(stateDir) {}
+    : QObject(parent), m_backendBinary(backendBinary), m_stateDir(stateDir) {
+    m_browserDir = QDir::homePath();
+}
 
 void SynapseTouchSurfaceAdapter::setError(const QString &err) {
     if (m_lastError != err) {
@@ -47,15 +148,317 @@ void SynapseTouchSurfaceAdapter::setError(const QString &err) {
     }
 }
 
+void SynapseTouchSurfaceAdapter::setStatus(const QString &status) {
+    if (m_lastStatus != status) {
+        m_lastStatus = status;
+        emit statusChanged();
+    }
+}
+
+void SynapseTouchSurfaceAdapter::clearFeedback() {
+    setError(QString());
+    setStatus(QString());
+}
+
+QString SynapseTouchSurfaceAdapter::formatBytes(qint64 bytes) const {
+    if (bytes < 0) return QStringLiteral("0 B");
+    if (bytes < 1024) return QStringLiteral("%1 B").arg(bytes);
+    if (bytes < 1024 * 1024) {
+        return QStringLiteral("%1 KB").arg(QString::number(bytes / 1024.0, 'f', 1));
+    }
+    return QStringLiteral("%1 MB").arg(QString::number(bytes / (1024.0 * 1024.0), 'f', 2));
+}
+
+QString SynapseTouchSurfaceAdapter::fileIconKind(const QString &fileName, const QString &mime,
+                                                 bool isDir) const {
+    if (isDir) return QStringLiteral("folder");
+    const QString name = fileName.trimmed().toLower();
+    const QString m = mime.trimmed().toLower();
+    if (name.isEmpty()) {
+        if (m.startsWith(QLatin1String("image/"))) return QStringLiteral("file-image");
+        if (m.startsWith(QLatin1String("audio/")) || m.startsWith(QLatin1String("video/"))) {
+            return QStringLiteral("file-media");
+        }
+        return QStringLiteral("clipboard");
+    }
+    const QString ext = QFileInfo(name).suffix();
+    if (ext == QLatin1String("pdf") || m == QLatin1String("application/pdf")) {
+        return QStringLiteral("file-pdf");
+    }
+    if (m.startsWith(QLatin1String("image/")) ||
+        QStringList{QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
+                    QStringLiteral("webp"), QStringLiteral("svg"), QStringLiteral("gif"),
+                    QStringLiteral("bmp"), QStringLiteral("avif")}.contains(ext)) {
+        return QStringLiteral("file-image");
+    }
+    if (m.startsWith(QLatin1String("audio/")) || m.startsWith(QLatin1String("video/")) ||
+        QStringList{QStringLiteral("mp3"), QStringLiteral("flac"), QStringLiteral("wav"),
+                    QStringLiteral("ogg"), QStringLiteral("opus"), QStringLiteral("mp4"),
+                    QStringLiteral("mkv"), QStringLiteral("webm"), QStringLiteral("mov")}.contains(ext)) {
+        return QStringLiteral("file-media");
+    }
+    if (QStringList{QStringLiteral("zip"), QStringLiteral("tar"), QStringLiteral("gz"),
+                    QStringLiteral("zst"), QStringLiteral("xz"), QStringLiteral("bz2"),
+                    QStringLiteral("7z"), QStringLiteral("rar"), QStringLiteral("pkg")}.contains(ext) ||
+        m.contains(QLatin1String("zip")) || m.contains(QLatin1String("tar")) ||
+        m.contains(QLatin1String("compressed"))) {
+        return QStringLiteral("file-archive");
+    }
+    if (QStringList{QStringLiteral("c"), QStringLiteral("h"), QStringLiteral("cpp"),
+                    QStringLiteral("hpp"), QStringLiteral("py"), QStringLiteral("rs"),
+                    QStringLiteral("go"), QStringLiteral("js"), QStringLiteral("ts"),
+                    QStringLiteral("qml"), QStringLiteral("json"), QStringLiteral("toml"),
+                    QStringLiteral("yaml"), QStringLiteral("yml"), QStringLiteral("sh"),
+                    QStringLiteral("lua"), QStringLiteral("html"), QStringLiteral("css")}.contains(ext) ||
+        m.contains(QLatin1String("json")) || m.contains(QLatin1String("javascript"))) {
+        return QStringLiteral("file-code");
+    }
+    if (QStringList{QStringLiteral("md"), QStringLiteral("txt"), QStringLiteral("adoc"),
+                    QStringLiteral("rst"), QStringLiteral("org"), QStringLiteral("doc"),
+                    QStringLiteral("docx"), QStringLiteral("odt"), QStringLiteral("csv")}.contains(ext) ||
+        m.startsWith(QLatin1String("text/"))) {
+        return QStringLiteral("file-doc");
+    }
+    return QStringLiteral("file-generic");
+}
+
+QString SynapseTouchSurfaceAdapter::peerDisplayName(const QString &peerId) const {
+    if (peerId.isEmpty()) return QString();
+    for (const QVariant &v : m_trustedPeers) {
+        const QVariantMap tp = v.toMap();
+        if (tp.value(QStringLiteral("peerId")).toString() == peerId) {
+            const QString label = tp.value(QStringLiteral("label")).toString().trimmed();
+            if (!label.isEmpty()) return label;
+        }
+    }
+    for (const QVariant &v : m_remotePeers) {
+        const QVariantMap rp = v.toMap();
+        if (rp.value(QStringLiteral("peer")).toString() == peerId) {
+            const QString host = rp.value(QStringLiteral("hostname")).toString().trimmed();
+            if (!host.isEmpty()) return host;
+        }
+    }
+    for (const QVariant &v : m_discoveredPeers) {
+        const QVariantMap dp = v.toMap();
+        if (dp.value(QStringLiteral("id")).toString() == peerId) {
+            const QString disp = dp.value(QStringLiteral("display")).toString().trimmed();
+            if (!disp.isEmpty()) return disp;
+        }
+    }
+    if (peerId.startsWith(QLatin1String("peer-")) && peerId.size() > 11) {
+        return QStringLiteral("Synapse-%1").arg(peerId.right(6));
+    }
+    return peerId;
+}
+
+QString SynapseTouchSurfaceAdapter::defaultSavePathForTransfer(const QString &transferId) const {
+    QString dlDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (dlDir.isEmpty() || !QDir(dlDir).exists()) {
+        dlDir = QDir::homePath();
+    }
+    if (dlDir.isEmpty() || !QDir(dlDir).exists()) {
+        dlDir = QDir::tempPath();
+    }
+
+    QString fname;
+    for (const QVariant &v : m_pendingTransfers) {
+        const QVariantMap t = v.toMap();
+        if (t.value(QStringLiteral("id")).toString() == transferId) {
+            fname = t.value(QStringLiteral("fileName")).toString();
+            break;
+        }
+    }
+    const QString cleanBase = sanitizeFileName(
+        fname, QStringLiteral("ricevuto-%1.txt").arg(transferId.right(8)));
+    QString candidate = QDir(dlDir).filePath(cleanBase);
+    if (!QFileInfo::exists(candidate)) {
+        return candidate;
+    }
+
+    const QFileInfo fi(cleanBase);
+    const QString stem = fi.completeBaseName().isEmpty() ? cleanBase : fi.completeBaseName();
+    const QString ext = fi.suffix().isEmpty() ? QString() : (QLatin1Char('.') + fi.suffix());
+    for (int n = 1; n <= 99; ++n) {
+        candidate = QDir(dlDir).filePath(QStringLiteral("%1-%2%3").arg(stem).arg(n).arg(ext));
+        if (!QFileInfo::exists(candidate)) return candidate;
+    }
+    return QDir(dlDir).filePath(cleanBase);
+}
+
+bool SynapseTouchSurfaceAdapter::browseDirectory(const QString &dirPath) {
+    const QString target = dirPath.isEmpty()
+        ? (m_browserDir.isEmpty() ? QDir::homePath() : m_browserDir)
+        : dirPath;
+    QFileInfo dirInfo(target);
+    if (!dirInfo.exists() || !dirInfo.isDir() || !dirInfo.isReadable()) {
+        setError(QStringLiteral("directory-unreadable"));
+        return false;
+    }
+    QDir dir(dirInfo.canonicalFilePath().isEmpty() ? dirInfo.absoluteFilePath()
+                                                   : dirInfo.canonicalFilePath());
+    m_browserDir = dir.absolutePath();
+    m_browserEntries.clear();
+
+    const QFileInfoList list = dir.entryInfoList(
+        QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::Readable,
+        QDir::DirsFirst | QDir::Name | QDir::IgnoreCase);
+
+    int count = 0;
+    for (const QFileInfo &entry : list) {
+        if (entry.isSymLink()) continue;
+        if (!entry.isDir() && (entry.size() <= 0 || entry.size() > kMaxTransferBytes)) continue;
+        QVariantMap item;
+        item.insert(QStringLiteral("name"), entry.fileName());
+        item.insert(QStringLiteral("path"), entry.absoluteFilePath());
+        item.insert(QStringLiteral("isDir"), entry.isDir());
+        item.insert(QStringLiteral("iconKind"),
+                    fileIconKind(entry.fileName(), QString(), entry.isDir()));
+        item.insert(QStringLiteral("sizeText"), entry.isDir() ? QString() : formatBytes(entry.size()));
+        m_browserEntries.append(item);
+        if (++count >= 200) break;
+    }
+    emit browserChanged();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::browseParentDirectory() {
+    if (m_browserDir.isEmpty()) return browseDirectory(QDir::homePath());
+    QDir dir(m_browserDir);
+#ifdef Q_OS_WIN
+    if (dir.isRoot()) {
+        m_browserEntries.clear();
+        const QFileInfoList drives = QDir::drives();
+        for (const QFileInfo &drv : drives) {
+            QVariantMap item;
+            item.insert(QStringLiteral("name"), drv.absoluteFilePath());
+            item.insert(QStringLiteral("path"), drv.absoluteFilePath());
+            item.insert(QStringLiteral("isDir"), true);
+            item.insert(QStringLiteral("iconKind"), QStringLiteral("folder"));
+            item.insert(QStringLiteral("sizeText"), QString());
+            m_browserEntries.append(item);
+        }
+        emit browserChanged();
+        return true;
+    }
+#endif
+    dir.cdUp();
+    return browseDirectory(dir.absolutePath());
+}
+
 void SynapseTouchSurfaceAdapter::setSelectedMode(const QString &mode) {
-    if (mode != QLatin1String("host") && mode != QLatin1String("fleet")) return;
+    if (!isValidMode(mode)) return;
     if (m_selectedMode != mode) {
         m_selectedMode = mode;
         emit modeChanged();
     }
 }
 
-bool SynapseTouchSurfaceAdapter::runBackendJson(const QStringList &args, QVariantMap *outObj) {
+void SynapseTouchSurfaceAdapter::setSelectedSuiteTab(const QString &tab) {
+    if (!isValidSuiteTab(tab)) return;
+    if (m_selectedSuiteTab != tab) {
+        m_selectedSuiteTab = tab;
+        emit modeChanged();
+    }
+}
+
+void SynapseTouchSurfaceAdapter::setSelectedPeerId(const QString &peerId) {
+    if (!peerId.isEmpty() && !isValidPeerId(peerId)) {
+        setError(QStringLiteral("invalid-peer-id"));
+        return;
+    }
+    if (m_selectedPeerId != peerId) {
+        m_selectedPeerId = peerId;
+        emit selectionChanged();
+    }
+}
+
+void SynapseTouchSurfaceAdapter::setCryptoRequired(bool required) {
+    if (m_cryptoRequired != required) {
+        m_cryptoRequired = required;
+        emit selectionChanged();
+    }
+}
+
+void SynapseTouchSurfaceAdapter::setDraftFilePath(const QString &path) {
+    if (m_draftFilePath != path) {
+        m_draftFilePath = path;
+        emit draftsChanged();
+    }
+}
+
+void SynapseTouchSurfaceAdapter::setDraftSavePath(const QString &path) {
+    if (m_draftSavePath != path) {
+        m_draftSavePath = path;
+        emit draftsChanged();
+    }
+}
+
+void SynapseTouchSurfaceAdapter::setDraftHandoffAppId(const QString &appId) {
+    if (m_draftHandoffAppId != appId) {
+        m_draftHandoffAppId = appId;
+        emit draftsChanged();
+    }
+}
+
+void SynapseTouchSurfaceAdapter::setDraftHandoffUri(const QString &uri) {
+    if (m_draftHandoffUri != uri) {
+        m_draftHandoffUri = uri;
+        emit draftsChanged();
+    }
+}
+
+void SynapseTouchSurfaceAdapter::setDraftHandoffTitle(const QString &title) {
+    if (m_draftHandoffTitle != title) {
+        m_draftHandoffTitle = title;
+        emit draftsChanged();
+    }
+}
+
+void SynapseTouchSurfaceAdapter::setDraftRingNote(const QString &note) {
+    if (m_draftRingNote != note) {
+        m_draftRingNote = note;
+        emit draftsChanged();
+    }
+}
+
+void SynapseTouchSurfaceAdapter::setDraftPairPeerId(const QString &v) {
+    if (m_draftPairPeerId != v) {
+        m_draftPairPeerId = v;
+        emit draftsChanged();
+    }
+}
+
+void SynapseTouchSurfaceAdapter::setDraftPairPubkey(const QString &v) {
+    if (m_draftPairPubkey != v) {
+        m_draftPairPubkey = v;
+        emit draftsChanged();
+    }
+}
+
+void SynapseTouchSurfaceAdapter::setDraftPairLabel(const QString &v) {
+    if (m_draftPairLabel != v) {
+        m_draftPairLabel = v;
+        emit draftsChanged();
+    }
+}
+
+void SynapseTouchSurfaceAdapter::setSelectedInputEdge(const QString &edge) {
+    if (!isValidInputEdge(edge)) return;
+    if (m_selectedInputEdge != edge) {
+        m_selectedInputEdge = edge;
+        emit inputChanged();
+    }
+}
+
+void SynapseTouchSurfaceAdapter::setConfirmationDetail(const QString &detail) {
+    if (m_confirmationDetail != detail) {
+        m_confirmationDetail = detail;
+        emit confirmationChanged();
+    }
+}
+
+bool SynapseTouchSurfaceAdapter::runBackendJson(const QStringList &args, QVariantMap *outObj,
+                                                const QByteArray &stdinBytes) {
     if (!outObj) return false;
     outObj->clear();
 
@@ -71,9 +474,24 @@ bool SynapseTouchSurfaceAdapter::runBackendJson(const QStringList &args, QVarian
     if (!m_stateDir.isEmpty()) {
         env.insert(QStringLiteral("SYNAPSE_CONTINUITY_STATE_DIR"), m_stateDir);
     }
+    if (!m_socketPath.isEmpty()) {
+        env.insert(QStringLiteral("SYNAPSE_CONTINUITY_SOCKET"), m_socketPath);
+    }
+    if (!m_peerIdOverride.isEmpty()) {
+        env.insert(QStringLiteral("SYNAPSE_CONTINUITY_PEER_ID"), m_peerIdOverride);
+    }
     proc.setProcessEnvironment(env);
-    proc.start(m_backendBinary, args, QIODevice::ReadOnly);
-    if (!proc.waitForStarted(kBackendTimeoutMs) || !proc.waitForFinished(kBackendTimeoutMs)) {
+    proc.start(m_backendBinary, args,
+               stdinBytes.isEmpty() ? QIODevice::ReadOnly : QIODevice::ReadWrite);
+    if (!proc.waitForStarted(kBackendTimeoutMs)) {
+        setError(QStringLiteral("backend-start-failed"));
+        return false;
+    }
+    if (!stdinBytes.isEmpty()) {
+        proc.write(stdinBytes);
+        proc.closeWriteChannel();
+    }
+    if (!proc.waitForFinished(kBackendTimeoutMs)) {
         proc.kill();
         proc.waitForFinished(1000);
         setError(QStringLiteral("backend-timeout"));
@@ -107,6 +525,8 @@ void SynapseTouchSurfaceAdapter::applyDisplayStatus(const QVariantMap &doc) {
         QLatin1String("synapse.continuity.touch-display/v1")) {
         return;
     }
+    const bool wasConfigured = m_configured;
+    m_loaded = true;
     m_configured = doc.value(QStringLiteral("configured")).toBool();
     const QVariantMap disp = doc.value(QStringLiteral("display")).toMap();
     m_displayId = disp.value(QStringLiteral("id")).toString();
@@ -122,6 +542,11 @@ void SynapseTouchSurfaceAdapter::applyDisplayStatus(const QVariantMap &doc) {
     m_pointerEnabled = inp.value(QStringLiteral("pointerEnabled"), false).toBool();
     m_keyboardEnabled = inp.value(QStringLiteral("keyboardEnabled"), false).toBool();
     m_leaseExpiresAt = inp.value(QStringLiteral("leaseExpiresAt"), 0).toLongLong();
+
+    if (!wasConfigured && m_configured && m_selectedMode == QLatin1String("suite")) {
+        m_selectedMode = QStringLiteral("host");
+        emit modeChanged();
+    }
 
     emit stateChanged();
 }
@@ -203,10 +628,182 @@ bool SynapseTouchSurfaceAdapter::refreshDashboards(const QString &processName,
     return true;
 }
 
+void SynapseTouchSurfaceAdapter::rebuildPeerDevices() {
+    m_peerDevices.clear();
+    QStringList seenIds;
+
+    const auto findRemote = [this](const QString &pid) -> QVariantMap {
+        for (const QVariant &v : m_remotePeers) {
+            const QVariantMap rp = v.toMap();
+            if (rp.value(QStringLiteral("peer")).toString() == pid) return rp;
+        }
+        return {};
+    };
+
+    const auto findDiscovered = [this](const QString &pid) -> QVariantMap {
+        for (const QVariant &v : m_discoveredPeers) {
+            const QVariantMap dp = v.toMap();
+            if (dp.value(QStringLiteral("id")).toString() == pid) return dp;
+        }
+        return {};
+    };
+
+    const auto enrichDeviceEntry = [](QVariantMap &dev, const QString &name, const QVariantMap &rp) {
+        int batt = -1;
+        bool ac = false;
+        int ramGb = 0;
+        if (!rp.isEmpty()) {
+            const QVariant bv = rp.value(QStringLiteral("batteryPercent"));
+            if (!bv.isNull() && bv.isValid()) batt = bv.toInt();
+            ac = rp.value(QStringLiteral("acOnline")).toBool();
+            const qint64 memKb = rp.value(QStringLiteral("memTotalKb")).toLongLong();
+            if (memKb > 0) ramGb = static_cast<int>((memKb + 524288) / (1024 * 1024));
+        }
+        const QString lower = name.toLower();
+        const QString osLower = rp.value(QStringLiteral("os")).toString().toLower();
+        QString osIcon = QStringLiteral("os-linux");
+        if (osLower.contains(QLatin1String("windows")) || lower.contains(QLatin1String("windows")) ||
+            lower.contains(QLatin1String("win11")) || lower.contains(QLatin1String("win10"))) {
+            osIcon = QStringLiteral("os-windows");
+        } else if (osLower.contains(QLatin1String("macos")) || osLower.contains(QLatin1String("darwin")) ||
+                   lower.contains(QLatin1String("macbook")) || lower.contains(QLatin1String("macos")) ||
+                   lower.contains(QLatin1String("imac"))) {
+            osIcon = QStringLiteral("os-macos");
+        }
+        const bool explicitDesktop = lower.contains(QLatin1String("desktop")) ||
+                                     lower.contains(QLatin1String("workstation")) ||
+                                     lower.contains(QLatin1String("tower")) ||
+                                     lower.contains(QLatin1String("server")) ||
+                                     lower.contains(QLatin1String("imac"));
+        const bool isLaptop = !explicitDesktop &&
+                              ((batt >= 0) || lower.contains(QLatin1String("z13")) ||
+                               lower.contains(QLatin1String("laptop")) ||
+                               lower.contains(QLatin1String("book")) ||
+                               lower.contains(QLatin1String("flow")) ||
+                               lower.contains(QLatin1String("portatile")));
+        dev.insert(QStringLiteral("deviceIcon"),
+                   isLaptop ? QStringLiteral("device-laptop") : QStringLiteral("device-desktop"));
+        dev.insert(QStringLiteral("osIcon"), osIcon);
+        dev.insert(QStringLiteral("batteryPercent"), isLaptop ? batt : -1);
+        dev.insert(QStringLiteral("acOnline"), ac);
+        dev.insert(QStringLiteral("ramGb"), ramGb);
+    };
+
+    for (const QVariant &v : m_trustedPeers) {
+        const QVariantMap tp = v.toMap();
+        if (tp.value(QStringLiteral("status")).toString() != QLatin1String("trusted")) continue;
+        const QString pid = tp.value(QStringLiteral("peerId")).toString();
+        if (!isValidPeerId(pid) || seenIds.contains(pid)) continue;
+        seenIds.append(pid);
+
+        const QVariantMap rp = findRemote(pid);
+        const QVariantMap dp = findDiscovered(pid);
+        const QString dname = peerDisplayName(pid);
+        QString subtitle;
+        if (!rp.isEmpty()) {
+            subtitle = QStringLiteral("%1 %2")
+                           .arg(rp.value(QStringLiteral("os")).toString(),
+                                rp.value(QStringLiteral("arch")).toString())
+                           .trimmed();
+        } else if (!dp.isEmpty()) {
+            subtitle = dp.value(QStringLiteral("address")).toString();
+        }
+
+        QVariantMap dev;
+        dev.insert(QStringLiteral("peerId"), pid);
+        dev.insert(QStringLiteral("name"), dname);
+        dev.insert(QStringLiteral("subtitle"), subtitle);
+        dev.insert(QStringLiteral("verified"), true);
+        dev.insert(QStringLiteral("fingerprint"), tp.value(QStringLiteral("fingerprint")).toString());
+        enrichDeviceEntry(dev, dname, rp);
+        m_peerDevices.append(dev);
+    }
+
+    for (const QVariant &v : m_remotePeers) {
+        const QVariantMap rp = v.toMap();
+        const QString pid = rp.value(QStringLiteral("peer")).toString();
+        if (!isValidPeerId(pid) || seenIds.contains(pid)) continue;
+        seenIds.append(pid);
+
+        const QString dname = peerDisplayName(pid);
+        QVariantMap dev;
+        dev.insert(QStringLiteral("peerId"), pid);
+        dev.insert(QStringLiteral("name"), dname);
+        dev.insert(QStringLiteral("subtitle"),
+                   QStringLiteral("%1 %2")
+                       .arg(rp.value(QStringLiteral("os")).toString(),
+                            rp.value(QStringLiteral("arch")).toString())
+                       .trimmed());
+        dev.insert(QStringLiteral("verified"),
+                   rp.value(QStringLiteral("originProven")).toBool() &&
+                   rp.value(QStringLiteral("trust")).toString() == QLatin1String("verified"));
+        enrichDeviceEntry(dev, dname, rp);
+        m_peerDevices.append(dev);
+    }
+
+    for (const QVariant &v : m_discoveredPeers) {
+        const QVariantMap dp = v.toMap();
+        const QString pid = dp.value(QStringLiteral("id")).toString();
+        if (!isValidPeerId(pid) || seenIds.contains(pid)) continue;
+        seenIds.append(pid);
+
+        const QString dname = peerDisplayName(pid);
+        QVariantMap dev;
+        dev.insert(QStringLiteral("peerId"), pid);
+        dev.insert(QStringLiteral("name"), dname);
+        dev.insert(QStringLiteral("subtitle"), dp.value(QStringLiteral("address")).toString());
+        dev.insert(QStringLiteral("verified"), false);
+        enrichDeviceEntry(dev, dname, QVariantMap{});
+        m_peerDevices.append(dev);
+    }
+}
+
 bool SynapseTouchSurfaceAdapter::refreshFleet() {
+    const QString savedError = m_lastError;
     m_remotePeers.clear();
     m_pendingTransfers.clear();
+    m_inboxMessages.clear();
+    m_trustedPeers.clear();
+    m_discoveredPeers.clear();
     m_verifiedPeerCount = 0;
+
+    QVariantMap idDoc;
+    if (runBackendJson({QStringLiteral("identity"), QStringLiteral("--format"),
+                        QStringLiteral("json")},
+                       &idDoc)) {
+        m_localPeerId = idDoc.value(QStringLiteral("peerId")).toString();
+        m_localFingerprint = idDoc.value(QStringLiteral("fingerprint")).toString();
+    }
+
+    QVariantMap devDoc;
+    if (runBackendJson({QStringLiteral("device"), QStringLiteral("--format"),
+                        QStringLiteral("json")},
+                       &devDoc)) {
+        const qint64 memKb = devDoc.value(QStringLiteral("memTotalKb")).toLongLong();
+        if (memKb > 0) {
+            devDoc.insert(QStringLiteral("ramGb"),
+                          static_cast<int>((memKb + 524288) / (1024 * 1024)));
+        }
+        const QVariant bv = devDoc.value(QStringLiteral("batteryPercent"));
+        const bool isLaptop = (!bv.isNull() && bv.isValid() && bv.toInt() >= 0);
+        devDoc.insert(QStringLiteral("deviceIcon"),
+                      isLaptop ? QStringLiteral("device-laptop") : QStringLiteral("device-desktop"));
+        m_localDevice = devDoc;
+    }
+
+    QVariantMap provDoc;
+    if (runBackendJson({QStringLiteral("providers"), QStringLiteral("--format"),
+                        QStringLiteral("json")},
+                       &provDoc)) {
+        m_providers = provDoc.value(QStringLiteral("providers")).toList();
+    }
+
+    QVariantMap trustDoc;
+    if (runBackendJson({QStringLiteral("trust"), QStringLiteral("list"),
+                        QStringLiteral("--format"), QStringLiteral("json")},
+                       &trustDoc)) {
+        m_trustedPeers = trustDoc.value(QStringLiteral("peers")).toList();
+    }
 
     QVariantMap peersDoc;
     if (runBackendJson({QStringLiteral("peers"), QStringLiteral("status"),
@@ -223,14 +820,124 @@ bool SynapseTouchSurfaceAdapter::refreshFleet() {
         }
     }
 
+    rebuildPeerDevices();
+
+    if (m_selectedPeerId.isEmpty() && !m_peerDevices.isEmpty()) {
+        m_selectedPeerId = m_peerDevices.first().toMap().value(QStringLiteral("peerId")).toString();
+        emit selectionChanged();
+    }
+
     QVariantMap trxDoc;
     if (runBackendJson({QStringLiteral("transfer"), QStringLiteral("pending"),
                         QStringLiteral("--format"), QStringLiteral("json")},
                        &trxDoc)) {
-        m_pendingTransfers = trxDoc.value(QStringLiteral("transfers")).toList();
+        const QVariantList rawList = trxDoc.value(QStringLiteral("transfers")).toList();
+        for (const QVariant &v : rawList) {
+            QVariantMap t = v.toMap();
+            t.insert(QStringLiteral("peerName"),
+                     peerDisplayName(t.value(QStringLiteral("peer")).toString()));
+            t.insert(QStringLiteral("sizeText"),
+                     formatBytes(t.value(QStringLiteral("bytes")).toLongLong()));
+            t.insert(QStringLiteral("iconKind"),
+                     fileIconKind(t.value(QStringLiteral("fileName")).toString(),
+                                  t.value(QStringLiteral("mime")).toString(), false));
+            m_pendingTransfers.append(t);
+        }
     }
 
+    QVariantMap msgDoc;
+    if (runBackendJson({QStringLiteral("messages"), QStringLiteral("--format"),
+                        QStringLiteral("json")},
+                       &msgDoc)) {
+        const QVariantList rawList = msgDoc.value(QStringLiteral("messages")).toList();
+        for (const QVariant &v : rawList) {
+            QVariantMap m = v.toMap();
+            m.insert(QStringLiteral("peerName"),
+                     peerDisplayName(m.value(QStringLiteral("peer")).toString()));
+            m_inboxMessages.append(m);
+        }
+    }
+
+    setError(savedError);
     emit fleetChanged();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::refreshSuite() {
+    const QString savedError = m_lastError;
+    m_handoffOffers.clear();
+    m_peerMediaReports.clear();
+    m_ringEvents.clear();
+
+    QVariantMap handoffDoc;
+    if (runBackendJson({QStringLiteral("handoff"), QStringLiteral("list"),
+                        QStringLiteral("--format"), QStringLiteral("json")},
+                       &handoffDoc)) {
+        const QVariantList rawList = handoffDoc.value(QStringLiteral("handoffs")).toList();
+        for (const QVariant &v : rawList) {
+            QVariantMap h = v.toMap();
+            h.insert(QStringLiteral("peerName"),
+                     peerDisplayName(h.value(QStringLiteral("peer")).toString()));
+            m_handoffOffers.append(h);
+        }
+    }
+
+    QVariantMap pmediaDoc;
+    if (runBackendJson({QStringLiteral("peers"), QStringLiteral("media"),
+                        QStringLiteral("--format"), QStringLiteral("json")},
+                       &pmediaDoc)) {
+        const QVariantList rawList = pmediaDoc.value(QStringLiteral("reports")).toList();
+        for (const QVariant &v : rawList) {
+            QVariantMap r = v.toMap();
+            r.insert(QStringLiteral("peerName"),
+                     peerDisplayName(r.value(QStringLiteral("peer")).toString()));
+            const QVariantList players = r.value(QStringLiteral("players")).toList();
+            if (!players.isEmpty()) {
+                const QVariantMap fp = players.first().toMap();
+                r.insert(QStringLiteral("primaryTitle"),
+                         fp.value(QStringLiteral("title")).toString());
+                r.insert(QStringLiteral("primaryArtist"),
+                         fp.value(QStringLiteral("artist")).toString());
+                r.insert(QStringLiteral("primaryStatus"),
+                         fp.value(QStringLiteral("playbackStatus")).toString());
+            }
+            m_peerMediaReports.append(r);
+        }
+    }
+
+    QVariantMap ringStatDoc;
+    if (runBackendJson({QStringLiteral("ring"), QStringLiteral("status"),
+                        QStringLiteral("--format"), QStringLiteral("json")},
+                       &ringStatDoc)) {
+        m_ringArmed = ringStatDoc.value(QStringLiteral("armed")).toBool();
+        m_ringRequireVerified = ringStatDoc.value(QStringLiteral("requireVerified")).toBool();
+        m_ringExpiresAt = ringStatDoc.value(QStringLiteral("expiresAt")).toLongLong();
+    }
+
+    QVariantMap ringListDoc;
+    if (runBackendJson({QStringLiteral("ring"), QStringLiteral("list"),
+                        QStringLiteral("--format"), QStringLiteral("json")},
+                       &ringListDoc)) {
+        const QVariantList rawList = ringListDoc.value(QStringLiteral("events")).toList();
+        for (const QVariant &v : rawList) {
+            QVariantMap ev = v.toMap();
+            ev.insert(QStringLiteral("peerName"),
+                      peerDisplayName(ev.value(QStringLiteral("peer")).toString()));
+            m_ringEvents.append(ev);
+        }
+    }
+
+    m_localMediaPlayers.clear();
+    QVariantMap localMediaDoc;
+    if (runBackendJson({QStringLiteral("media"), QStringLiteral("players"),
+                        QStringLiteral("--format"), QStringLiteral("json")},
+                       &localMediaDoc)) {
+        m_localMediaPlayers = localMediaDoc.value(QStringLiteral("players")).toList();
+    } else {
+        setError(savedError);
+    }
+
+    emit suiteChanged();
     return true;
 }
 
@@ -244,6 +951,7 @@ bool SynapseTouchSurfaceAdapter::refresh() {
     applyDisplayStatus(statusDoc);
     refreshDashboards(m_lastProcess, m_lastWindowTitle);
     refreshFleet();
+    refreshSuite();
     return true;
 }
 
@@ -335,4 +1043,587 @@ bool SynapseTouchSurfaceAdapter::resolveForContext(const QString &processName,
     m_lastProcess = processName;
     m_lastWindowTitle = windowTitle;
     return refreshDashboards(m_lastProcess, m_lastWindowTitle);
+}
+
+bool SynapseTouchSurfaceAdapter::sendClipboardToPeer(const QString &peerId, bool requireCrypto) {
+    if (!isValidPeerId(peerId)) {
+        setError(QStringLiteral("invalid-peer-id"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("clipboard"), QStringLiteral("send"),
+                        QStringLiteral("--peer"), peerId,
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (requireCrypto) args << QStringLiteral("--crypto");
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    setStatus(QStringLiteral("clipboard-sent"));
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::sendClipboardToEndpoint(const QString &host, int port,
+                                                         bool requireCrypto) {
+    if (!isValidHostLiteral(host, port)) {
+        setError(QStringLiteral("invalid-endpoint"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("clipboard"), QStringLiteral("send"),
+                        host, QString::number(port),
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (requireCrypto) args << QStringLiteral("--crypto");
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    setStatus(QStringLiteral("clipboard-sent"));
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::sendFileToPeer(const QString &peerId, const QString &filePath,
+                                                bool requireCrypto) {
+    if (!isValidPeerId(peerId)) {
+        setError(QStringLiteral("invalid-peer-id"));
+        return false;
+    }
+    QFileInfo fi(filePath);
+    if (!isAbsoluteCleanPath(filePath) || !fi.exists() || !fi.isFile()) {
+        setError(QStringLiteral("invalid-file-path"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("file"), QStringLiteral("send"),
+                        QStringLiteral("--peer"), peerId,
+                        QStringLiteral("--file"), filePath,
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (requireCrypto) args << QStringLiteral("--crypto");
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    setStatus(QStringLiteral("file-sent"));
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::sendFileToEndpoint(const QString &host, int port,
+                                                    const QString &filePath, bool requireCrypto) {
+    if (!isValidHostLiteral(host, port)) {
+        setError(QStringLiteral("invalid-endpoint"));
+        return false;
+    }
+    QFileInfo fi(filePath);
+    if (!isAbsoluteCleanPath(filePath) || !fi.exists() || !fi.isFile()) {
+        setError(QStringLiteral("invalid-file-path"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("file"), QStringLiteral("send"),
+                        host, QString::number(port),
+                        QStringLiteral("--file"), filePath,
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (requireCrypto) args << QStringLiteral("--crypto");
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    setStatus(QStringLiteral("file-sent"));
+    return true;
+}
+
+void SynapseTouchSurfaceAdapter::stageConfirmation(const QString &action, const QString &targetId,
+                                                   const QString &peer, const QString &trust,
+                                                   const QString &detail, const QString &fileName,
+                                                   bool openUri) {
+    m_confirmationPending = true;
+    m_confirmationAction = action;
+    m_confirmationTargetId = targetId;
+    m_confirmationPeer = peer;
+    m_confirmationTrust = trust.isEmpty() ? QStringLiteral("unattested") : trust;
+    m_confirmationDetail = detail;
+    m_confirmationFileName = fileName;
+    m_confirmationOpenUri = openUri;
+    setError(QString());
+    emit confirmationChanged();
+}
+
+void SynapseTouchSurfaceAdapter::clearConfirmation() {
+    if (!m_confirmationPending && m_confirmationAction.isEmpty()) return;
+    m_confirmationPending = false;
+    m_confirmationAction.clear();
+    m_confirmationTargetId.clear();
+    m_confirmationPeer.clear();
+    m_confirmationTrust.clear();
+    m_confirmationDetail.clear();
+    m_confirmationFileName.clear();
+    m_confirmationOpenUri = false;
+    emit confirmationChanged();
+}
+
+bool SynapseTouchSurfaceAdapter::stageTransferAccept(const QString &transferId) {
+    if (!isValidToken(transferId, QStringLiteral("transfer-"))) {
+        setError(QStringLiteral("invalid-transfer-id"));
+        return false;
+    }
+    for (const QVariant &v : m_pendingTransfers) {
+        const QVariantMap t = v.toMap();
+        if (t.value(QStringLiteral("id")).toString() == transferId) {
+            stageConfirmation(
+                QStringLiteral("transfer-accept"), transferId,
+                t.value(QStringLiteral("peer")).toString(),
+                t.value(QStringLiteral("trust")).toString(),
+                t.value(QStringLiteral("mime")).toString(),
+                t.value(QStringLiteral("fileName")).toString());
+            return true;
+        }
+    }
+    setError(QStringLiteral("unknown-transfer"));
+    return false;
+}
+
+bool SynapseTouchSurfaceAdapter::stageTransferSave(const QString &transferId,
+                                                   const QString &destinationPath) {
+    if (!isValidToken(transferId, QStringLiteral("transfer-"))) {
+        setError(QStringLiteral("invalid-transfer-id"));
+        return false;
+    }
+    const QString resolvedDest = destinationPath.trimmed().isEmpty()
+        ? defaultSavePathForTransfer(transferId)
+        : destinationPath.trimmed();
+    if (!isAbsoluteCleanPath(resolvedDest)) {
+        setError(QStringLiteral("invalid-destination-path"));
+        return false;
+    }
+    for (const QVariant &v : m_pendingTransfers) {
+        const QVariantMap t = v.toMap();
+        if (t.value(QStringLiteral("id")).toString() == transferId) {
+            stageConfirmation(
+                QStringLiteral("transfer-save"), transferId,
+                t.value(QStringLiteral("peer")).toString(),
+                t.value(QStringLiteral("trust")).toString(),
+                resolvedDest,
+                t.value(QStringLiteral("fileName")).toString());
+            return true;
+        }
+    }
+    setError(QStringLiteral("unknown-transfer"));
+    return false;
+}
+
+bool SynapseTouchSurfaceAdapter::stageMessageCopy(const QString &messageId) {
+    if (!isValidToken(messageId, QStringLiteral("message-"))) {
+        setError(QStringLiteral("invalid-message-id"));
+        return false;
+    }
+    for (const QVariant &v : m_inboxMessages) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("id")).toString() == messageId) {
+            stageConfirmation(
+                QStringLiteral("message-copy"), messageId,
+                m.value(QStringLiteral("peer")).toString(),
+                m.value(QStringLiteral("trust")).toString(),
+                m.value(QStringLiteral("title")).toString());
+            return true;
+        }
+    }
+    setError(QStringLiteral("unknown-message"));
+    return false;
+}
+
+bool SynapseTouchSurfaceAdapter::stageMessageDismiss(const QString &messageId) {
+    if (!isValidToken(messageId, QStringLiteral("message-"))) {
+        setError(QStringLiteral("invalid-message-id"));
+        return false;
+    }
+    for (const QVariant &v : m_inboxMessages) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("id")).toString() == messageId) {
+            stageConfirmation(
+                QStringLiteral("message-dismiss"), messageId,
+                m.value(QStringLiteral("peer")).toString(),
+                m.value(QStringLiteral("trust")).toString(),
+                m.value(QStringLiteral("title")).toString());
+            return true;
+        }
+    }
+    setError(QStringLiteral("unknown-message"));
+    return false;
+}
+
+bool SynapseTouchSurfaceAdapter::stageHandoffAccept(const QString &handoffId, bool openUri) {
+    if (!isValidToken(handoffId, QStringLiteral("handoff-"))) {
+        setError(QStringLiteral("invalid-handoff-id"));
+        return false;
+    }
+    for (const QVariant &v : m_handoffOffers) {
+        const QVariantMap h = v.toMap();
+        if (h.value(QStringLiteral("id")).toString() == handoffId) {
+            if (h.value(QStringLiteral("expired")).toBool()) {
+                setError(QStringLiteral("handoff-expired"));
+                return false;
+            }
+            stageConfirmation(
+                QStringLiteral("handoff-accept"), handoffId,
+                h.value(QStringLiteral("peer")).toString(),
+                h.value(QStringLiteral("trust")).toString(),
+                h.value(QStringLiteral("uri")).toString(),
+                h.value(QStringLiteral("title")).toString(),
+                openUri);
+            return true;
+        }
+    }
+    setError(QStringLiteral("unknown-handoff"));
+    return false;
+}
+
+void SynapseTouchSurfaceAdapter::cancelStagedAction() {
+    clearConfirmation();
+    setStatus(QStringLiteral("confirmation-cancelled"));
+}
+
+bool SynapseTouchSurfaceAdapter::confirmStagedAction() {
+    if (!m_confirmationPending) {
+        setError(QStringLiteral("no-confirmation-pending"));
+        return false;
+    }
+
+    QStringList args;
+    if (m_confirmationAction == QLatin1String("transfer-accept")) {
+        args = {QStringLiteral("transfer"), QStringLiteral("accept"), m_confirmationTargetId,
+                QStringLiteral("--format"), QStringLiteral("json")};
+    } else if (m_confirmationAction == QLatin1String("transfer-save")) {
+        if (!isAbsoluteCleanPath(m_confirmationDetail)) {
+            setError(QStringLiteral("invalid-destination-path"));
+            return false;
+        }
+        args = {QStringLiteral("transfer"), QStringLiteral("save"), m_confirmationTargetId,
+                QStringLiteral("--out"), m_confirmationDetail,
+                QStringLiteral("--format"), QStringLiteral("json")};
+    } else if (m_confirmationAction == QLatin1String("message-copy")) {
+        args = {QStringLiteral("message"), QStringLiteral("copy"), m_confirmationTargetId,
+                QStringLiteral("--format"), QStringLiteral("json")};
+    } else if (m_confirmationAction == QLatin1String("message-dismiss")) {
+        args = {QStringLiteral("message"), QStringLiteral("dismiss"), m_confirmationTargetId,
+                QStringLiteral("--format"), QStringLiteral("json")};
+    } else if (m_confirmationAction == QLatin1String("handoff-accept")) {
+        args = {QStringLiteral("handoff"), QStringLiteral("accept"), m_confirmationTargetId,
+                QStringLiteral("--format"), QStringLiteral("json")};
+        if (m_confirmationOpenUri) {
+            args << QStringLiteral("--open");
+        }
+    } else {
+        clearConfirmation();
+        setError(QStringLiteral("invalid-confirmation-action"));
+        return false;
+    }
+
+    const QString completedAction = m_confirmationAction;
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc, QByteArrayLiteral("y\n"))) {
+        clearConfirmation();
+        return false;
+    }
+    clearConfirmation();
+    setStatus(completedAction + QStringLiteral("-ok"));
+    refreshFleet();
+    refreshSuite();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::mediaCommand(const QString &playerId, const QString &action) {
+    if (!isValidPlayerId(playerId) || !isValidMediaAction(action)) {
+        setError(QStringLiteral("invalid-media-command"));
+        return false;
+    }
+    QVariantMap doc;
+    if (!runBackendJson({QStringLiteral("media"), QStringLiteral("command"),
+                         playerId, action,
+                         QStringLiteral("--format"), QStringLiteral("json")},
+                        &doc)) {
+        return false;
+    }
+    setStatus(QStringLiteral("media-command-ok"));
+    refreshSuite();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::sendMediaSnapshotToPeer(const QString &peerId,
+                                                         bool requireCrypto) {
+    if (!isValidPeerId(peerId)) {
+        setError(QStringLiteral("invalid-peer-id"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("media"), QStringLiteral("send"),
+                        QStringLiteral("--peer"), peerId,
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (requireCrypto) args << QStringLiteral("--crypto");
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    setStatus(QStringLiteral("media-snapshot-sent"));
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::sendMediaSnapshotToEndpoint(const QString &host, int port,
+                                                             bool requireCrypto) {
+    if (!isValidHostLiteral(host, port)) {
+        setError(QStringLiteral("invalid-endpoint"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("media"), QStringLiteral("send"),
+                        host, QString::number(port),
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (requireCrypto) args << QStringLiteral("--crypto");
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    setStatus(QStringLiteral("media-snapshot-sent"));
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::sendHandoffToPeer(const QString &peerId, const QString &appId,
+                                                   const QString &uri, const QString &title,
+                                                   int ttlSeconds, bool requireCrypto) {
+    if (!isValidPeerId(peerId)) {
+        setError(QStringLiteral("invalid-peer-id"));
+        return false;
+    }
+    if (!isValidAppId(appId) || !isAllowedHandoffUri(uri) ||
+        !isSafeBoundedText(title, 128) || ttlSeconds < 30 || ttlSeconds > 3600) {
+        setError(QStringLiteral("invalid-handoff-request"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("handoff"), QStringLiteral("send"),
+                        QStringLiteral("--peer"), peerId,
+                        QStringLiteral("--app"), appId,
+                        QStringLiteral("--uri"), uri,
+                        QStringLiteral("--ttl"), QString::number(ttlSeconds),
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (!title.isEmpty()) args << QStringLiteral("--title") << title;
+    if (requireCrypto) args << QStringLiteral("--crypto");
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    setStatus(QStringLiteral("handoff-sent"));
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::sendHandoffToEndpoint(const QString &host, int port,
+                                                       const QString &appId, const QString &uri,
+                                                       const QString &title, int ttlSeconds,
+                                                       bool requireCrypto) {
+    if (!isValidHostLiteral(host, port)) {
+        setError(QStringLiteral("invalid-endpoint"));
+        return false;
+    }
+    if (!isValidAppId(appId) || !isAllowedHandoffUri(uri) ||
+        !isSafeBoundedText(title, 128) || ttlSeconds < 30 || ttlSeconds > 3600) {
+        setError(QStringLiteral("invalid-handoff-request"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("handoff"), QStringLiteral("send"),
+                        host, QString::number(port),
+                        QStringLiteral("--app"), appId,
+                        QStringLiteral("--uri"), uri,
+                        QStringLiteral("--ttl"), QString::number(ttlSeconds),
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (!title.isEmpty()) args << QStringLiteral("--title") << title;
+    if (requireCrypto) args << QStringLiteral("--crypto");
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    setStatus(QStringLiteral("handoff-sent"));
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::dismissHandoff(const QString &handoffId) {
+    if (!isValidToken(handoffId, QStringLiteral("handoff-"))) {
+        setError(QStringLiteral("invalid-handoff-id"));
+        return false;
+    }
+    QVariantMap doc;
+    if (!runBackendJson({QStringLiteral("handoff"), QStringLiteral("dismiss"),
+                         handoffId, QStringLiteral("--format"), QStringLiteral("json")},
+                        &doc)) {
+        return false;
+    }
+    if (m_confirmationPending && m_confirmationTargetId == handoffId) {
+        clearConfirmation();
+    }
+    setStatus(QStringLiteral("handoff-dismissed"));
+    refreshSuite();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::armRing(int durationSeconds, bool requireVerified) {
+    if (durationSeconds < 60 || durationSeconds > 86400) {
+        setError(QStringLiteral("invalid-ring-duration"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("ring"), QStringLiteral("arm"),
+                        QStringLiteral("--duration"), QString::number(durationSeconds),
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (requireVerified) args << QStringLiteral("--require-verified");
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    m_ringArmed = doc.value(QStringLiteral("armed")).toBool();
+    m_ringRequireVerified = doc.value(QStringLiteral("requireVerified")).toBool();
+    m_ringExpiresAt = doc.value(QStringLiteral("expiresAt")).toLongLong();
+    setStatus(QStringLiteral("ring-armed"));
+    emit suiteChanged();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::disarmRing() {
+    QVariantMap doc;
+    if (!runBackendJson({QStringLiteral("ring"), QStringLiteral("disarm"),
+                         QStringLiteral("--format"), QStringLiteral("json")},
+                        &doc)) {
+        return false;
+    }
+    m_ringArmed = doc.value(QStringLiteral("armed")).toBool();
+    setStatus(QStringLiteral("ring-disarmed"));
+    emit suiteChanged();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::sendRingToPeer(const QString &peerId, const QString &note,
+                                                bool requireCrypto) {
+    if (!isValidPeerId(peerId) || !isSafeBoundedText(note, 160)) {
+        setError(QStringLiteral("invalid-ring-request"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("ring"), QStringLiteral("send"),
+                        QStringLiteral("--peer"), peerId,
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (!note.isEmpty()) args << QStringLiteral("--note") << note;
+    if (requireCrypto) args << QStringLiteral("--crypto");
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    setStatus(QStringLiteral("ring-sent"));
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::startInputShare(const QString &peerId, const QString &edge) {
+    if (!isValidPeerId(peerId) || !isValidInputEdge(edge)) {
+        setError(QStringLiteral("invalid-input-request"));
+        return false;
+    }
+    stopInputSession();
+    m_inputProc = new QProcess(this);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+    if (!m_stateDir.isEmpty()) env.insert(QStringLiteral("SYNAPSE_CONTINUITY_STATE_DIR"), m_stateDir);
+    if (!m_socketPath.isEmpty()) env.insert(QStringLiteral("SYNAPSE_CONTINUITY_SOCKET"), m_socketPath);
+    m_inputProc->setProcessEnvironment(env);
+    connect(m_inputProc, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
+        m_inputSessionMode.clear();
+        emit inputChanged();
+    });
+    m_inputProc->start(m_backendBinary,
+                       {QStringLiteral("input"), QStringLiteral("share"),
+                        QStringLiteral("--peer"), peerId,
+                        QStringLiteral("--edge"), edge,
+                        QStringLiteral("--lease-ms"), QStringLiteral("300000")});
+    if (!m_inputProc->waitForStarted(2000)) {
+        stopInputSession();
+        setError(QStringLiteral("backend-start-failed"));
+        return false;
+    }
+    m_inputSessionMode = QStringLiteral("share-") + edge;
+    setStatus(QStringLiteral("input-share-started"));
+    emit inputChanged();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::startInputReceive(const QString &peerId) {
+    if (!isValidPeerId(peerId)) {
+        setError(QStringLiteral("invalid-peer-id"));
+        return false;
+    }
+    stopInputSession();
+    m_inputProc = new QProcess(this);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+    if (!m_stateDir.isEmpty()) env.insert(QStringLiteral("SYNAPSE_CONTINUITY_STATE_DIR"), m_stateDir);
+    if (!m_socketPath.isEmpty()) env.insert(QStringLiteral("SYNAPSE_CONTINUITY_SOCKET"), m_socketPath);
+    m_inputProc->setProcessEnvironment(env);
+    connect(m_inputProc, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
+        m_inputSessionMode.clear();
+        emit inputChanged();
+    });
+    m_inputProc->start(m_backendBinary,
+                       {QStringLiteral("input"), QStringLiteral("receive"),
+                        QStringLiteral("--peer"), peerId,
+                        QStringLiteral("--lease-ms"), QStringLiteral("300000")});
+    if (!m_inputProc->waitForStarted(2000)) {
+        stopInputSession();
+        setError(QStringLiteral("backend-start-failed"));
+        return false;
+    }
+    m_inputSessionMode = QStringLiteral("receive");
+    setStatus(QStringLiteral("input-receive-started"));
+    emit inputChanged();
+    return true;
+}
+
+void SynapseTouchSurfaceAdapter::stopInputSession() {
+    if (!m_inputProc) return;
+    if (m_inputProc->state() != QProcess::NotRunning) {
+        m_inputProc->terminate();
+        if (!m_inputProc->waitForFinished(1500)) {
+            m_inputProc->kill();
+            m_inputProc->waitForFinished(500);
+        }
+    }
+    m_inputProc->deleteLater();
+    m_inputProc = nullptr;
+    m_inputSessionMode.clear();
+    setStatus(QStringLiteral("input-stopped"));
+    emit inputChanged();
+}
+
+bool SynapseTouchSurfaceAdapter::pairTrustedPeer(const QString &peerId, const QString &pubkeyHex,
+                                                 const QString &label) {
+    const QString cleanId = peerId.trimmed();
+    const QString cleanPub = pubkeyHex.trimmed().toLower();
+    const QString cleanLabel = label.trimmed();
+    if (!isValidPeerId(cleanId) || !isValidHexPubkey(cleanPub) ||
+        !isSafeBoundedText(cleanLabel, 64)) {
+        setError(QStringLiteral("invalid-pair-request"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("trust"), QStringLiteral("add"),
+                        QStringLiteral("--peer"), cleanId,
+                        QStringLiteral("--pubkey"), cleanPub,
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (!cleanLabel.isEmpty()) args << QStringLiteral("--label") << cleanLabel;
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    m_draftPairPeerId.clear();
+    m_draftPairPubkey.clear();
+    m_draftPairLabel.clear();
+    emit draftsChanged();
+    setStatus(QStringLiteral("peer-paired"));
+    refreshFleet();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::revokeTrustedPeer(const QString &peerId) {
+    if (!isValidPeerId(peerId)) {
+        setError(QStringLiteral("invalid-peer-id"));
+        return false;
+    }
+    QVariantMap doc;
+    if (!runBackendJson({QStringLiteral("trust"), QStringLiteral("revoke"),
+                         QStringLiteral("--peer"), peerId,
+                         QStringLiteral("--format"), QStringLiteral("json")},
+                        &doc)) {
+        return false;
+    }
+    setStatus(QStringLiteral("peer-revoked"));
+    refreshFleet();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::sendRingToEndpoint(const QString &host, int port,
+                                                    const QString &note, bool requireCrypto) {
+    if (!isValidHostLiteral(host, port) || !isSafeBoundedText(note, 160)) {
+        setError(QStringLiteral("invalid-ring-request"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("ring"), QStringLiteral("send"),
+                        host, QString::number(port),
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (!note.isEmpty()) args << QStringLiteral("--note") << note;
+    if (requireCrypto) args << QStringLiteral("--crypto");
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    setStatus(QStringLiteral("ring-sent"));
+    return true;
 }
