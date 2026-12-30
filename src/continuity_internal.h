@@ -20,6 +20,18 @@ _Static_assert(SYNAPSE_MDNS_API_MAJOR == 1U, "unsupported libsynapse-mdns API he
 
 #define CONTINUITY_PROVIDER_COUNT 4U
 #define CONTINUITY_CAPABILITY_COUNT 8U
+#define CONTINUITY_MEDIA_MAX_PLAYERS 16U
+#define CONTINUITY_MEDIA_MAX_DISCOVERED 256U
+#define CONTINUITY_MEDIA_SERVICE_LEN 256U
+#define CONTINUITY_MEDIA_PLAYER_ID_LEN 24U
+#define CONTINUITY_MEDIA_REQUEST_ID_LEN 40U
+#define CONTINUITY_MEDIA_ACTION_LEN 24U
+#define CONTINUITY_MEDIA_REASON_LEN 40U
+#define CONTINUITY_MEDIA_DESKTOP_LEN 128U
+#define CONTINUITY_MEDIA_STATUS_LEN 24U
+#define CONTINUITY_MEDIA_TITLE_LEN 512U
+#define CONTINUITY_MEDIA_ARTIST_COUNT 8U
+#define CONTINUITY_MEDIA_ARTIST_LEN 128U
 
 typedef enum {
     OUTPUT_TEXT = 0,
@@ -46,6 +58,42 @@ typedef struct {
 } continuity_capability;
 
 extern const continuity_capability continuity_capabilities[CONTINUITY_CAPABILITY_COUNT];
+
+typedef struct {
+    char id[CONTINUITY_MEDIA_PLAYER_ID_LEN];
+    char service[CONTINUITY_MEDIA_SERVICE_LEN];
+    char owner[CONTINUITY_MEDIA_SERVICE_LEN];
+    char desktop_entry[CONTINUITY_MEDIA_DESKTOP_LEN];
+    char playback_status[CONTINUITY_MEDIA_STATUS_LEN];
+    char title[CONTINUITY_MEDIA_TITLE_LEN];
+    char artists[CONTINUITY_MEDIA_ARTIST_COUNT][CONTINUITY_MEDIA_ARTIST_LEN];
+    size_t artist_count;
+    int can_control;
+    int can_play;
+    int can_pause;
+    int can_go_next;
+    int can_go_previous;
+    int can_seek;
+    bool metadata_truncated;
+} continuity_media_player;
+
+typedef struct {
+    bool available;
+    bool truncated;
+    char reason[32];
+    size_t count;
+    size_t omitted;
+    size_t skipped;
+    continuity_media_player players[CONTINUITY_MEDIA_MAX_PLAYERS];
+} continuity_media_inventory;
+
+typedef struct {
+    char request_id[CONTINUITY_MEDIA_REQUEST_ID_LEN];
+    char player_id[CONTINUITY_MEDIA_PLAYER_ID_LEN];
+    char action[CONTINUITY_MEDIA_ACTION_LEN];
+    bool accepted;
+    char reason[CONTINUITY_MEDIA_REASON_LEN];
+} continuity_media_command_result;
 
 #define CONTINUITY_STATE_MAX_PEERS 16U
 #define CONTINUITY_STATE_MAX_LEASES 32U
@@ -139,6 +187,8 @@ typedef struct {
     char mime[CONTINUITY_TRANSFER_MIME_LEN];
     uint64_t bytes;
     char path[SYNAPSE_PATH_MAX];
+    char file_name[256];
+    char sha256[65];
     /* A remote origin is never presented as verified. The peer transport
      * records origin_proven false with trust "unattested"; only an
      * authenticated transport may change either value. */
@@ -296,6 +346,10 @@ int continuity_clipboard_write(const char *mime, int payload_fd, uint64_t payloa
 int continuity_clipboard_read(const char *mime, int *payload_fd, uint64_t *len_out, char *mime_out,
                               size_t mime_cap, continuity_clipboard_status *out);
 int continuity_clipboard_load_file(const char *path, int *fd_out, uint64_t *len_out);
+int continuity_clipboard_payload_create(const void *payload, size_t length, int *fd_out,
+                                        uint64_t *len_out);
+int continuity_clipboard_write_bytes(const char *mime, const void *payload, size_t length,
+                                     continuity_clipboard_status *out);
 int continuity_clipboard_copy(int src, uint64_t len, int dst);
 int continuity_clipboard_loopback(continuity_clipboard_loopback_report *report);
 int continuity_print_clipboard_loopback(const continuity_clipboard_loopback_report *report, output_format format);
@@ -351,8 +405,13 @@ typedef struct {
 } continuity_native_peer_loopback_report;
 
 void continuity_inventory_probe(continuity_inventory *inventory);
+int continuity_media_probe(continuity_media_inventory *inventory);
+int continuity_media_command(const char *player_id, const char *action, int64_t argument,
+                             continuity_media_command_result *result);
 int continuity_parse_format(int argc, char **argv, int start, output_format *format);
 int continuity_print_status(const continuity_inventory *inventory, output_format format);
+int continuity_print_media_inventory(const continuity_media_inventory *inventory, output_format format);
+int continuity_print_media_command(const continuity_media_command_result *result, output_format format);
 int continuity_print_providers(const continuity_inventory *inventory, output_format format);
 int continuity_print_capabilities(output_format format);
 int continuity_peer_discover(continuity_peer_discovery *out);
@@ -384,18 +443,52 @@ int continuity_native_server_start_lan(int *listen_fd, uint16_t *port);
 int continuity_native_server_start_lan_port(int *listen_fd, uint16_t port);
 int continuity_native_server_start_loopback_port(int *listen_fd, uint16_t port);
 int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t peer_cap, char *mime_out, size_t mime_cap, int *payload_fd, uint64_t *len_out);
+int continuity_native_input_handshake_client(int peer, const char *local_peer_id,
+                                             const char *selected_peer_id,
+                                             char *declared_peer_id_out, size_t peer_cap);
+int continuity_native_input_handshake_server(int peer, const char *local_peer_id,
+                                             const char *selected_peer_id,
+                                             char *declared_peer_id_out, size_t peer_cap);
+int continuity_native_input_handshake_server_frame(
+    int peer, const continuity_frame *request, const char *local_peer_id,
+    const char *selected_peer_id, char *declared_peer_id_out, size_t peer_cap);
+typedef int (*continuity_native_input_request_handler)(
+    int peer, const continuity_frame *request, const char *declared_peer_id,
+    void *context);
+int continuity_native_peer_receive_dispatch(
+    int peer, char *peer_id_out, size_t peer_cap, char *mime_out,
+    size_t mime_cap, int *payload_fd, uint64_t *len_out,
+    continuity_native_input_request_handler input_handler, void *context,
+    bool *input_handled_out);
+int continuity_native_peer_receive_dispatch_meta(
+    int peer, char *peer_id_out, size_t peer_cap, char *mime_out,
+    size_t mime_cap, char *file_name_out, size_t fname_cap,
+    char *sha256_out, size_t sha_cap, int *payload_fd, uint64_t *len_out,
+    continuity_native_input_request_handler input_handler, void *context,
+    bool *input_handled_out);
 
 /* Which stage of the peer exchange failed, for explicit diagnostics. */
 const char *continuity_native_peer_last_reason(void);
 int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap, char *mime_out, size_t mime_cap, int *payload_fd, uint64_t *len_out);
 int continuity_native_client_connect(const char *host, uint16_t port, const char *peer_id, int *payload_fd, uint64_t *len_out);
 int continuity_native_client_send(const char *host, uint16_t port, const char *peer_id, const char *in_path, const char *mime);
+int continuity_native_client_send_fd(const char *host, uint16_t port, const char *peer_id,
+                                     int input_fd, uint64_t total_bytes, const char *mime,
+                                     const char *file_name, const char *sha256_hex);
 /* Resolve a discovered peer's advertised dial target and send to it, so a
  * caller names a peer instead of a host and a port. The resolved target is
  * reported back even when the dial fails, so a refusal stays attributable. */
 int continuity_native_send_to_peer(const char *peer_id, const char *in_path, const char *mime,
                                    char *address_out, size_t address_cap, uint16_t *port_out,
                                    char *reason, size_t reason_cap);
+int continuity_native_send_fd_to_peer(const char *peer_id, int input_fd, uint64_t total_bytes,
+                                      const char *mime, const char *file_name, const char *sha256_hex,
+                                      char *address_out, size_t address_cap, uint16_t *port_out,
+                                      char *reason, size_t reason_cap);
+int continuity_native_connect_to_peer(const char *peer_id, int *socket_out,
+                                      char *address_out, size_t address_cap,
+                                      uint16_t *port_out,
+                                      char *reason, size_t reason_cap);
 int continuity_native_peer_loopback(continuity_native_peer_loopback_report *report);
 int continuity_print_native_peer_loopback(const continuity_native_peer_loopback_report *report, output_format format);
 int continuity_print_peers_discovery(const continuity_peer_discovery *out, output_format format);
@@ -420,6 +513,10 @@ int continuity_state_add_transfer(continuity_state *state, const char *id, const
 int continuity_state_add_transfer_attested(continuity_state *state, const char *id, const char *peer,
                                            const char *mime, uint64_t bytes, const char *path,
                                            bool origin_proven, const char *trust);
+int continuity_state_add_transfer_meta(continuity_state *state, const char *id, const char *peer,
+                                       const char *mime, uint64_t bytes, const char *path,
+                                       const char *file_name, const char *sha256,
+                                       bool origin_proven, const char *trust);
 int continuity_state_find_transfer(const continuity_state *state, const char *id, continuity_transfer *out);
 /* Message queue: the same bounded, escaping-checked persistence as transfers.
  * A message is added with its origin honesty flags carried from the transport
@@ -497,6 +594,8 @@ int continuity_scan_number(const uint8_t *doc, size_t len, const char *key, char
  * notify-refused, notify-no-id. */
 int continuity_notify_present(const char *app_name, const char *icon, const char *summary,
                               const char *body, uint32_t *id_out, char *reason, size_t reason_cap);
+int continuity_notify_present_urgent(const char *app_name, const char *icon, const char *summary,
+                                     const char *body, uint32_t *id_out, char *reason, size_t reason_cap);
 
 /* A descriptor handed to the broker must be a bounded, write-sealed memfd.
  * Regular files, directories, sockets and pipes are refused. */

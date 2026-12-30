@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 
 #include "continuity_internal.h"
+#include "peer_suite.h"
 
 #include <synapse/core.h>
 
@@ -12,11 +13,13 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <limits.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <poll.h>
+#include <time.h>
 
 #ifdef __linux__
 #include <linux/memfd.h>
@@ -34,7 +37,8 @@
 #define CONTINUITY_ACCEPT_TIMEOUT_MS 10000
 #define CONTINUITY_FRAME_FLAG_FINAL 0x2U
 #define CONTINUITY_FRAME_FLAG_HAS_FD 0x1U
-#define CONTINUITY_ENVELOPE_MAX 512U
+#define CONTINUITY_ENVELOPE_MAX 1024U
+#define CONTINUITY_INPUT_HANDSHAKE_TIMEOUT_MS 2000U
 
 static int set_io_timeouts(int fd, int timeout_ms) {
     struct timeval tv;
@@ -246,6 +250,24 @@ static int envelope_find_string(const uint8_t *buf, size_t len, const char *key,
         return envelope_decode((const char *)buf + start, cursor - start, out, cap);
     }
     return -1;
+}
+
+static bool envelope_mentions_key(const uint8_t *buf, size_t len, const char *key) {
+    if (!buf || !key) return false;
+    char marker[64];
+    int marker_len = snprintf(marker, sizeof(marker), "\"%s\"", key);
+    if (marker_len <= 0 || (size_t)marker_len >= sizeof(marker) ||
+        (size_t)marker_len > len)
+        return false;
+    for (size_t i = 0; i <= len - (size_t)marker_len; i++) {
+        if (memcmp(buf + i, marker, (size_t)marker_len) != 0) continue;
+        size_t cursor = i + (size_t)marker_len;
+        while (cursor < len && (buf[cursor] == ' ' || buf[cursor] == '\t' ||
+                                buf[cursor] == '\n' || buf[cursor] == '\r'))
+            cursor++;
+        if (cursor < len && buf[cursor] == ':') return true;
+    }
+    return false;
 }
 
 static int envelope_find_uint(const uint8_t *buf, size_t len, const char *key, uint64_t *value) {
@@ -678,9 +700,20 @@ int continuity_native_server_start_lan_port(int *listen_fd, uint16_t port) {
     return 0;
 }
 
-int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap, char *mime_out, size_t mime_cap,
-                                   int *payload_fd, uint64_t *len_out) {
-    if (!peer_id_out || !mime_out || !payload_fd || !len_out) { peer_reason("invalid-output"); return -1; }
+static int native_peer_receive_internal(
+    int peer, char *peer_id_out, size_t peer_cap, char *mime_out,
+    size_t mime_cap, char *file_name_out, size_t fname_cap,
+    char *sha256_out, size_t sha_cap, int *payload_fd, uint64_t *len_out,
+    continuity_native_input_request_handler input_handler, void *context,
+    bool *input_handled_out) {
+    if (input_handled_out) *input_handled_out = false;
+    if (file_name_out && fname_cap > 0U) file_name_out[0] = '\0';
+    if (sha256_out && sha_cap > 0U) sha256_out[0] = '\0';
+    if (!peer_id_out || !mime_out || !payload_fd || !len_out) {
+        peer_reason("invalid-output");
+        return -1;
+    }
+    peer_reason("none");
     *payload_fd = -1;
     *len_out = 0;
     peer_id_out[0] = '\0';
@@ -706,6 +739,30 @@ int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap,
     /* The declared identifier is never trusted, but it must still be a
      * well-formed identifier before it is echoed, stored or shown. */
     if (!continuity_peer_id_valid(peer_id_out)) { peer_reason("handshake-charset"); goto fail; }
+    if (envelope_mentions_key(frame.payload, frame.length, "capability")) {
+        char capability[32] = {0};
+        bool input_v1 = envelope_find_string(frame.payload, frame.length,
+                                             "capability", capability,
+                                             sizeof(capability)) == 0 &&
+                        strcmp(capability, "input/v1") == 0;
+        if (!input_v1) {
+            peer_reason("unsupported-capability");
+            goto fail;
+        }
+        if (!input_handler) {
+            peer_reason("input-not-armed");
+            goto fail;
+        }
+        if (input_handler(peer, &frame, peer_id_out, context) == 0) {
+            if (input_handled_out) *input_handled_out = true;
+            free(storage);
+            free(chunk_buf);
+            return 0;
+        }
+        if (!g_peer_reason[0] || strcmp(g_peer_reason, "none") == 0)
+            peer_reason("input-handler-refused");
+        goto fail;
+    }
 
     char self_id[CONTINUITY_PEER_ID_LEN];
     if (continuity_machine_identity(self_id, sizeof(self_id)) != 0) { peer_reason("self-identity"); goto fail; }
@@ -726,6 +783,24 @@ int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap,
     if (!continuity_mime_valid(mime_out)) { peer_reason("meta-charset"); goto fail; }
     if (envelope_find_uint(frame.payload, frame.length, "bytes", &declared) != 0) { peer_reason("meta-bytes"); goto fail; }
     if (declared == 0 || declared > CONTINUITY_NATIVE_MAX_TRANSFER) { peer_reason("meta-size"); goto fail; }
+    char declared_fname[CONTINUITY_FILE_NAME_LEN] = "";
+    char declared_sha[CONTINUITY_SHA256_HEX_LEN] = "";
+    if (envelope_mentions_key(frame.payload, frame.length, "fileName")) {
+        if (envelope_find_string(frame.payload, frame.length, "fileName",
+                                 declared_fname, sizeof(declared_fname)) != 0 ||
+            !continuity_file_name_valid(declared_fname)) {
+            peer_reason("meta-filename");
+            goto fail;
+        }
+    }
+    if (envelope_mentions_key(frame.payload, frame.length, "sha256")) {
+        if (envelope_find_string(frame.payload, frame.length, "sha256",
+                                 declared_sha, sizeof(declared_sha)) != 0 ||
+            !continuity_sha256_hex_valid(declared_sha)) {
+            peer_reason("meta-sha256");
+            goto fail;
+        }
+    }
 
     int memfd = (int)syscall(SYS_memfd_create, "synapse-peer", MFD_ALLOW_SEALING);
     if (memfd < 0) { peer_reason("memfd"); goto fail; }
@@ -770,11 +845,26 @@ int continuity_native_peer_receive(int peer, char *peer_id_out, size_t peer_cap,
         peer_reason("short-stream");
         goto fail;
     }
+    char computed_sha[CONTINUITY_SHA256_HEX_LEN] = "";
+    if (continuity_fd_sha256_hex(memfd, received, computed_sha) != 0) {
+        close(memfd);
+        peer_reason("sha256-compute");
+        goto fail;
+    }
+    if (declared_sha[0] && strcmp(declared_sha, computed_sha) != 0) {
+        close(memfd);
+        peer_reason("sha256-mismatch");
+        goto fail;
+    }
     if (fcntl(memfd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK) != 0) {
         close(memfd);
         peer_reason("sealing");
         goto fail;
     }
+    if (file_name_out && fname_cap > 0U && declared_fname[0])
+        snprintf(file_name_out, fname_cap, "%s", declared_fname);
+    if (sha256_out && sha_cap > 0U)
+        snprintf(sha256_out, sha_cap, "%s", computed_sha);
     *payload_fd = memfd;
     *len_out = received;
     free(storage);
@@ -791,6 +881,444 @@ fail:
     return -1;
 }
 
+int continuity_native_peer_receive(
+    int peer, char *peer_id_out, size_t peer_cap, char *mime_out,
+    size_t mime_cap, int *payload_fd, uint64_t *len_out) {
+    return native_peer_receive_internal(peer, peer_id_out, peer_cap, mime_out,
+                                        mime_cap, NULL, 0U, NULL, 0U,
+                                        payload_fd, len_out,
+                                        NULL, NULL, NULL);
+}
+
+int continuity_native_peer_receive_dispatch(
+    int peer, char *peer_id_out, size_t peer_cap, char *mime_out,
+    size_t mime_cap, int *payload_fd, uint64_t *len_out,
+    continuity_native_input_request_handler input_handler, void *context,
+    bool *input_handled_out) {
+    if (!input_handled_out) {
+        peer_reason("invalid-output");
+        return -1;
+    }
+    return native_peer_receive_internal(peer, peer_id_out, peer_cap, mime_out,
+                                        mime_cap, NULL, 0U, NULL, 0U,
+                                        payload_fd, len_out,
+                                        input_handler, context, input_handled_out);
+}
+
+int continuity_native_peer_receive_dispatch_meta(
+    int peer, char *peer_id_out, size_t peer_cap, char *mime_out,
+    size_t mime_cap, char *file_name_out, size_t fname_cap,
+    char *sha256_out, size_t sha_cap, int *payload_fd, uint64_t *len_out,
+    continuity_native_input_request_handler input_handler, void *context,
+    bool *input_handled_out) {
+    if (!input_handled_out) {
+        peer_reason("invalid-output");
+        return -1;
+    }
+    return native_peer_receive_internal(peer, peer_id_out, peer_cap, mime_out,
+                                        mime_cap, file_name_out, fname_cap,
+                                        sha256_out, sha_cap,
+                                        payload_fd, len_out,
+                                        input_handler, context, input_handled_out);
+}
+
+static int input_handshake_build(char *out, size_t cap, const char *peer_id,
+                                 const char *capability) {
+    if (!out || cap == 0 || !continuity_peer_id_valid(peer_id) || !capability) return -1;
+    char *document = NULL;
+    size_t document_len = 0;
+    FILE *stream = open_memstream(&document, &document_len);
+    if (!stream) return -1;
+    fputc('{', stream);
+    synapse_json_string(stream, "peerId");
+    fputc(':', stream);
+    synapse_json_string(stream, peer_id);
+    fprintf(stream, ",\"version\":%u,", (unsigned)CONTINUITY_IPC_VERSION);
+    synapse_json_string(stream, "capability");
+    fputc(':', stream);
+    synapse_json_string(stream, capability);
+    fputc('}', stream);
+    if (fclose(stream) != 0 || !document) {
+        free(document);
+        return -1;
+    }
+    int result = -1;
+    if (document_len < cap) {
+        memcpy(out, document, document_len);
+        out[document_len] = '\0';
+        result = 0;
+    }
+    free(document);
+    return result;
+}
+
+static int input_handshake_deadline(uint64_t *deadline_out) {
+    if (!deadline_out) return -1;
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 || now.tv_sec < 0) return -1;
+    uint64_t now_ms = (uint64_t)now.tv_sec * 1000U +
+                      (uint64_t)now.tv_nsec / 1000000U;
+    if (now_ms > UINT64_MAX - CONTINUITY_INPUT_HANDSHAKE_TIMEOUT_MS) return -1;
+    *deadline_out = now_ms + CONTINUITY_INPUT_HANDSHAKE_TIMEOUT_MS;
+    return 0;
+}
+
+static int input_handshake_wait_until(int fd, short events, uint64_t deadline_ms) {
+    for (;;) {
+        struct timespec now;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 || now.tv_sec < 0) return -1;
+        uint64_t now_ms = (uint64_t)now.tv_sec * 1000U +
+                          (uint64_t)now.tv_nsec / 1000000U;
+        if (now_ms >= deadline_ms) {
+            errno = ETIMEDOUT;
+            return -1;
+        }
+        uint64_t remaining = deadline_ms - now_ms;
+        int timeout_ms = remaining > (uint64_t)INT_MAX ? INT_MAX : (int)remaining;
+        struct pollfd descriptor = {.fd = fd, .events = events, .revents = 0};
+        int result = poll(&descriptor, 1, timeout_ms);
+        if (result < 0 && errno == EINTR) continue;
+        if (result == 0) {
+            errno = ETIMEDOUT;
+            return -1;
+        }
+        if (result < 0 || (descriptor.revents & POLLNVAL)) return -1;
+        if (descriptor.revents & events) return 0;
+        if (descriptor.revents & (POLLERR | POLLHUP)) return 0;
+        errno = EIO;
+        return -1;
+    }
+}
+
+static int input_handshake_read_until(int fd, uint8_t *buffer, size_t length,
+                                      uint64_t deadline_ms) {
+    size_t offset = 0;
+    while (offset < length) {
+        ssize_t count = recv(fd, buffer + offset, length - offset, MSG_DONTWAIT);
+        if (count > 0) {
+            offset += (size_t)count;
+            continue;
+        }
+        if (count == 0) {
+            errno = ECONNRESET;
+            return -1;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            if (input_handshake_wait_until(fd, POLLIN, deadline_ms) == 0) continue;
+        }
+        return -1;
+    }
+    return 0;
+}
+
+static int input_handshake_write_until(int fd, const uint8_t *buffer, size_t length,
+                                       uint64_t deadline_ms) {
+    size_t offset = 0;
+    while (offset < length) {
+        ssize_t count = send(fd, buffer + offset, length - offset,
+                             MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (count > 0) {
+            offset += (size_t)count;
+            continue;
+        }
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (input_handshake_wait_until(fd, POLLOUT, deadline_ms) == 0) continue;
+        }
+        return -1;
+    }
+    return 0;
+}
+
+static int input_handshake_send(int peer, uint8_t type, const char *document) {
+    if (peer < 0 || !document) return -1;
+    size_t document_len = strlen(document);
+    uint8_t wire[CONTINUITY_FRAME_HEADER + CONTINUITY_FRAME_MAX_PAYLOAD];
+    continuity_frame frame = {
+        .type = type,
+        .flags = 0,
+        .seq = 1U,
+        .length = (uint32_t)document_len,
+        .payload = (const uint8_t *)document,
+    };
+    size_t wire_len = 0;
+    if (document_len > CONTINUITY_FRAME_MAX_PAYLOAD ||
+        continuity_frame_encode(&frame, wire, sizeof(wire), &wire_len) != 0)
+        return -1;
+    uint64_t deadline = 0;
+    if (input_handshake_deadline(&deadline) != 0) return -1;
+    return input_handshake_write_until(peer, wire, wire_len, deadline);
+}
+
+static int input_handshake_recv_frame(int peer, continuity_frame *frame,
+                                      uint8_t *wire, size_t wire_cap) {
+    if (peer < 0 || !frame || !wire || wire_cap < CONTINUITY_FRAME_HEADER)
+        return -1;
+    uint64_t deadline = 0;
+    if (input_handshake_deadline(&deadline) != 0) return -1;
+    if (input_handshake_read_until(peer, wire, CONTINUITY_FRAME_HEADER, deadline) != 0)
+        return -1;
+    uint32_t payload_len = (uint32_t)wire[12] | ((uint32_t)wire[13] << 8) |
+                          ((uint32_t)wire[14] << 16) | ((uint32_t)wire[15] << 24);
+    if (payload_len > CONTINUITY_FRAME_MAX_PAYLOAD ||
+        CONTINUITY_FRAME_HEADER + (size_t)payload_len > wire_cap)
+        return -1;
+    if (input_handshake_read_until(peer, wire + CONTINUITY_FRAME_HEADER,
+                                   payload_len, deadline) != 0)
+        return -1;
+    return continuity_frame_decode(wire, CONTINUITY_FRAME_HEADER + payload_len, frame);
+}
+
+static void input_handshake_skip_space(const uint8_t *document, size_t length,
+                                       size_t *cursor) {
+    while (*cursor < length &&
+           (document[*cursor] == ' ' || document[*cursor] == '\t' ||
+            document[*cursor] == '\n' || document[*cursor] == '\r'))
+        (*cursor)++;
+}
+
+static int input_handshake_string(const uint8_t *document, size_t length,
+                                  size_t *cursor, char *out, size_t out_cap) {
+    if (*cursor >= length || document[(*cursor)++] != '"' || !out || out_cap == 0)
+        return -1;
+    size_t written = 0;
+    while (*cursor < length) {
+        uint8_t ch = document[(*cursor)++];
+        if (ch == '"') {
+            out[written] = '\0';
+            return 0;
+        }
+        if (ch < 0x20U || ch > 0x7EU || ch == '\\' || written + 1U >= out_cap)
+            return -1;
+        out[written++] = (char)ch;
+    }
+    return -1;
+}
+
+static int input_handshake_document_parse(
+    const uint8_t *document, size_t length, char *peer_id, size_t peer_cap,
+    char *capability, size_t capability_cap, uint64_t *version) {
+    if (!document || !peer_id || peer_cap == 0 || !capability ||
+        capability_cap == 0 || !version)
+        return -1;
+    size_t cursor = 0;
+    unsigned fields = 0;
+    input_handshake_skip_space(document, length, &cursor);
+    if (cursor >= length || document[cursor++] != '{') return -1;
+    for (;;) {
+        char key[16] = {0};
+        input_handshake_skip_space(document, length, &cursor);
+        if (input_handshake_string(document, length, &cursor, key, sizeof(key)) != 0)
+            return -1;
+        input_handshake_skip_space(document, length, &cursor);
+        if (cursor >= length || document[cursor++] != ':') return -1;
+        input_handshake_skip_space(document, length, &cursor);
+
+        unsigned field = 0;
+        if (strcmp(key, "peerId") == 0) {
+            field = 1U;
+            if (input_handshake_string(document, length, &cursor, peer_id, peer_cap) != 0)
+                return -1;
+        } else if (strcmp(key, "capability") == 0) {
+            field = 2U;
+            if (input_handshake_string(document, length, &cursor, capability,
+                                       capability_cap) != 0)
+                return -1;
+        } else if (strcmp(key, "version") == 0) {
+            field = 4U;
+            if (cursor >= length || document[cursor] < '0' || document[cursor] > '9')
+                return -1;
+            uint64_t parsed = 0;
+            size_t digits = 0;
+            while (cursor < length && document[cursor] >= '0' && document[cursor] <= '9') {
+                uint64_t digit = (uint64_t)(document[cursor++] - '0');
+                if (parsed > (UINT64_MAX - digit) / 10U) return -1;
+                parsed = parsed * 10U + digit;
+                digits++;
+            }
+            if (digits > 1U && document[cursor - digits] == '0') return -1;
+            *version = parsed;
+        } else {
+            return -1;
+        }
+        if ((fields & field) != 0) return -1;
+        fields |= field;
+
+        input_handshake_skip_space(document, length, &cursor);
+        if (cursor < length && document[cursor] == ',') {
+            cursor++;
+            continue;
+        }
+        if (cursor < length && document[cursor] == '}') {
+            cursor++;
+            break;
+        }
+        return -1;
+    }
+    input_handshake_skip_space(document, length, &cursor);
+    return cursor == length && fields == 7U ? 0 : -1;
+}
+
+static int input_handshake_receive(int peer, uint8_t expected_type,
+                                   char *peer_id, size_t peer_cap,
+                                   char *capability, size_t capability_cap,
+                                   uint64_t *version) {
+    size_t wire_cap = CONTINUITY_FRAME_HEADER + CONTINUITY_FRAME_MAX_PAYLOAD;
+    uint8_t *storage = malloc(wire_cap);
+    if (!storage) {
+        peer_reason("input-no-memory");
+        return -1;
+    }
+    continuity_frame frame;
+    if (input_handshake_recv_frame(peer, &frame, storage, wire_cap) != 0) {
+        peer_reason("input-handshake-frame");
+        free(storage);
+        return -1;
+    }
+    uint64_t remote_version = 0;
+    if (frame.type != expected_type || frame.flags != 0 || frame.seq != 1U ||
+        frame.length == 0 ||
+        input_handshake_document_parse(frame.payload, frame.length, peer_id, peer_cap,
+                                       capability, capability_cap, &remote_version) != 0 ||
+        !continuity_peer_id_valid(peer_id)) {
+        peer_reason("input-handshake-fields");
+        free(storage);
+        return -1;
+    }
+    free(storage);
+    *version = remote_version;
+    return 0;
+}
+
+int continuity_native_input_handshake_client(int peer, const char *local_peer_id,
+                                             const char *selected_peer_id,
+                                             char *declared_peer_id_out, size_t peer_cap) {
+    peer_reason("none");
+    if (peer < 0 || !continuity_peer_id_valid(local_peer_id) ||
+        !continuity_peer_id_valid(selected_peer_id) || !declared_peer_id_out ||
+        peer_cap < CONTINUITY_PEER_ID_LEN ||
+        strcmp(local_peer_id, selected_peer_id) == 0) {
+        peer_reason("input-args");
+        return -1;
+    }
+    declared_peer_id_out[0] = '\0';
+
+    char envelope[CONTINUITY_ENVELOPE_MAX];
+    if (input_handshake_build(envelope, sizeof(envelope), local_peer_id, "input/v1") != 0 ||
+        input_handshake_send(peer, CONTINUITY_MSG_REQUEST, envelope) != 0) {
+        peer_reason("input-handshake-send");
+        return -1;
+    }
+    char remote_peer_id[CONTINUITY_PEER_ID_LEN] = {0};
+    char capability[32] = {0};
+    uint64_t version = 0;
+    if (input_handshake_receive(peer, CONTINUITY_MSG_RESPONSE, remote_peer_id,
+                                sizeof(remote_peer_id), capability, sizeof(capability),
+                                &version) != 0)
+        return -1;
+    if (version != CONTINUITY_IPC_VERSION || strcmp(capability, "input/v1") != 0) {
+        peer_reason("input-cap-refused");
+        return -1;
+    }
+    if (strcmp(remote_peer_id, selected_peer_id) != 0) {
+        peer_reason("input-peer-mismatch");
+        return -1;
+    }
+    snprintf(declared_peer_id_out, peer_cap, "%s", remote_peer_id);
+    peer_reason("none");
+    return 0;
+}
+
+static int input_handshake_server_frame_impl(
+    int peer, const continuity_frame *request, const char *local_peer_id,
+    const char *selected_peer_id, char *declared_peer_id_out, size_t peer_cap) {
+    peer_reason("none");
+    if (peer < 0 || !request || !continuity_peer_id_valid(local_peer_id) ||
+        !continuity_peer_id_valid(selected_peer_id) || !declared_peer_id_out ||
+        peer_cap < CONTINUITY_PEER_ID_LEN ||
+        strcmp(local_peer_id, selected_peer_id) == 0) {
+        peer_reason("input-args");
+        return -1;
+    }
+    declared_peer_id_out[0] = '\0';
+
+    char remote_peer_id[CONTINUITY_PEER_ID_LEN] = {0};
+    char capability[32] = {0};
+    uint64_t version = 0;
+    if (request->type != CONTINUITY_MSG_REQUEST || request->flags != 0 ||
+        request->seq != 1U || request->length == 0 ||
+        input_handshake_document_parse(request->payload, request->length,
+                                       remote_peer_id, sizeof(remote_peer_id),
+                                       capability, sizeof(capability), &version) != 0 ||
+        !continuity_peer_id_valid(remote_peer_id)) {
+        peer_reason("input-handshake-fields");
+        return -1;
+    }
+    if (version != CONTINUITY_IPC_VERSION || strcmp(capability, "input/v1") != 0) {
+        peer_reason("input-cap-refused");
+        return -1;
+    }
+
+    const char *response_capability = "input/v1";
+    bool selected = strcmp(remote_peer_id, selected_peer_id) == 0;
+    if (!selected) response_capability = "input/refused";
+    char envelope[CONTINUITY_ENVELOPE_MAX];
+    if (input_handshake_build(envelope, sizeof(envelope), local_peer_id,
+                              response_capability) != 0 ||
+        input_handshake_send(peer, CONTINUITY_MSG_RESPONSE, envelope) != 0) {
+        peer_reason("input-handshake-reply");
+        return -1;
+    }
+    if (!selected) {
+        peer_reason("input-peer-mismatch");
+        return -1;
+    }
+    snprintf(declared_peer_id_out, peer_cap, "%s", remote_peer_id);
+    peer_reason("none");
+    return 0;
+}
+
+int continuity_native_input_handshake_server_frame(
+    int peer, const continuity_frame *request, const char *local_peer_id,
+    const char *selected_peer_id, char *declared_peer_id_out, size_t peer_cap) {
+    return input_handshake_server_frame_impl(peer, request, local_peer_id,
+                                             selected_peer_id,
+                                             declared_peer_id_out, peer_cap);
+}
+
+int continuity_native_input_handshake_server(int peer, const char *local_peer_id,
+                                             const char *selected_peer_id,
+                                             char *declared_peer_id_out, size_t peer_cap) {
+    peer_reason("none");
+    if (peer < 0 || !continuity_peer_id_valid(local_peer_id) ||
+        !continuity_peer_id_valid(selected_peer_id) || !declared_peer_id_out ||
+        peer_cap < CONTINUITY_PEER_ID_LEN ||
+        strcmp(local_peer_id, selected_peer_id) == 0) {
+        peer_reason("input-args");
+        return -1;
+    }
+    declared_peer_id_out[0] = '\0';
+
+    size_t wire_cap = CONTINUITY_FRAME_HEADER + CONTINUITY_FRAME_MAX_PAYLOAD;
+    uint8_t *storage = malloc(wire_cap);
+    if (!storage) {
+        peer_reason("input-no-memory");
+        return -1;
+    }
+    continuity_frame request = {0};
+    if (input_handshake_recv_frame(peer, &request, storage, wire_cap) != 0) {
+        peer_reason("input-handshake-frame");
+        free(storage);
+        return -1;
+    }
+    int result = input_handshake_server_frame_impl(
+        peer, &request, local_peer_id, selected_peer_id,
+        declared_peer_id_out, peer_cap);
+    free(storage);
+    return result;
+}
+
 int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t peer_cap, char *mime_out, size_t mime_cap,
                                     int *payload_fd, uint64_t *len_out) {
     if (wait_fd(listen_fd, POLLIN, CONTINUITY_ACCEPT_TIMEOUT_MS) != 0) { peer_reason("accept-timeout"); return -1; }
@@ -801,44 +1329,190 @@ int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t pee
     return rc;
 }
 
-int continuity_native_client_send(const char *host, uint16_t port, const char *peer_id, const char *in_path,
-                                  const char *mime) {
-    /* peer_id may be NULL: the caller then declares this machine's identity. */
-    if (!host || !in_path || !mime || !*mime) return -1;
-    /* The reason is a global because a remote peer drives these stages, so it
-     * must be reset here rather than inherited from the last operation: a
-     * stale "connection-refused" from an earlier send would otherwise be
-     * reported against a failure that never reached the network. */
+int continuity_native_client_send_fd(const char *host, uint16_t port, const char *peer_id,
+                                     int input_fd, uint64_t total, const char *mime,
+                                     const char *file_name, const char *sha256_hex) {
+    if (!host || input_fd < 0 || !mime || !*mime) return -1;
     peer_reason("none");
-    /* A discovered peer may advertise an IPv6 literal, including a link-local
-     * one, so both families are dialled. The caller names an address, never a
-     * hostname: a name would be a second, unauthenticated resolution step. */
+    if (total == 0U || total > CONTINUITY_NATIVE_MAX_TRANSFER) {
+        peer_reason("input-size-invalid");
+        return -1;
+    }
+    if (file_name && file_name[0] && !continuity_file_name_valid(file_name)) {
+        peer_reason("invalid-filename");
+        return -1;
+    }
+    if (sha256_hex && sha256_hex[0] && !continuity_sha256_hex_valid(sha256_hex)) {
+        peer_reason("invalid-sha256");
+        return -1;
+    }
+    if (lseek(input_fd, 0, SEEK_SET) < 0) {
+        peer_reason("input-lseek");
+        return -1;
+    }
+
     union {
         struct sockaddr_in v4;
         struct sockaddr_in6 v6;
     } addr;
     memset(&addr, 0, sizeof(addr));
     socklen_t addr_len = 0;
+    int family = AF_INET;
     if (inet_pton(AF_INET, host, &addr.v4.sin_addr) == 1) {
         addr.v4.sin_family = AF_INET;
         addr.v4.sin_port = htons(port);
         addr_len = sizeof(addr.v4);
+        family = AF_INET;
     } else if (inet_pton(AF_INET6, host, &addr.v6.sin6_addr) == 1) {
         addr.v6.sin6_family = AF_INET6;
         addr.v6.sin6_port = htons(port);
         addr_len = sizeof(addr.v6);
+        family = AF_INET6;
     } else {
         peer_reason("invalid-address");
         return -1;
     }
     if (port == 0) { peer_reason("invalid-port"); return -1; }
 
-    /* Snapshot the baseline so a stage named by connect_bounded is not
-     * relabelled as a generic connect failure. */
     char reason_before[24];
     snprintf(reason_before, sizeof(reason_before), "%s", continuity_native_peer_last_reason());
 
-    int input_fd = open(in_path, O_RDONLY);
+    int c = socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (c < 0) {
+        peer_reason("socket-failed");
+        return -1;
+    }
+    if (connect_bounded(c, (struct sockaddr *)&addr, addr_len, CONTINUITY_IO_TIMEOUT_MS) != 0) {
+        close(c);
+        if (strcmp(continuity_native_peer_last_reason(), reason_before) == 0)
+            peer_reason("connect-failed");
+        return -1;
+    }
+    set_io_timeouts(c, CONTINUITY_IO_TIMEOUT_MS);
+
+    char self_id[CONTINUITY_PEER_ID_LEN];
+    if (continuity_machine_identity(self_id, sizeof(self_id)) != 0) {
+        close(c);
+        return -1;
+    }
+    const char *declared = self_id;
+    if (peer_id && continuity_peer_id_valid(peer_id)) declared = peer_id;
+
+    char envelope[CONTINUITY_ENVELOPE_MAX];
+    if (envelope_build(envelope, sizeof(envelope), "peerId", declared,
+                       (uint64_t)CONTINUITY_IPC_VERSION, "version") != 0) {
+        peer_reason("handshake-build");
+        close(c);
+        return -1;
+    }
+    if (send_envelope(c, CONTINUITY_MSG_REQUEST, 1, false, envelope, strlen(envelope)) != 0) {
+        peer_reason("handshake-send");
+        close(c);
+        return -1;
+    }
+
+    uint8_t *storage = malloc(CONTINUITY_FRAME_MAX_PAYLOAD);
+    continuity_frame frame;
+    if (!storage) {
+        peer_reason("no-memory");
+        close(c);
+        return -1;
+    }
+    if (recv_envelope(c, &frame, storage, CONTINUITY_FRAME_MAX_PAYLOAD) != 0) {
+        peer_reason(errno == EAGAIN || errno == ETIMEDOUT ? "handshake-timeout" : "peer-refused");
+        free(storage);
+        close(c);
+        return -1;
+    }
+    if (frame.type != CONTINUITY_MSG_RESPONSE) {
+        peer_reason("handshake-type");
+        free(storage);
+        close(c);
+        return -1;
+    }
+    free(storage);
+
+    char meta[CONTINUITY_ENVELOPE_MAX];
+    char *mem = NULL;
+    size_t mem_len = 0;
+    FILE *stream = open_memstream(&mem, &mem_len);
+    if (!stream) {
+        close(c);
+        return -1;
+    }
+    fputc('{', stream);
+    synapse_json_string(stream, "mime");
+    fputc(':', stream);
+    synapse_json_string(stream, mime);
+    fputs(",\"bytes\":", stream);
+    fprintf(stream, "%llu", (unsigned long long)total);
+    if (file_name && file_name[0]) {
+        fputc(',', stream);
+        synapse_json_string(stream, "fileName");
+        fputc(':', stream);
+        synapse_json_string(stream, file_name);
+    }
+    if (sha256_hex && sha256_hex[0]) {
+        fputc(',', stream);
+        synapse_json_string(stream, "sha256");
+        fputc(':', stream);
+        synapse_json_string(stream, sha256_hex);
+    }
+    fputc('}', stream);
+    if (fclose(stream) != 0 || !mem || mem_len >= sizeof(meta)) {
+        free(mem);
+        close(c);
+        return -1;
+    }
+    memcpy(meta, mem, mem_len);
+    meta[mem_len] = '\0';
+    free(mem);
+    if (send_envelope(c, CONTINUITY_MSG_REQUEST, 2, false, meta, strlen(meta)) != 0) {
+        close(c);
+        return -1;
+    }
+
+    uint8_t *chunk = malloc(CONTINUITY_FRAME_MAX_PAYLOAD);
+    if (!chunk) {
+        close(c);
+        return -1;
+    }
+    uint64_t sent = 0;
+    uint32_t seq = 3;
+    for (;;) {
+        ssize_t n = read(input_fd, chunk, CONTINUITY_FRAME_MAX_PAYLOAD);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            free(chunk);
+            close(c);
+            return -1;
+        }
+        bool final = (uint64_t)sent + (uint64_t)n >= total;
+        if (n == 0 && !final) {
+            free(chunk);
+            close(c);
+            return -1;
+        }
+        if (n > 0) {
+            if (send_envelope(c, CONTINUITY_MSG_REQUEST, seq++, final, chunk, (size_t)n) != 0) {
+                free(chunk);
+                close(c);
+                return -1;
+            }
+            sent += (uint64_t)n;
+        }
+        if (final) break;
+    }
+    free(chunk);
+    close(c);
+    return sent == total ? 0 : -1;
+}
+
+int continuity_native_client_send(const char *host, uint16_t port, const char *peer_id, const char *in_path,
+                                  const char *mime) {
+    if (!host || !in_path || !mime || !*mime) return -1;
+    peer_reason("none");
+    int input_fd = open(in_path, O_RDONLY | O_CLOEXEC);
     if (input_fd < 0) { peer_reason("input-unreadable"); return -1; }
     struct stat info;
     if (fstat(input_fd, &info) != 0 || !S_ISREG(info.st_mode)) {
@@ -852,158 +1526,20 @@ int continuity_native_client_send(const char *host, uint16_t port, const char *p
         return -1;
     }
     uint64_t total = (uint64_t)info.st_size;
-
-    int c = socket(AF_INET, SOCK_STREAM, 0);
-    if (c < 0) {
+    char sha256[CONTINUITY_SHA256_HEX_LEN] = "";
+    char fname[CONTINUITY_FILE_NAME_LEN] = "";
+    if (continuity_fd_sha256_hex(input_fd, total, sha256) != 0) {
         close(input_fd);
-        peer_reason("socket-failed");
+        peer_reason("sha256-compute");
         return -1;
     }
-    if (connect_bounded(c, (struct sockaddr *)&addr, addr_len, CONTINUITY_IO_TIMEOUT_MS) != 0) {
-        close(input_fd);
-        close(c);
-        /* connect_bounded already names the stage it failed at. Only set a
-         * reason here if it did not, so a refused connection is not relabelled
-         * as a generic failure. */
-        if (strcmp(continuity_native_peer_last_reason(), reason_before) == 0)
-            peer_reason("connect-failed");
-        return -1;
+    if (strncmp(mime, "application/x-synapse-", 22) != 0) {
+        (void)continuity_file_basename_sanitize(in_path, fname, sizeof(fname));
     }
-    set_io_timeouts(c, CONTINUITY_IO_TIMEOUT_MS);
-
-    char self_id[CONTINUITY_PEER_ID_LEN];
-    if (continuity_machine_identity(self_id, sizeof(self_id)) != 0) {
-        close(input_fd);
-        close(c);
-        return -1;
-    }
-    /* The handshake declares this client's identity. A caller may name a
-     * stand-in identifier instead, which is how an in-process fixture or a
-     * single-host rig represents a second machine without pretending the two
-     * ends are different installs; NULL means "declare this machine". The
-     * receiver still treats any declared identifier as unverified display
-     * data, so this is not an authentication claim. */
-    const char *declared = self_id;
-    if (peer_id && continuity_peer_id_valid(peer_id)) declared = peer_id;
-
-    char envelope[CONTINUITY_ENVELOPE_MAX];
-    if (envelope_build(envelope, sizeof(envelope), "peerId", declared,
-                       (uint64_t)CONTINUITY_IPC_VERSION, "version") != 0) {
-        peer_reason("handshake-build");
-        close(input_fd);
-        close(c);
-        return -1;
-    }
-    if (send_envelope(c, CONTINUITY_MSG_REQUEST, 1, false, envelope, strlen(envelope)) != 0) {
-        peer_reason("handshake-send");
-        close(input_fd);
-        close(c);
-        return -1;
-    }
-
-    /* The peer answers with its own identifier; the exchange is bounded and
-     * never blocks past the socket timeout. A peer that suppresses the exchange
-     * closes instead of replying, which the caller must see as a refusal
-     * rather than as an unexplained transport error. */
-    uint8_t *storage = malloc(CONTINUITY_FRAME_MAX_PAYLOAD);
-    continuity_frame frame;
-    if (!storage) {
-        peer_reason("no-memory");
-        close(input_fd);
-        close(c);
-        return -1;
-    }
-    if (recv_envelope(c, &frame, storage, CONTINUITY_FRAME_MAX_PAYLOAD) != 0) {
-        peer_reason(errno == EAGAIN || errno == ETIMEDOUT ? "handshake-timeout" : "peer-refused");
-        free(storage);
-        close(input_fd);
-        close(c);
-        return -1;
-    }
-    if (frame.type != CONTINUITY_MSG_RESPONSE) {
-        peer_reason("handshake-type");
-        free(storage);
-        close(input_fd);
-        close(c);
-        return -1;
-    }
-    free(storage);
-
-    char meta[CONTINUITY_ENVELOPE_MAX];
-    /* Reuse the envelope builder with the declared byte count, then emit the
-     * mime key explicitly because the value is a string, not a number. */
-    char *mem = NULL;
-    size_t mem_len = 0;
-    FILE *stream = open_memstream(&mem, &mem_len);
-    if (!stream) {
-        close(input_fd);
-        close(c);
-        return -1;
-    }
-    fputc('{', stream);
-    synapse_json_string(stream, "mime");
-    fputc(':', stream);
-    synapse_json_string(stream, mime);
-    fputs(",\"bytes\":", stream);
-    fprintf(stream, "%llu", (unsigned long long)total);
-    fputc('}', stream);
-    if (fclose(stream) != 0 || !mem || mem_len >= sizeof(meta)) {
-        free(mem);
-        close(input_fd);
-        close(c);
-        return -1;
-    }
-    memcpy(meta, mem, mem_len);
-    meta[mem_len] = '\0';
-    free(mem);
-    if (send_envelope(c, CONTINUITY_MSG_REQUEST, 2, false, meta, strlen(meta)) != 0) {
-        close(input_fd);
-        close(c);
-        return -1;
-    }
-
-    uint8_t *chunk = malloc(CONTINUITY_FRAME_MAX_PAYLOAD);
-    if (!chunk) {
-        close(input_fd);
-        close(c);
-        return -1;
-    }
-    uint64_t sent = 0;
-    uint32_t seq = 3;
-    for (;;) {
-        ssize_t n = read(input_fd, chunk, sizeof(chunk));
-        if (n < 0) {
-            close(input_fd);
-            close(c);
-            return -1;
-        }
-        bool final = (uint64_t)sent + (uint64_t)n >= total;
-        if (n == 0 && !final) {
-            free(chunk);
-            close(input_fd);
-            close(c);
-            return -1; /* short read below the declared size fails closed */
-        }
-        if (n > 0) {
-            if (send_envelope(c, CONTINUITY_MSG_REQUEST, seq++, final, chunk, (size_t)n) != 0) {
-                free(chunk);
-                close(input_fd);
-                close(c);
-                return -1;
-            }
-            sent += (uint64_t)n;
-        }
-        if (final) break;
-    }
-    free(chunk);
-    if (sent != total) {
-        close(input_fd);
-        close(c);
-        return -1;
-    }
+    int rc = continuity_native_client_send_fd(host, port, peer_id, input_fd, total, mime,
+                                              fname[0] ? fname : NULL, sha256);
     close(input_fd);
-    close(c);
-    return 0;
+    return rc;
 }
 
 int continuity_native_client_connect(const char *host, uint16_t port, const char *peer_id,
@@ -1117,6 +1653,77 @@ int continuity_native_peer_loopback(continuity_native_peer_loopback_report *repo
     return content_ok ? 0 : -1;
 }
 
+int continuity_native_connect_to_peer(const char *peer_id, int *socket_out,
+                                      char *address_out, size_t address_cap,
+                                      uint16_t *port_out,
+                                      char *reason, size_t reason_cap) {
+#define CONNECT_REASON(text) do { \
+    if (reason && reason_cap) snprintf(reason, reason_cap, "%s", (text)); \
+    if (socket_out) *socket_out = -1; \
+    errno = 0; \
+    return -1; \
+} while (0)
+    if (socket_out) *socket_out = -1;
+    if (address_out && address_cap) address_out[0] = '\0';
+    if (port_out) *port_out = 0;
+    if (!peer_id || !socket_out || !continuity_peer_id_valid(peer_id))
+        CONNECT_REASON("invalid-peer-id");
+
+    continuity_peer_discovery peers;
+    if (continuity_peer_discover(&peers) != 0)
+        CONNECT_REASON("discovery-unavailable");
+    const continuity_peer_record *found = NULL;
+    for (size_t i = 0; i < peers.count; i++) {
+        if (strcmp(peers.peers[i].peer_id, peer_id) == 0) {
+            found = &peers.peers[i];
+            break;
+        }
+    }
+    if (!found) CONNECT_REASON("peer-unknown");
+    if (!found->address[0] || found->port == 0)
+        CONNECT_REASON("peer-unaddressable");
+    if (address_out && address_cap)
+        snprintf(address_out, address_cap, "%s", found->address);
+    if (port_out) *port_out = found->port;
+
+    union {
+        struct sockaddr_in v4;
+        struct sockaddr_in6 v6;
+    } address;
+    memset(&address, 0, sizeof(address));
+    socklen_t address_length = 0;
+    int family = AF_UNSPEC;
+    if (inet_pton(AF_INET, found->address, &address.v4.sin_addr) == 1) {
+        family = AF_INET;
+        address.v4.sin_family = AF_INET;
+        address.v4.sin_port = htons(found->port);
+        address_length = sizeof(address.v4);
+    } else if (inet_pton(AF_INET6, found->address, &address.v6.sin6_addr) == 1) {
+        family = AF_INET6;
+        address.v6.sin6_family = AF_INET6;
+        address.v6.sin6_port = htons(found->port);
+        address_length = sizeof(address.v6);
+    } else {
+        CONNECT_REASON("invalid-address");
+    }
+    int peer = socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (peer < 0) CONNECT_REASON("socket-failed");
+    if (connect_bounded(peer, (struct sockaddr *)&address, address_length,
+                        CONTINUITY_IO_TIMEOUT_MS) != 0) {
+        int saved_errno = errno;
+        if (reason && reason_cap)
+            snprintf(reason, reason_cap, "%s", continuity_native_peer_last_reason());
+        close(peer);
+        errno = saved_errno;
+        return -1;
+    }
+    (void)set_io_timeouts(peer, CONTINUITY_IO_TIMEOUT_MS);
+    *socket_out = peer;
+    if (reason && reason_cap) snprintf(reason, reason_cap, "none");
+#undef CONNECT_REASON
+    return 0;
+}
+
 /* Resolve a discovered peer's advertised dial target and send to it, so an
  * operator names a peer instead of a host and a port. The identifier is
  * matched against a discovery pass; a peer that was seen but never resolved
@@ -1157,6 +1764,40 @@ int continuity_native_send_to_peer(const char *peer_id, const char *in_path, con
         return -1;
     }
 #undef SEND_REASON
+    return 0;
+}
+
+int continuity_native_send_fd_to_peer(const char *peer_id, int input_fd, uint64_t total_bytes,
+                                      const char *mime, const char *file_name, const char *sha256_hex,
+                                      char *address_out, size_t address_cap, uint16_t *port_out,
+                                      char *reason, size_t reason_cap) {
+#define SEND_FD_REASON(text) do { if (reason && reason_cap) snprintf(reason, reason_cap, "%s", (text)); errno = 0; return -1; } while (0)
+    if (address_out && address_cap) address_out[0] = '\0';
+    if (port_out) *port_out = 0;
+    if (!peer_id || input_fd < 0 || total_bytes == 0U || !mime) SEND_FD_REASON("invalid-arguments");
+    if (!continuity_peer_id_valid(peer_id)) SEND_FD_REASON("invalid-peer-id");
+
+    continuity_peer_discovery peers;
+    if (continuity_peer_discover(&peers) != 0) SEND_FD_REASON("discovery-unavailable");
+    const continuity_peer_record *found = NULL;
+    for (size_t i = 0; i < peers.count; i++) {
+        if (strcmp(peers.peers[i].peer_id, peer_id) == 0) {
+            found = &peers.peers[i];
+            break;
+        }
+    }
+    if (!found) SEND_FD_REASON("peer-unknown");
+    if (!found->address[0] || found->port == 0) SEND_FD_REASON("peer-unaddressable");
+    if (address_out && address_cap) snprintf(address_out, address_cap, "%s", found->address);
+    if (port_out) *port_out = found->port;
+
+    if (continuity_native_client_send_fd(found->address, found->port, NULL, input_fd, total_bytes,
+                                         mime, file_name, sha256_hex) != 0) {
+        const char *why = continuity_native_peer_last_reason();
+        if (reason && reason_cap) snprintf(reason, reason_cap, "%s", why[0] ? why : "send-failed");
+        return -1;
+    }
+#undef SEND_FD_REASON
     return 0;
 }
 

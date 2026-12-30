@@ -128,6 +128,31 @@ int continuity_clipboard_load_file(const char *path, int *fd_out, uint64_t *len_
     return 0;
 }
 
+int continuity_clipboard_payload_create(const void *payload, size_t length, int *fd_out,
+                                        uint64_t *len_out) {
+    if (!payload || length == 0U || length > CLIPBOARD_MAX_PAYLOAD || !fd_out || !len_out)
+        return -1;
+    int fd = memfd_create_unsealed();
+    if (fd < 0) return -1;
+    if (clipboard_write_all(fd, payload, length) != 0 || memfd_seal(fd) != 0) {
+        close(fd);
+        return -1;
+    }
+    *fd_out = fd;
+    *len_out = (uint64_t)length;
+    return 0;
+}
+
+int continuity_clipboard_write_bytes(const char *mime, const void *payload, size_t length,
+                                     continuity_clipboard_status *out) {
+    int fd = -1;
+    uint64_t total = 0U;
+    if (continuity_clipboard_payload_create(payload, length, &fd, &total) != 0) return -1;
+    int rc = continuity_clipboard_write(mime, fd, total, out);
+    close(fd);
+    return rc;
+}
+
 int continuity_clipboard_copy(int src, uint64_t len, int dst) {
     char buf[4096];
     uint64_t remaining = len;

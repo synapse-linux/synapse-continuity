@@ -416,3 +416,58 @@ as a peer. A caller may declare a stand-in identifier (`peer-…`) so an
 in-process fixture or a single-host rig can represent a second machine; that is
 a test stand-in, not an interop or trust claim, and a declared identifier stays
 unverified display data with `trust: "unattested"`.
+
+## `synapse.continuity.media-players/v1`, `media-command/v1`, `peer-media/v1`
+
+- `media players` probes `org.mpris.MediaPlayer2.*` on the user session D-Bus
+  (CLI only, bounded 150 ms per-call and 5 s total deadline, max 16 players) and
+  derives owner-scoped handles `player-<16-hex>` so a restarted service cannot
+  inherit a stale handle.
+- `media command <player-id> <play|pause|play-pause|stop|next|previous|seek-relative|seek-to>`
+  verifies `CanControl` and the action's required capability (`CanPlay`,
+  `CanPause`, `CanGoNext`, `CanGoPrevious`, `CanSeek`) and re-checks the D-Bus
+  unique owner immediately before invoking the method (`synapse.continuity.media-command/v1`).
+- `media send` shares a bounded snapshot (`application/x-synapse-media+v1`) with
+  a peer; `peers media` emits `synapse.continuity.peer-media/v1` (`trust: "verified"`
+  on `--crypto required`, `"unattested"` on legacy plaintext).
+
+## `synapse.continuity.clipboard-send/v1`, `message-copy/v1`, `file-send/v1`
+
+- `clipboard send` reads the local Wayland selection directly into a write-sealed
+  `memfd` and streams it over the peer channel (`--crypto` or native TCP) with
+  `SHA-256` integrity metadata and zero temporary files on disk.
+- `message copy <token>` copies a `text` or `url` inbox item into the local
+  retention-verified Wayland clipboard after `[y/N]` consent without removing
+  the inbox record (`copiedBy: "broker" | "direct"`).
+- `file send` attaches a sanitized basename (`fileName`, no path separators or
+  control bytes) and hex `sha256` digest to the transfer metadata envelope;
+  both receipt and `transfer save` reject mismatched digests fail-closed
+  (`sha256-mismatch` / `payload-sha256-mismatch`).
+
+## `synapse.continuity.handoffs/v1`, `handoff-send/v1`, `handoff-accept/v1`, `handoff-dismiss/v1`
+
+- `handoff send` transmits a TTL-bounded (`30..3600` s) activity offer under
+  `application/x-synapse-handoff+v1` allowing only `https://`, `http://`, and
+  `synapse://` URIs and reverse-DNS `appId` tokens (`[A-Za-z0-9._-]+`).
+- `handoff list` reports active and expired offers (`synapse.continuity.handoffs/v1`);
+  `handoff accept <token> [--open]` enforces `[y/N]` consent and non-expired TTL,
+  never evaluates shell strings, and optionally opens `http(s)://` URIs via
+  direct `execv("/usr/bin/xdg-open", ...)`.
+
+## `synapse.continuity.ring-status/v1`, `ring-send/v1`, `rings/v1`, `ring-alert/v1`
+
+- `ring` is disarmed by default (`ring-disarmed`). `ring arm [--duration 60..86400] [--require-verified]`
+  enables bounded reception with a 10-second per-peer rate limit (`ring-rate-limited`).
+- `ring alert <token>` runs in the CLI session helper to deliver a critical-urgency
+  `org.freedesktop.Notifications` alert (and optional system bell) and records
+  `notifyId` + `alertedAt` via the broker (`ring.alert`).
+
+## `synapse.continuity.input-receiver/v1`, `input-share/v1`
+
+- `input receive --peer <id>` requests a local `org.freedesktop.portal.RemoteDesktop`
+  EIS descriptor and arms `synapse-continuityd` (`input.receive.arm`) with
+  `SO_PEERCRED` PID ownership (`owned: true`) and a bounded lease (`1000..300000` ms).
+- `input share --peer <id> --edge <left|right|top|bottom>` negotiates a local
+  `org.freedesktop.portal.InputCapture` EIS stream and streams keyboard/pointer
+  frames over `SC1` `input/v1` with a 500 ms heartbeat and 2 s fail-closed
+  key/button neutralization.

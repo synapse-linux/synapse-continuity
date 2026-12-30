@@ -34,9 +34,26 @@ interoperable transport adapters.
   `reason: "written"`). Failed descriptor copies report `reason: "send-failed"`
   and unpulled offers report `reason: "not-retained"` without consuming pending
   transfers.
-- **Consented spool & save transfers** — inbound TCP transfers spool to
-  `0600` files in the user runtime directory and require explicit operator
-  consent for `transfer accept` or `transfer save` (`O_CREAT | O_EXCL`, `0600`).
+- **Direct cross-node clipboard & SHA-256 file transfers** — `clipboard send`
+  streams the local Wayland selection from a sealed `memfd` directly over the
+  peer channel with zero disk temporary files; `file send` carries sanitized
+  `fileName` and end-to-end `SHA-256` verification enforced on receipt and
+  `transfer save`; `message copy` copies consented inbox items into the local
+  Wayland clipboard without deleting them.
+- **MPRIS2 media inventory, local control & peer snapshots (`media-control/v1`)** —
+  `media players` enumerates session MPRIS2 services with owner-scoped handles;
+  `media command` executes capability-verified playback/seek actions (`play`,
+  `pause`, `play-pause`, `stop`, `next`, `previous`, `seek-relative`,
+  `seek-to`); `media send` and `peers media` exchange bounded media snapshots.
+- **Native `libei` & XDG Portal input sharing (`input-sharing/v1`)** —
+  `input share` (`InputCapture` portal) and `input receive` (`RemoteDesktop`
+  portal + `SO_PEERCRED`-owned broker lease) stream exclusive keyboard and
+  pointer events over `SC1` `input/v1` with 500 ms heartbeats and 2 s
+  automatic button/key neutralization.
+- **TTL-bounded Activity Handoff & opt-in Peer Attention Ring** —
+  `handoff send | list | accept | dismiss` manages expiring activity offers
+  with strict URI scheme allowlists and no shell execution; `ring arm | disarm | status | send | list | alert`
+  provides opt-in, rate-limited node locator alerts.
 - **Bounded inbox messages & session notifications** — `application/x-synapse-message+v1`
   items (max 4096 B, never read from `argv`) never auto-apply; desktop
   notifications (`message notify`) are presented only by the CLI session helper.
@@ -67,7 +84,7 @@ interoperable transport adapters.
 
 - C17 toolchain (`gcc` or `clang`), `make`, `pkg-config`, `wayland-scanner`, `python3`
 - Released `libsynapse-core` and installed/staged `libsynapse-mdns >= 0.1.0-alpha.1` (API major 1)
-- `libwayland-client` and `libsystemd`
+- `libwayland-client`, `libsystemd`, `libei-1.0`, `json-c`, and OpenSSL `libcrypto` (plus `libeis-1.0` and `dbus-run-session` for test suites)
 
 ### Build and Verify
 
@@ -100,7 +117,9 @@ build/synapse-continuityd --socket "$XDG_RUNTIME_DIR/synapse-continuity/continui
   C4 views, building blocks, runtime flows, deployment, quality requirements,
   risks/debt, ADRs (`docs/adr/`), and **Appendices** (indexing
   `docs/architecture.md`, `docs/design-phase1.md`, `docs/json-contracts.md`,
-  `docs/mdns-internal.md`, `CHANGELOG.md`, and `AGENTS.md`).
+  `docs/mdns-internal.md`, `docs/input-sharing-protocol.md`,
+  `docs/touch-display-adapters.md`, `docs/touch-display-hardware-checklist.md`,
+  `CHANGELOG.md`, and `AGENTS.md`).
 
 ## Contributing
 

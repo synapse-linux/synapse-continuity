@@ -42,4 +42,16 @@ rather than being buried only in the Appendices.
 |Appendix G
 |link:../../c4/workspace.dsl[Editable C4 Model (`docs/c4/workspace.dsl`)]
 |Structurizr DSL source describing the System Context, Container, Component, Dynamic, and Deployment views rendered as SVGs in §3, §5, §6, and §7.
+
+|Appendix H
+|link:../../input-sharing-protocol.md[Input Sharing Wire Protocol (`docs/input-sharing-protocol.md`)]
+|Binary `SC1` `input/v1` handshake, session opening, heartbeat (500 ms), 2 s neutralization deadline, and `libei` / XDG `InputCapture` + `RemoteDesktop` portal lifecycle.
+
+|Appendix I
+|link:../../touch-display-adapters.md[Touch Display Platform Adapters (`docs/touch-display-adapters.md`)]
+|Platform adapter plan/apply boundaries for Linux (Wayland/X11), Windows, and macOS auxiliary touch surfaces (`TD1`).
+
+|Appendix J
+|link:../../touch-display-hardware-checklist.md[Touch Display Hardware Checklist (`docs/touch-display-hardware-checklist.md`)]
+|Physical hardware qualification checklist for external touch auxiliary display units (`TD0–TD2`).
 |===

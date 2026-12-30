@@ -18,14 +18,14 @@
 #define PROBE_TIMEOUT_USEC 250000U
 
 const continuity_capability continuity_capabilities[CONTINUITY_CAPABILITY_COUNT] = {
-    {"clipboard/v1", "planned"},
-    {"files-and-urls/v1", "planned"},
-    {"activity-handoff/v1", "planned"},
-    {"device-status/v1", "inventory-only"},
-    {"notifications/v1", "planned"},
-    {"media-control/v1", "planned"},
-    {"find-ring/v1", "planned"},
-    {"input-sharing/v1", "planned"},
+    {"clipboard/v1", "partial"},
+    {"files-and-urls/v1", "partial"},
+    {"activity-handoff/v1", "partial"},
+    {"device-status/v1", "partial"},
+    {"notifications/v1", "partial"},
+    {"media-control/v1", "partial"},
+    {"find-ring/v1", "partial"},
+    {"input-sharing/v1", "partial"},
 };
 
 static bool executable_in_path(const char *name) {

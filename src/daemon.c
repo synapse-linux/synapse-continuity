@@ -2,8 +2,10 @@
 #define _GNU_SOURCE
 
 #include "continuity_internal.h"
+#include "input_session.h"
 #include "trust.h"
 #include "crypto_channel.h"
+#include "peer_suite.h"
 
 #include <synapse/core.h>
 
@@ -17,6 +19,7 @@
 #include <time.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <netinet/in.h>
@@ -25,6 +28,17 @@
 #define DAEMON_RESPONSE_LIMIT (1U * 1024U * 1024U)
 #define DAEMON_LISTEN_BACKLOG 8
 #define DAEMON_SOCKET_TIMEOUT_MS 5000
+
+typedef struct {
+    continuity_input_ei_sink *sink;
+    continuity_input_session *session;
+    int session_peer_fd;
+    bool listener_enabled;
+    bool armed;
+    pid_t owner_pid;
+    char selected_peer_id[CONTINUITY_PEER_ID_LEN];
+    uint32_t lease_ms;
+} daemon_input_receiver;
 
 static volatile sig_atomic_t daemon_stop = 0;
 
@@ -76,6 +90,92 @@ static int dispatch(const char *command, output_format format) {
 
 static void print_error(FILE *out, const char *code) {
     fprintf(out, "{\"schema\":\"synapse.continuity.error/v1\",\"error\":\"%s\"}\n", code);
+}
+
+static void input_receiver_disarm(daemon_input_receiver *receiver) {
+    if (!receiver) return;
+    if (receiver->session) continuity_input_session_free(receiver->session);
+    receiver->session = NULL;
+    if (receiver->session_peer_fd >= 0) close(receiver->session_peer_fd);
+    receiver->session_peer_fd = -1;
+    if (receiver->sink) continuity_input_ei_sink_free(receiver->sink);
+    receiver->sink = NULL;
+    receiver->armed = false;
+    receiver->owner_pid = 0;
+    receiver->selected_peer_id[0] = '\0';
+    receiver->lease_ms = 0;
+}
+
+static int input_receiver_status(daemon_input_receiver *receiver,
+                                 pid_t client_pid) {
+    if (!receiver) return -1;
+    fputs("{\"schema\":\"synapse.continuity.input-receiver/v1\",\"armed\":", stdout);
+    fputs(receiver->armed ? "true" : "false", stdout);
+    fputs(",\"owned\":", stdout);
+    fputs(receiver->armed && client_pid > 0 &&
+          receiver->owner_pid == client_pid ? "true" : "false", stdout);
+    fputs(",\"ready\":", stdout);
+    fputs(receiver->armed && receiver->sink &&
+          continuity_input_ei_sink_ready(receiver->sink) ? "true" : "false", stdout);
+    fputs(",\"active\":", stdout);
+    fputs(receiver->session ? "true" : "false", stdout);
+    fputs(",\"selectedPeer\":", stdout);
+    if (receiver->selected_peer_id[0])
+        synapse_json_string(stdout, receiver->selected_peer_id);
+    else
+        fputs("null", stdout);
+    printf(",\"leaseMs\":%u}\n", (unsigned)receiver->lease_ms);
+    fflush(stdout);
+    return 0;
+}
+
+static int input_receiver_arm(daemon_input_receiver *receiver, int portal_fd,
+                              const char *selected_peer_id, uint32_t lease_ms,
+                              pid_t owner_pid) {
+    if (!receiver || portal_fd < 0 || owner_pid <= 0 ||
+        !receiver->listener_enabled || receiver->armed ||
+        !continuity_peer_id_valid(selected_peer_id) ||
+        lease_ms < CONTINUITY_INPUT_LEASE_MIN_MS ||
+        lease_ms > CONTINUITY_INPUT_LEASE_MAX_MS)
+        return -1;
+    int owned_fd = fcntl(portal_fd, F_DUPFD_CLOEXEC, 3);
+    if (owned_fd < 0) return -1;
+    continuity_input_ei_result result = CONTINUITY_INPUT_EI_FAILURE;
+    continuity_input_ei_sink *sink = continuity_input_ei_sink_new(owned_fd, &result);
+    if (!sink) return -1;
+    result = continuity_input_ei_sink_dispatch(sink);
+    if (result != CONTINUITY_INPUT_EI_OK &&
+        result != CONTINUITY_INPUT_EI_NOT_CONNECTED &&
+        result != CONTINUITY_INPUT_EI_NOT_READY) {
+        continuity_input_ei_sink_free(sink);
+        return -1;
+    }
+    receiver->sink = sink;
+    receiver->session = NULL;
+    receiver->session_peer_fd = -1;
+    receiver->armed = true;
+    receiver->owner_pid = owner_pid;
+    snprintf(receiver->selected_peer_id, sizeof(receiver->selected_peer_id),
+             "%s", selected_peer_id);
+    receiver->lease_ms = lease_ms;
+    return 0;
+}
+
+static int message_u32(const uint8_t *payload, size_t len, const char *key,
+                       uint32_t *value_out) {
+    if (!payload || !key || !value_out) return -1;
+    char raw[32];
+    if (continuity_scan_number(payload, len, key, raw, sizeof(raw)) != 0 || !raw[0])
+        return -1;
+    uint64_t value = 0;
+    for (size_t i = 0; raw[i]; i++) {
+        if (raw[i] < '0' || raw[i] > '9') return -1;
+        unsigned digit = (unsigned)(raw[i] - '0');
+        if (value > (UINT32_MAX - digit) / 10U) return -1;
+        value = value * 10U + digit;
+    }
+    *value_out = (uint32_t)value;
+    return 0;
 }
 
 /* Tokens name a pending capture and are also the consent handle, so they must
@@ -268,6 +368,20 @@ static int broker_list_transfers(void) {
         synapse_json_string(stdout, "path");
         fputc(':', stdout);
         synapse_json_string(stdout, state.transfers[i].path);
+        fputc(',', stdout);
+        synapse_json_string(stdout, "fileName");
+        fputc(':', stdout);
+        if (state.transfers[i].file_name[0])
+            synapse_json_string(stdout, state.transfers[i].file_name);
+        else
+            fputs("null", stdout);
+        fputc(',', stdout);
+        synapse_json_string(stdout, "sha256");
+        fputc(':', stdout);
+        if (state.transfers[i].sha256[0])
+            synapse_json_string(stdout, state.transfers[i].sha256);
+        else
+            fputs("null", stdout);
         printf(",\"originProven\":%s,", state.transfers[i].origin_proven ? "true" : "false");
         synapse_json_string(stdout, "trust");
         fputc(':', stdout);
@@ -278,7 +392,9 @@ static int broker_list_transfers(void) {
     fflush(stdout);
     return 0;
 }
-static int dispatch_message(const uint8_t *payload, size_t len, int fd) {
+static int dispatch_message(const uint8_t *payload, size_t len, int fd,
+                            daemon_input_receiver *input_receiver,
+                            pid_t client_pid) {
     char command[64];
     if (continuity_msg_string(payload, len, "command", command, sizeof(command)) != 0) return -1;
 
@@ -294,6 +410,69 @@ static int dispatch_message(const uint8_t *payload, size_t len, int fd) {
             if (strcmp(command, legacy[i]) == 0) allowed = true;
         if (!allowed) return -1;
         return dispatch(command, OUTPUT_JSON);
+    }
+
+    if (strcmp(command, "input.receive.arm") == 0) {
+        char selected_peer_id[CONTINUITY_PEER_ID_LEN];
+        char consent[32];
+        uint32_t lease_ms = 0;
+        if (!input_receiver || fd < 0) {
+            print_error(stdout, fd < 0 ? "portal-fd-required" : "input-unavailable");
+            return 0;
+        }
+        if (continuity_msg_string(payload, len, "selectedPeer", selected_peer_id,
+                                  sizeof(selected_peer_id)) != 0 ||
+            !continuity_peer_id_valid(selected_peer_id)) {
+            print_error(stdout, "selected-peer-required");
+            return 0;
+        }
+        if (message_u32(payload, len, "leaseMs", &lease_ms) != 0 ||
+            lease_ms < CONTINUITY_INPUT_LEASE_MIN_MS ||
+            lease_ms > CONTINUITY_INPUT_LEASE_MAX_MS) {
+            print_error(stdout, "invalid-lease");
+            return 0;
+        }
+        if (continuity_msg_string(payload, len, "consent", consent,
+                                  sizeof(consent)) != 0 ||
+            strcmp(consent, "portal-approved") != 0) {
+            print_error(stdout, "portal-consent-required");
+            return 0;
+        }
+        if (input_receiver->armed) {
+            print_error(stdout, "input-receiver-busy");
+            return 0;
+        }
+        if (input_receiver_arm(input_receiver, fd, selected_peer_id, lease_ms,
+                               client_pid) != 0) {
+            print_error(stdout, input_receiver->listener_enabled
+                    ? "input-backend-unavailable" : "native-listener-required");
+            return 0;
+        }
+        return input_receiver_status(input_receiver, client_pid);
+    }
+    if (strcmp(command, "input.receive.status") == 0) {
+        if (fd >= 0) {
+            print_error(stdout, "unexpected-descriptor");
+            return 0;
+        }
+        return input_receiver_status(input_receiver, client_pid);
+    }
+    if (strcmp(command, "input.receive.stop") == 0) {
+        if (fd >= 0) {
+            print_error(stdout, "unexpected-descriptor");
+            return 0;
+        }
+        if (!input_receiver) {
+            print_error(stdout, "input-unavailable");
+            return 0;
+        }
+        if (input_receiver->armed &&
+            (client_pid <= 0 || input_receiver->owner_pid != client_pid)) {
+            print_error(stdout, "input-receiver-owner-mismatch");
+            return 0;
+        }
+        input_receiver_disarm(input_receiver);
+        return input_receiver_status(input_receiver, client_pid);
     }
 
     if (strcmp(command, "clipboard.write") == 0) {
@@ -441,8 +620,198 @@ static int dispatch_message(const uint8_t *payload, size_t len, int fd) {
         }
         return continuity_print_peer_status(&st, OUTPUT_JSON);
     }
+    if (strcmp(command, "peers.media") == 0) {
+        char sdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            continuity_peer_media_print(sdir, OUTPUT_JSON) != 0) {
+            print_error(stdout, "state-load");
+        }
+        return 0;
+    }
+    if (strcmp(command, "handoff.list") == 0) {
+        char sdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            continuity_handoff_print_list(sdir, (uint64_t)time(NULL), OUTPUT_JSON) != 0) {
+            print_error(stdout, "state-load");
+        }
+        return 0;
+    }
+    if (strcmp(command, "handoff.accept") == 0) {
+        char id[64] = "";
+        char consent[16] = "";
+        char sdir[SYNAPSE_PATH_MAX];
+        char reason[64] = "";
+        continuity_handoff_item item;
+        if (continuity_msg_string(payload, len, "id", id, sizeof(id)) != 0) {
+            print_error(stdout, "id-required");
+            return 0;
+        }
+        if (continuity_msg_string(payload, len, "consent", consent, sizeof(consent)) != 0 ||
+            strcmp(consent, "confirmed") != 0) {
+            print_error(stdout, "consent-required");
+            return 0;
+        }
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            continuity_handoff_accept_item(sdir, id, (uint64_t)time(NULL), &item,
+                                           reason, sizeof(reason)) != 0) {
+            print_error(stdout, reason[0] ? reason : "handoff-accept-failed");
+            return 0;
+        }
+        fputs("{\"schema\":\"synapse.continuity.handoff-accept/v1\",\"id\":", stdout);
+        synapse_json_string(stdout, item.id);
+        fputs(",\"accepted\":true,\"peer\":", stdout);
+        synapse_json_string(stdout, item.peer);
+        fputs(",\"appId\":", stdout);
+        synapse_json_string(stdout, item.app_id);
+        fputs(",\"uri\":", stdout);
+        synapse_json_string(stdout, item.uri);
+        fputs(",\"title\":", stdout);
+        synapse_json_string(stdout, item.title);
+        printf(",\"originProven\":%s,\"trust\":", item.origin_proven ? "true" : "false");
+        synapse_json_string(stdout, item.trust);
+        puts(",\"acceptedBy\":\"broker\"}");
+        fflush(stdout);
+        return 0;
+    }
+    if (strcmp(command, "handoff.dismiss") == 0) {
+        char id[64] = "";
+        char consent[16] = "";
+        char sdir[SYNAPSE_PATH_MAX];
+        char reason[64] = "";
+        if (continuity_msg_string(payload, len, "id", id, sizeof(id)) != 0) {
+            print_error(stdout, "id-required");
+            return 0;
+        }
+        if (continuity_msg_string(payload, len, "consent", consent, sizeof(consent)) != 0 ||
+            strcmp(consent, "confirmed") != 0) {
+            print_error(stdout, "consent-required");
+            return 0;
+        }
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            continuity_handoff_dismiss_item(sdir, id, reason, sizeof(reason)) != 0) {
+            print_error(stdout, reason[0] ? reason : "handoff-dismiss-failed");
+            return 0;
+        }
+        fputs("{\"schema\":\"synapse.continuity.handoff-dismiss/v1\",\"id\":", stdout);
+        synapse_json_string(stdout, id);
+        puts(",\"dismissed\":true,\"dismissedBy\":\"broker\"}");
+        fflush(stdout);
+        return 0;
+    }
+    if (strcmp(command, "ring.arm") == 0) {
+        uint32_t dur = CONTINUITY_RING_ARM_DEFAULT_SEC;
+        bool req_ver = false;
+        (void)message_u32(payload, len, "durationSeconds", &dur);
+        (void)continuity_msg_bool(payload, len, "requireVerified", &req_ver);
+        char sdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            continuity_ring_arm(sdir, dur, req_ver, (uint64_t)time(NULL)) != 0 ||
+            continuity_ring_print_status(sdir, (uint64_t)time(NULL), OUTPUT_JSON) != 0) {
+            print_error(stdout, "ring-arm-failed");
+        }
+        return 0;
+    }
+    if (strcmp(command, "ring.disarm") == 0) {
+        char sdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            continuity_ring_disarm(sdir) != 0 ||
+            continuity_ring_print_status(sdir, (uint64_t)time(NULL), OUTPUT_JSON) != 0) {
+            print_error(stdout, "ring-disarm-failed");
+        }
+        return 0;
+    }
+    if (strcmp(command, "ring.status") == 0) {
+        char sdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            continuity_ring_print_status(sdir, (uint64_t)time(NULL), OUTPUT_JSON) != 0) {
+            print_error(stdout, "state-load");
+        }
+        return 0;
+    }
+    if (strcmp(command, "ring.list") == 0) {
+        char sdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            continuity_ring_print_list(sdir, OUTPUT_JSON) != 0) {
+            print_error(stdout, "state-load");
+        }
+        return 0;
+    }
+    if (strcmp(command, "ring.alert") == 0) {
+        char id[64] = "";
+        uint32_t notify_id = 0;
+        char sdir[SYNAPSE_PATH_MAX];
+        char reason[64] = "";
+        continuity_ring_event ev;
+        if (continuity_msg_string(payload, len, "id", id, sizeof(id)) != 0 ||
+            message_u32(payload, len, "notifyId", &notify_id) != 0) {
+            print_error(stdout, "invalid-arguments");
+            return 0;
+        }
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            continuity_ring_mark_alerted(sdir, id, (uint64_t)time(NULL), notify_id,
+                                         &ev, reason, sizeof(reason)) != 0) {
+            print_error(stdout, reason[0] ? reason : "ring-alert-failed");
+            return 0;
+        }
+        fputs("{\"schema\":\"synapse.continuity.ring-alert/v1\",\"id\":", stdout);
+        synapse_json_string(stdout, ev.id);
+        printf(",\"alerted\":true,\"notifyId\":%u,\"recordedBy\":\"broker\"}\n",
+               (unsigned)notify_id);
+        fflush(stdout);
+        return 0;
+    }
 
     if (strcmp(command, "messages") == 0) return broker_list_messages();
+    if (strcmp(command, "message.copy") == 0) {
+        char id[64];
+        char consent[16];
+        if (continuity_msg_string(payload, len, "id", id, sizeof(id)) != 0) {
+            print_error(stdout, "id-required");
+            return 0;
+        }
+        if (continuity_msg_string(payload, len, "consent", consent, sizeof(consent)) != 0 ||
+            strcmp(consent, "confirmed") != 0) {
+            print_error(stdout, "consent-required");
+            return 0;
+        }
+        if (!message_token_ok(id)) {
+            print_error(stdout, "invalid-token");
+            return 0;
+        }
+        char state_path[SYNAPSE_PATH_MAX];
+        if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+            print_error(stdout, "state-path");
+            return 0;
+        }
+        continuity_state st;
+        if (continuity_state_load_or_init(&st, state_path) != 0) {
+            print_error(stdout, "state-load");
+            return 0;
+        }
+        continuity_message msg;
+        if (continuity_state_find_message(&st, id, &msg) != 0) {
+            print_error(stdout, "unknown-message");
+            return 0;
+        }
+        size_t body_len = strnlen(msg.body, sizeof(msg.body));
+        if ((strcmp(msg.kind, "text") != 0 && strcmp(msg.kind, "url") != 0) ||
+            body_len == 0U || body_len > CONTINUITY_MESSAGE_BODY_MAX) {
+            print_error(stdout, "invalid-message");
+            return 0;
+        }
+        continuity_clipboard_status clip = {0};
+        if (continuity_clipboard_write_bytes("text/plain;charset=utf-8", msg.body, body_len, &clip) != 0 ||
+            !clip.ready || !clip.retained) {
+            print_error(stdout, clip.reason[0] ? clip.reason : "not-retained");
+            return 0;
+        }
+        printf("{\"schema\":\"synapse.continuity.message-copy/v1\",\"id\":\"%s\","
+               "\"copied\":true,\"retained\":true,\"mime\":\"text/plain;charset=utf-8\","
+               "\"bytes\":%zu,\"copiedBy\":\"broker\"}\n",
+               id, body_len);
+        fflush(stdout);
+        return 0;
+    }
     if (strcmp(command, "message.dismiss") == 0) {
         char id[64];
         char consent[16];
@@ -495,14 +864,16 @@ static int dispatch_message(const uint8_t *payload, size_t len, int fd) {
     return dispatch(command, OUTPUT_JSON);
 }
 
-static int dispatch_capture_message(const uint8_t *payload, size_t len, int fd, char *out, size_t cap) {
+static int dispatch_capture_message(const uint8_t *payload, size_t len, int fd,
+                                    daemon_input_receiver *input_receiver,
+                                    pid_t client_pid, char *out, size_t cap) {
     FILE *saved_stdout = stdout;
     char *mem = NULL;
     size_t mem_len = 0;
     FILE *stream = open_memstream(&mem, &mem_len);
     if (!stream) return -1;
     stdout = stream;
-    int rc = dispatch_message(payload, len, fd);
+    int rc = dispatch_message(payload, len, fd, input_receiver, client_pid);
     if (fflush(stream) != 0) rc = -1;
     stdout = saved_stdout;
     if (fclose(stream) != 0) rc = -1;
@@ -520,7 +891,9 @@ static int dispatch_capture_message(const uint8_t *payload, size_t len, int fd, 
     return rc;
 }
 
-static void handle_connection(int conn, uint8_t *request_buf, size_t request_cap) {
+static void handle_connection(int conn, uint8_t *request_buf, size_t request_cap,
+                              daemon_input_receiver *input_receiver,
+                              pid_t client_pid) {
     continuity_frame frame;
     int payload_fd = -1;
     if (continuity_ipc_recv(conn, request_buf, request_cap, &frame, &payload_fd) != 0) {
@@ -537,8 +910,9 @@ static void handle_connection(int conn, uint8_t *request_buf, size_t request_cap
     const char err[] = "{\"schema\":\"synapse.continuity.error/v1\",\"error\":\"unknown-command\"}\n";
     char *body = (char *)err;
     size_t body_len = sizeof(err) - 1;
-    if (dispatch_capture_message(frame.payload, frame.length, payload_fd, response,
-                                DAEMON_RESPONSE_LIMIT) == 0) {
+    if (dispatch_capture_message(frame.payload, frame.length, payload_fd,
+                                 input_receiver, client_pid, response,
+                                 DAEMON_RESPONSE_LIMIT) == 0) {
         body = response;
         body_len = strlen(response);
     }
@@ -714,12 +1088,175 @@ static int record_peer_status(uint64_t len, const char *peer_id, const char *pen
     return 0;
 }
 
+static int record_peer_media(uint64_t len, const char *peer_id, const char *pending,
+                             bool origin_proven, const char *trust, bool encrypted) {
+    if (len == 0 || len > CONTINUITY_MEDIA_DOC_MAX) {
+        fprintf(stderr, "synapse-continuityd: media receive failed reason=media-too-large\n");
+        unlink(pending);
+        return -1;
+    }
+    char doc[CONTINUITY_MEDIA_DOC_MAX + 1];
+    int dfd = open(pending, O_RDONLY | O_CLOEXEC);
+    if (dfd < 0) {
+        fprintf(stderr, "synapse-continuityd: media receive failed reason=media-read\n");
+        unlink(pending);
+        return -1;
+    }
+    ssize_t got = read(dfd, doc, sizeof(doc) - 1);
+    close(dfd);
+    if (got <= 0 || (uint64_t)got != len) {
+        fprintf(stderr, "synapse-continuityd: media receive failed reason=media-read\n");
+        unlink(pending);
+        return -1;
+    }
+    doc[got] = '\0';
+
+    char sdir[SYNAPSE_PATH_MAX];
+    char reason[64] = "";
+    continuity_peer_media_report rep;
+    if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+        continuity_peer_media_record(sdir, peer_id, doc, (size_t)got,
+                                     origin_proven, trust, &rep, reason, sizeof(reason)) != 0) {
+        fprintf(stderr, "synapse-continuityd: media receive failed reason=%s\n",
+                reason[0] ? reason : "media-record");
+        unlink(pending);
+        return -1;
+    }
+    (void)unlink(pending);
+    printf("{\"schema\":\"synapse.continuity.media-receive/v1\",\"peer\":\"%s\",\"bytes\":%llu,"
+           "\"players\":%llu,\"trust\":\"%s\",\"originProven\":%s,\"encrypted\":%s}\n",
+           peer_id, (unsigned long long)len, (unsigned long long)rep.player_count,
+           rep.trust, rep.origin_proven ? "true" : "false", encrypted ? "true" : "false");
+    fflush(stdout);
+    return 0;
+}
+
+static int try_record_peer_handoff(uint64_t len, const char *peer_id, const char *pending,
+                                   bool origin_proven, const char *trust, bool encrypted,
+                                   bool *handled_out) {
+    if (handled_out) *handled_out = false;
+    if (len == 0 || len > CONTINUITY_HANDOFF_DOC_MAX) return 0;
+    char doc[CONTINUITY_HANDOFF_DOC_MAX + 1];
+    int dfd = open(pending, O_RDONLY | O_CLOEXEC);
+    if (dfd < 0) return 0;
+    ssize_t got = read(dfd, doc, sizeof(doc) - 1);
+    close(dfd);
+    if (got <= 0 || (uint64_t)got != len) return 0;
+    doc[got] = '\0';
+    /* Static `handoff build` documents without a bounded live TTL remain
+     * ordinary file transfers, whereas live `handoff send` offers enter the
+     * TTL-governed Activity Handoff queue. */
+    if (!continuity_handoff_has_live_ttl(doc, (size_t)got)) return 0;
+    if (handled_out) *handled_out = true;
+
+    char sdir[SYNAPSE_PATH_MAX];
+    char reason[64] = "";
+    continuity_handoff_item item;
+    if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+        continuity_handoff_record(sdir, peer_id, doc, (size_t)got,
+                                  origin_proven, trust, (uint64_t)time(NULL),
+                                  &item, reason, sizeof(reason)) != 0) {
+        fprintf(stderr, "synapse-continuityd: handoff receive failed reason=%s\n",
+                reason[0] ? reason : "handoff-record");
+        unlink(pending);
+        return -1;
+    }
+    (void)unlink(pending);
+    fputs("{\"schema\":\"synapse.continuity.handoff-receive/v1\",\"id\":", stdout);
+    synapse_json_string(stdout, item.id);
+    fputs(",\"peer\":", stdout);
+    synapse_json_string(stdout, peer_id);
+    fputs(",\"appId\":", stdout);
+    synapse_json_string(stdout, item.app_id);
+    printf(",\"bytes\":%llu,\"expiresAt\":%llu,\"trust\":\"%s\",\"originProven\":%s,\"encrypted\":%s}\n",
+           (unsigned long long)len, (unsigned long long)item.expires_at,
+           item.trust, item.origin_proven ? "true" : "false",
+           encrypted ? "true" : "false");
+    fflush(stdout);
+    return 0;
+}
+
+static int record_peer_ring(uint64_t len, const char *peer_id, const char *pending,
+                            bool origin_proven, const char *trust, bool encrypted) {
+    if (len == 0 || len > CONTINUITY_RING_DOC_MAX) {
+        fprintf(stderr, "synapse-continuityd: ring receive failed reason=ring-too-large\n");
+        unlink(pending);
+        return -1;
+    }
+    char doc[CONTINUITY_RING_DOC_MAX + 1];
+    int dfd = open(pending, O_RDONLY | O_CLOEXEC);
+    if (dfd < 0) {
+        fprintf(stderr, "synapse-continuityd: ring receive failed reason=ring-read\n");
+        unlink(pending);
+        return -1;
+    }
+    ssize_t got = read(dfd, doc, sizeof(doc) - 1);
+    close(dfd);
+    if (got <= 0 || (uint64_t)got != len) {
+        fprintf(stderr, "synapse-continuityd: ring receive failed reason=ring-read\n");
+        unlink(pending);
+        return -1;
+    }
+    doc[got] = '\0';
+
+    char sdir[SYNAPSE_PATH_MAX];
+    char reason[64] = "";
+    continuity_ring_event ev;
+    if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+        continuity_ring_record(sdir, peer_id, doc, (size_t)got,
+                               origin_proven, trust, (uint64_t)time(NULL),
+                               &ev, reason, sizeof(reason)) != 0) {
+        fprintf(stderr, "synapse-continuityd: ring receive failed reason=%s\n",
+                reason[0] ? reason : "ring-record");
+        unlink(pending);
+        return -1;
+    }
+    (void)unlink(pending);
+    fputs("{\"schema\":\"synapse.continuity.ring-receive/v1\",\"id\":", stdout);
+    synapse_json_string(stdout, ev.id);
+    fputs(",\"peer\":", stdout);
+    synapse_json_string(stdout, peer_id);
+    printf(",\"bytes\":%llu,\"receivedAt\":%llu,\"trust\":\"%s\",\"originProven\":%s,\"encrypted\":%s}\n",
+           (unsigned long long)len, (unsigned long long)ev.received_at,
+           ev.trust, ev.origin_proven ? "true" : "false",
+           encrypted ? "true" : "false");
+    fflush(stdout);
+    return 0;
+}
+
+static int daemon_input_request(int peer, const continuity_frame *request,
+                                const char *declared_peer_id, void *userdata) {
+    daemon_input_receiver *receiver = userdata;
+    if (!receiver || !receiver->armed || !receiver->sink || receiver->session ||
+        !continuity_input_ei_sink_ready(receiver->sink) || !declared_peer_id)
+        return -1;
+    char local_peer_id[CONTINUITY_PEER_ID_LEN];
+    if (continuity_machine_identity(local_peer_id, sizeof(local_peer_id)) != 0)
+        return -1;
+    char handshake_peer_id[CONTINUITY_PEER_ID_LEN] = {0};
+    if (continuity_native_input_handshake_server_frame(
+            peer, request, local_peer_id, receiver->selected_peer_id,
+            handshake_peer_id, sizeof(handshake_peer_id)) != 0 ||
+        strcmp(handshake_peer_id, declared_peer_id) != 0)
+        return -1;
+    continuity_input_session_result result = CONTINUITY_INPUT_SESSION_ARGUMENT;
+    continuity_input_session *session = continuity_input_session_accept(
+        peer, receiver->sink, receiver->selected_peer_id, handshake_peer_id,
+        receiver->lease_ms, true, &result);
+    if (!session) return -1;
+    receiver->session = session;
+    receiver->session_peer_fd = peer;
+    return 0;
+}
+
 static int handle_native_peer(int peer, const char *source_addr, bool crypto_required,
-                              uint8_t *buf, size_t cap) {
+                              uint8_t *buf, size_t cap, daemon_input_receiver *input_receiver) {
     (void)buf;
     (void)cap;
     char peer_id[CONTINUITY_PEER_ID_LEN];
     char mime[CONTINUITY_MIME_LEN];
+    char file_name[CONTINUITY_FILE_NAME_LEN] = "";
+    char sha256[CONTINUITY_SHA256_HEX_LEN] = "";
     char fingerprint[CONTINUITY_FINGERPRINT_LEN] = "";
     char trust[16] = "unattested";
     char crypto_reason[64] = "";
@@ -731,11 +1268,14 @@ static int handle_native_peer(int peer, const char *source_addr, bool crypto_req
     if (crypto_required) {
         char sdir[SYNAPSE_PATH_MAX];
         if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
-            continuity_crypto_peer_receive(peer, sdir, true, peer_id, sizeof(peer_id),
-                                           mime, sizeof(mime), &pfd, &len,
-                                           fingerprint, sizeof(fingerprint),
-                                           &origin_proven, trust, sizeof(trust),
-                                           crypto_reason, sizeof(crypto_reason)) != 0) {
+            continuity_crypto_peer_receive_meta(peer, sdir, true, peer_id, sizeof(peer_id),
+                                                mime, sizeof(mime),
+                                                file_name, sizeof(file_name),
+                                                sha256, sizeof(sha256),
+                                                &pfd, &len,
+                                                fingerprint, sizeof(fingerprint),
+                                                &origin_proven, trust, sizeof(trust),
+                                                crypto_reason, sizeof(crypto_reason)) != 0) {
             fprintf(stderr, "synapse-continuityd: encrypted peer rejected source=%s reason=%s\n",
                     (source_addr && source_addr[0]) ? source_addr : "unknown",
                     crypto_reason[0] ? crypto_reason : "handshake-failed");
@@ -744,9 +1284,24 @@ static int handle_native_peer(int peer, const char *source_addr, bool crypto_req
         }
         encrypted = true;
     } else {
-        if (continuity_native_peer_receive(peer, peer_id, sizeof(peer_id), mime, sizeof(mime), &pfd, &len) != 0) {
+        bool input_handled = false;
+        continuity_native_input_request_handler input_handler = NULL;
+        if (input_receiver && input_receiver->armed && input_receiver->sink &&
+            !input_receiver->session)
+            input_handler = daemon_input_request;
+        if (continuity_native_peer_receive_dispatch_meta(
+                peer, peer_id, sizeof(peer_id), mime, sizeof(mime),
+                file_name, sizeof(file_name), sha256, sizeof(sha256),
+                &pfd, &len, input_handler, input_receiver, &input_handled) != 0) {
             fprintf(stderr, "synapse-continuityd: peer receive failed reason=%s errno=%d (%s)\n",
                     continuity_native_peer_last_reason(), errno, strerror(errno));
+            close(peer);
+            return -1;
+        }
+        if (input_handled) {
+            if (input_receiver && input_receiver->session &&
+                input_receiver->session_peer_fd == peer)
+                return 0;
             close(peer);
             return -1;
         }
@@ -842,10 +1397,21 @@ static int handle_native_peer(int peer, const char *source_addr, bool crypto_req
     }
     if (strcmp(mime, CONTINUITY_DEVICE_MIME) == 0)
         return record_peer_status(len, peer_id, pending, state_path, origin_proven, trust, encrypted);
+    if (strcmp(mime, CONTINUITY_MEDIA_MIME) == 0)
+        return record_peer_media(len, peer_id, pending, origin_proven, trust, encrypted);
+    if (strcmp(mime, CONTINUITY_RING_MIME) == 0)
+        return record_peer_ring(len, peer_id, pending, origin_proven, trust, encrypted);
+    if (strcmp(mime, CONTINUITY_HANDOFF_MIME) == 0) {
+        bool handoff_handled = false;
+        int hrc = try_record_peer_handoff(len, peer_id, pending, origin_proven, trust,
+                                          encrypted, &handoff_handled);
+        if (handoff_handled) return hrc;
+    }
     /* The declared MIME is stored so consent can show what will be applied and
      * so the apply path can validate it. Authenticated peers carry verified trust. */
-    if (continuity_state_add_transfer_attested(&state, id, peer_id, mime[0] ? mime : "text/plain",
-                                               len, pending, origin_proven, trust) != 0) {
+    if (continuity_state_add_transfer_meta(&state, id, peer_id, mime[0] ? mime : "text/plain",
+                                           len, pending, file_name, sha256,
+                                           origin_proven, trust) != 0) {
         fprintf(stderr, "synapse-continuityd: transfer add failed errno=%d (%s)\n", errno, strerror(errno));
         unlink(pending);
         return -1;
@@ -857,9 +1423,15 @@ static int handle_native_peer(int peer, const char *source_addr, bool crypto_req
     }
 
     printf("{\"schema\":\"synapse.continuity.peer-receive/v1\",\"id\":\"%s\",\"peer\":\"%s\","
-           "\"bytes\":%llu,\"pending\":\"%s\",\"trust\":\"%s\",\"originProven\":%s,\"encrypted\":%s}\n",
-           id, peer_id, (unsigned long long)len, pending, trust,
-           origin_proven ? "true" : "false", encrypted ? "true" : "false");
+           "\"bytes\":%llu,\"pending\":\"%s\",\"fileName\":",
+           id, peer_id, (unsigned long long)len, pending);
+    if (file_name[0]) synapse_json_string(stdout, file_name);
+    else fputs("null", stdout);
+    fputs(",\"sha256\":", stdout);
+    if (sha256[0]) synapse_json_string(stdout, sha256);
+    else fputs("null", stdout);
+    printf(",\"trust\":\"%s\",\"originProven\":%s,\"encrypted\":%s}\n",
+           trust, origin_proven ? "true" : "false", encrypted ? "true" : "false");
     fflush(stdout);
     return 0;
 }
@@ -1008,6 +1580,7 @@ int main(int argc, char **argv) {
         unlink(path);
         return 2;
     }
+    daemon_input_receiver input_receiver = {.session_peer_fd = -1};
 
     /* Native TCP peer listener. It exists only when explicitly requested: an
      * unauthenticated remote surface must never be the default. */
@@ -1057,6 +1630,7 @@ int main(int argc, char **argv) {
         unlink(path);
         return 2;
     }
+    input_receiver.listener_enabled = (tcp_listener >= 0 && !crypto_required);
     int mdns_enabled = !mdns_arg || strcmp(mdns_arg, "on") == 0;
 
     continuity_native_advertise_handle adv_handle;
@@ -1132,15 +1706,58 @@ int main(int argc, char **argv) {
     sigaction(SIGPIPE, &ignore_action, NULL);
 
     for (;;) {
-        struct pollfd pfds[3];
+        if (input_receiver.session) {
+            continuity_input_session_result tick = continuity_input_session_tick(
+                input_receiver.session);
+            if (tick != CONTINUITY_INPUT_SESSION_OK) {
+                fprintf(stderr, "synapse-continuityd: input session ended result=%u\n",
+                        (unsigned)tick);
+                input_receiver_disarm(&input_receiver);
+            }
+        }
+        struct pollfd pfds[4];
         nfds_t n = 0;
+        const nfds_t local_index = n;
         pfds[n].fd = listener;
         pfds[n].events = POLLIN;
+        pfds[n].revents = 0;
         n++;
+        nfds_t tcp_index = (nfds_t)-1;
         if (tcp_listener >= 0) {
+            tcp_index = n;
             pfds[n].fd = tcp_listener;
             pfds[n].events = POLLIN;
+            pfds[n].revents = 0;
             n++;
+        }
+        nfds_t input_peer_index = (nfds_t)-1;
+        nfds_t input_eis_index = (nfds_t)-1;
+        if (input_receiver.session) {
+            int session_fd = continuity_input_session_network_fd(input_receiver.session);
+            int eis_fd = continuity_input_session_eis_fd(input_receiver.session);
+            if (session_fd >= 0) {
+                input_peer_index = n;
+                pfds[n].fd = session_fd;
+                pfds[n].events = POLLIN;
+                pfds[n].revents = 0;
+                n++;
+            }
+            if (eis_fd >= 0) {
+                input_eis_index = n;
+                pfds[n].fd = eis_fd;
+                pfds[n].events = POLLIN;
+                pfds[n].revents = 0;
+                n++;
+            }
+        } else if (input_receiver.armed && input_receiver.sink) {
+            int eis_fd = continuity_input_ei_sink_fd(input_receiver.sink);
+            if (eis_fd >= 0) {
+                input_eis_index = n;
+                pfds[n].fd = eis_fd;
+                pfds[n].events = POLLIN;
+                pfds[n].revents = 0;
+                n++;
+            }
         }
         int r = poll(pfds, n, 1000);
         /* Capture the poll result before anything else runs. The advertisement
@@ -1178,9 +1795,43 @@ int main(int argc, char **argv) {
             if (poll_errno == EINTR) continue;
             break;
         }
+        if (input_eis_index != (nfds_t)-1 && input_receiver.armed &&
+            input_receiver.sink && pfds[input_eis_index].revents) {
+            short events = pfds[input_eis_index].revents;
+            bool failed = (events & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+            if (!failed && (events & POLLIN)) {
+                if (input_receiver.session) {
+                    continuity_input_session_result result =
+                        continuity_input_session_dispatch_eis(input_receiver.session);
+                    failed = result != CONTINUITY_INPUT_SESSION_OK;
+                } else {
+                    continuity_input_ei_result result =
+                        continuity_input_ei_sink_dispatch(input_receiver.sink);
+                    failed = result == CONTINUITY_INPUT_EI_FAILURE ||
+                             result == CONTINUITY_INPUT_EI_ARGUMENT;
+                }
+            }
+            if (failed) {
+                fprintf(stderr, "synapse-continuityd: input portal EIS endpoint failed\n");
+                input_receiver_disarm(&input_receiver);
+            }
+        }
+        if (input_peer_index != (nfds_t)-1 && input_receiver.session &&
+            pfds[input_peer_index].revents) {
+            continuity_input_session_result result =
+                (pfds[input_peer_index].revents & POLLIN)
+                    ? continuity_input_session_receive(input_receiver.session)
+                    : CONTINUITY_INPUT_SESSION_IO;
+            if (result != CONTINUITY_INPUT_SESSION_OK) {
+                fprintf(stderr, "synapse-continuityd: input session ended result=%u\n",
+                        (unsigned)result);
+                input_receiver_disarm(&input_receiver);
+            }
+        }
         for (nfds_t i = 0; i < n; i++) {
+            if (i == input_peer_index || i == input_eis_index) continue;
             if (!(pfds[i].revents & POLLIN)) continue;
-            if (pfds[i].fd == listener) {
+            if (i == local_index) {
                 int conn = accept(listener, NULL, NULL);
                 if (conn < 0) continue;
                 struct timeval tv = {.tv_sec = DAEMON_SOCKET_TIMEOUT_MS / 1000,
@@ -1190,12 +1841,14 @@ int main(int argc, char **argv) {
                 struct ucred credential;
                 socklen_t credential_len = sizeof(credential);
                 if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &credential, &credential_len) != 0 ||
+                    credential_len != sizeof(credential) || credential.pid <= 0 ||
                     credential.uid != getuid()) {
                     close(conn);
                     continue;
                 }
-                handle_connection(conn, request_buf, DAEMON_RESPONSE_LIMIT);
-            } else if (tcp_listener >= 0 && pfds[i].fd == tcp_listener) {
+                handle_connection(conn, request_buf, DAEMON_RESPONSE_LIMIT,
+                                  &input_receiver, credential.pid);
+            } else if (tcp_index != (nfds_t)-1 && i == tcp_index) {
                 /* The source address of a peer connection is reachability data,
                  * and it is the only independent observation of where the bytes
                  * actually came from. Discarding it meant a broker could report
@@ -1215,10 +1868,13 @@ int main(int argc, char **argv) {
                     if (inet_ntop(AF_INET6, &v6->sin6_addr, source, sizeof(source)))
                         source[CONTINUITY_ADDR_LEN - 1] = '\0';
                 }
-                (void)handle_native_peer(peer, source, crypto_required, request_buf, DAEMON_RESPONSE_LIMIT);
+                (void)handle_native_peer(peer, source, crypto_required, request_buf,
+                                         DAEMON_RESPONSE_LIMIT, &input_receiver);
             }
         }
     }
+
+    input_receiver_disarm(&input_receiver);
 
     continuity_native_advertise_stop(&adv_handle);
     if (tcp_listener >= 0) close(tcp_listener);

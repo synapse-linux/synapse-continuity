@@ -49,13 +49,14 @@ MDNS_ROOT ?=
 MDNS_REQUIREMENT := synapse-mdns >= 0.1.0-alpha.1
 ifeq ($(strip $(MDNS_ROOT)),)
 MDNS_PKG_CONFIG = $(PKG_CONFIG)
+MDNS_HEADER = $(shell $(MDNS_PKG_CONFIG) --exists '$(MDNS_REQUIREMENT)' && printf '%s/synapse/mdns.h' "$$($(MDNS_PKG_CONFIG) --variable=includedir synapse-mdns)")
 else
 MDNS_PKG_CONFIG = env PKG_CONFIG_PATH= PKG_CONFIG_SYSROOT_DIR="$(MDNS_ROOT)" PKG_CONFIG_LIBDIR="$(MDNS_ROOT)$(LIBDIR)/pkgconfig" $(PKG_CONFIG)
 TEST_LIBRARY_DIRS += $(MDNS_ROOT)$(LIBDIR)
+MDNS_HEADER = $(MDNS_ROOT)$(PREFIX)/include/synapse/mdns.h
 endif
 MDNS_CFLAGS = $(shell $(MDNS_PKG_CONFIG) --cflags '$(MDNS_REQUIREMENT)')
 MDNS_LIBS = $(shell $(MDNS_PKG_CONFIG) --libs '$(MDNS_REQUIREMENT)')
-MDNS_HEADER = $(shell $(MDNS_PKG_CONFIG) --exists '$(MDNS_REQUIREMENT)' && printf '%s/synapse/mdns.h' "$$($(MDNS_PKG_CONFIG) --variable=includedir synapse-mdns)")
 empty :=
 space := $(empty) $(empty)
 TEST_ENV = $(if $(strip $(TEST_LIBRARY_DIRS)),LD_LIBRARY_PATH="$(subst $(space),:,$(strip $(TEST_LIBRARY_DIRS)))$(if $(LD_LIBRARY_PATH),:$(LD_LIBRARY_PATH))")
@@ -67,20 +68,31 @@ LDLIBS ?=
 PKGS = libsystemd wayland-client json-c libcrypto
 PKG_CFLAGS = $(shell $(PKG_CONFIG) --cflags $(PKGS))
 PKG_LIBS = $(shell $(PKG_CONFIG) --libs $(PKGS)) -pthread
+INPUT_RUNTIME_PKGS = libei-1.0
+INPUT_RUNTIME_CFLAGS = $(shell $(PKG_CONFIG) --cflags $(INPUT_RUNTIME_PKGS))
+INPUT_RUNTIME_LIBS = $(shell $(PKG_CONFIG) --libs $(INPUT_RUNTIME_PKGS))
+INPUT_EI_TEST_PKGS = libei-1.0 libeis-1.0
+INPUT_EI_TEST_CFLAGS = $(shell $(PKG_CONFIG) --cflags $(INPUT_EI_TEST_PKGS))
+INPUT_EI_TEST_LIBS = $(shell $(PKG_CONFIG) --libs $(INPUT_EI_TEST_PKGS))
+INPUT_EVENT_COMPAT_CFLAGS := $(shell printf '%s\n' '#include <libei.h>' 'int main(void) { enum ei_event_type e = EI_EVENT_PONG; e = EI_EVENT_SYNC; return (int)e; }' | $(CC) $(INPUT_RUNTIME_CFLAGS) -std=c17 -fsyntax-only -x c - >/dev/null 2>&1 && printf '%s' '-DSYNAPSE_HAVE_LIBEI_PONG_SYNC=1')
+INPUT_PORTAL_TEST_PKGS = libsystemd
+INPUT_PORTAL_TEST_CFLAGS = $(shell $(PKG_CONFIG) --cflags $(INPUT_PORTAL_TEST_PKGS))
+INPUT_PORTAL_TEST_LIBS = $(shell $(PKG_CONFIG) --libs $(INPUT_PORTAL_TEST_PKGS))
 WAYLAND_SCANNER ?= wayland-scanner
 
 PROTOCOLS = protocols/ext-data-control-v1.xml protocols/wlr-data-control-unstable-v1.xml
 GENERATED_HEADERS = $(patsubst protocols/%.xml,$(BUILD_DIR)/gen/%-protocol.h,$(PROTOCOLS))
 GENERATED_CODE = $(patsubst protocols/%.xml,$(BUILD_DIR)/gen/%-protocol.c,$(PROTOCOLS))
 GEN_OBJECTS = $(patsubst $(BUILD_DIR)/gen/%.c,$(BUILD_DIR)/gen/%.o,$(GENERATED_CODE))
-SOURCES = src/main.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/client.c src/device.c src/notify.c src/trust.c src/crypto_channel.c src/touch_display.c src/touch_adapter.c src/touch_dashboard.c
-DAEMON_SOURCES = src/daemon.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/device.c src/trust.c src/crypto_channel.c src/touch_display.c src/touch_adapter.c src/touch_dashboard.c
+.SECONDARY: $(GENERATED_HEADERS) $(GENERATED_CODE)
+SOURCES = src/main.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/input_portal.c src/input_lease.c src/input_ei.c src/input_capture_portal.c src/input_capture_ei.c src/input_session.c src/input_wire.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/client.c src/device.c src/notify.c src/media.c src/trust.c src/crypto_channel.c src/peer_suite.c src/touch_display.c src/touch_adapter.c src/touch_dashboard.c
+DAEMON_SOURCES = src/daemon.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/input_lease.c src/input_ei.c src/input_session.c src/input_wire.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/device.c src/trust.c src/crypto_channel.c src/peer_suite.c src/touch_display.c src/touch_adapter.c src/touch_dashboard.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 DAEMON_OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(DAEMON_SOURCES))
 TARGET = $(BUILD_DIR)/synapse-continuity
 DAEMON_TARGET = $(BUILD_DIR)/synapse-continuityd
 
-.PHONY: all gui-all clean test mdns-test trust-test display-test input-lease-test clipboard-io-test gui-test build-directory-test check-mdns install isa-check gate
+.PHONY: all gui-all clean test mdns-test media-test trust-test suite-test display-test input-lease-test input-ei-test input-ei-capture-test input-wire-test input-native-handshake-test input-receiver-owner-test input-portal-test input-capture-portal-test clipboard-io-test gui-test build-directory-test check-mdns check-input-runtime check-input-ei check-input-portal install isa-check gate
 all: $(TARGET) $(DAEMON_TARGET) | check-mdns
 
 check-mdns:
@@ -101,14 +113,26 @@ $(BUILD_DIR)/gen/%-protocol.c: protocols/%.xml | $(BUILD_DIR)/gen
 $(BUILD_DIR)/gen/%.o: $(BUILD_DIR)/gen/%.c $(BUILD_DIR)/gen/%.h
 	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(PKG_CFLAGS) -c -o "$@" "$<"
 
-$(BUILD_DIR)/%.o: src/%.c src/continuity_internal.h src/trust.h src/crypto_channel.h src/touch_display.h src/touch_adapter.h src/touch_dashboard.h $(MDNS_HEADER) $(GENERATED_HEADERS) | $(BUILD_DIR) check-mdns
+check-input-runtime:
+	@$(PKG_CONFIG) --exists $(INPUT_RUNTIME_PKGS) || { echo 'libei-1.0 development metadata is required for the input receiver daemon' >&2; exit 1; }
+
+$(BUILD_DIR)/input_ei.o: src/input_ei.c src/input_ei.h src/input_lease.h src/continuity_internal.h $(MDNS_HEADER) $(GENERATED_HEADERS) | $(BUILD_DIR) check-mdns check-input-runtime
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(CORE_CFLAGS) $(MDNS_CFLAGS) $(PKG_CFLAGS) $(INPUT_RUNTIME_CFLAGS) -I"$(BUILD_DIR)/gen" -c -o "$@" "$<"
+
+$(BUILD_DIR)/input_capture_ei.o: src/input_capture_ei.c src/input_capture_ei.h src/input_ei.h src/input_lease.h src/continuity_internal.h $(MDNS_HEADER) $(GENERATED_HEADERS) | $(BUILD_DIR) check-mdns check-input-runtime
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(CORE_CFLAGS) $(MDNS_CFLAGS) $(PKG_CFLAGS) $(INPUT_RUNTIME_CFLAGS) $(INPUT_EVENT_COMPAT_CFLAGS) -I"$(BUILD_DIR)/gen" -c -o "$@" "$<"
+
+$(BUILD_DIR)/input_capture_portal.o: src/input_capture_portal.c src/input_capture_portal.h src/continuity_internal.h $(MDNS_HEADER) $(GENERATED_HEADERS) | $(BUILD_DIR) check-mdns
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(CORE_CFLAGS) $(MDNS_CFLAGS) $(PKG_CFLAGS) -I"$(BUILD_DIR)/gen" -c -o "$@" "$<"
+
+$(BUILD_DIR)/%.o: src/%.c src/continuity_internal.h src/trust.h src/crypto_channel.h src/peer_suite.h src/touch_display.h src/touch_adapter.h src/touch_dashboard.h $(MDNS_HEADER) $(GENERATED_HEADERS) | $(BUILD_DIR) check-mdns
 	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(CORE_CFLAGS) $(MDNS_CFLAGS) $(PKG_CFLAGS) -I"$(BUILD_DIR)/gen" -c -o "$@" "$<"
 
 $(TARGET): $(OBJECTS) $(GEN_OBJECTS)
-	$(CC) -o "$@" $(OBJECTS) $(GEN_OBJECTS) $(BASE_LDFLAGS) $(LDFLAGS) $(CORE_LIBS) $(MDNS_LIBS) $(PKG_LIBS) $(LDLIBS)
+	$(CC) -o "$@" $(OBJECTS) $(GEN_OBJECTS) $(BASE_LDFLAGS) $(LDFLAGS) $(CORE_LIBS) $(MDNS_LIBS) $(PKG_LIBS) $(INPUT_RUNTIME_LIBS) $(LDLIBS)
 
 $(DAEMON_TARGET): $(DAEMON_OBJECTS) $(GEN_OBJECTS)
-	$(CC) -o "$@" $(DAEMON_OBJECTS) $(GEN_OBJECTS) $(BASE_LDFLAGS) $(LDFLAGS) $(CORE_LIBS) $(MDNS_LIBS) $(PKG_LIBS) $(LDLIBS)
+	$(CC) -o "$@" $(DAEMON_OBJECTS) $(GEN_OBJECTS) $(BASE_LDFLAGS) $(LDFLAGS) $(CORE_LIBS) $(MDNS_LIBS) $(PKG_LIBS) $(INPUT_RUNTIME_LIBS) $(LDLIBS)
 
 # Mechanical fixtures belong to the independent library. Continuity retains
 # only its own policy projection over test-supplied neutral API observations.
@@ -118,8 +142,17 @@ $(BUILD_DIR)/mdns-policy: tests/mdns-policy.c src/continuity_internal.h $(MDNS_H
 mdns-test: $(BUILD_DIR)/mdns-policy
 	$(TEST_ENV) "$(BUILD_DIR)/mdns-policy"
 
+$(BUILD_DIR)/mpris-fixture: tests/mpris-fixture.c | $(BUILD_DIR)
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(shell $(PKG_CONFIG) --cflags libsystemd) -o "$@" "$<" $(BASE_LDFLAGS) $(LDFLAGS) $(shell $(PKG_CONFIG) --libs libsystemd)
+
+media-test: $(TARGET) $(BUILD_DIR)/mpris-fixture | check-mdns
+	$(TEST_ENV) bash tests/media-inventory.sh "$(abspath $(TARGET))" "$(abspath $(BUILD_DIR)/mpris-fixture)"
+
 trust-test: $(TARGET) $(DAEMON_TARGET)
 	$(TEST_ENV) python3 -B tests/trust-crypto-run.py --bin "$(abspath $(TARGET))" --daemon "$(abspath $(DAEMON_TARGET))" -v
+
+suite-test: $(TARGET) $(DAEMON_TARGET)
+	$(TEST_ENV) python3 -B tests/desktop-suite-run.py --bin "$(abspath $(TARGET))" --daemon "$(abspath $(DAEMON_TARGET))" -v
 
 display-test: $(TARGET)
 	$(TEST_ENV) python3 -B tests/touch-display-run.py --bin "$(abspath $(TARGET))" -v
@@ -129,6 +162,54 @@ $(BUILD_DIR)/input-lease-test: tests/input-lease.c src/input_lease.c src/input_l
 
 input-lease-test: $(BUILD_DIR)/input-lease-test
 	"$(BUILD_DIR)/input-lease-test"
+
+check-input-ei:
+	@$(PKG_CONFIG) --exists $(INPUT_EI_TEST_PKGS) || { echo 'libei-1.0 and libeis-1.0 development metadata are required for input backend tests' >&2; exit 1; }
+
+$(BUILD_DIR)/input-ei-test: tests/input-ei.c src/input_ei.c src/input_ei.h src/input_lease.c src/input_lease.h src/input_session.c src/input_session.h src/input_wire.c src/input_wire.h src/ipc.c src/continuity_internal.h $(MDNS_HEADER) | $(BUILD_DIR) check-input-ei check-mdns
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(INPUT_EI_TEST_CFLAGS) $(MDNS_CFLAGS) -Isrc -o "$@" tests/input-ei.c src/input_ei.c src/input_lease.c src/input_session.c src/input_wire.c src/ipc.c $(BASE_LDFLAGS) $(LDFLAGS) $(INPUT_EI_TEST_LIBS) $(LDLIBS)
+
+input-ei-test: $(BUILD_DIR)/input-ei-test
+	"$(BUILD_DIR)/input-ei-test"
+
+$(BUILD_DIR)/input-ei-capture-test: tests/input-ei-capture.c src/input_capture_ei.c src/input_capture_ei.h src/input_ei.h src/input_lease.c src/input_lease.h src/input_wire.c src/input_wire.h src/ipc.c src/continuity_internal.h $(MDNS_HEADER) | $(BUILD_DIR) check-input-ei check-mdns
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(INPUT_EI_TEST_CFLAGS) $(INPUT_EVENT_COMPAT_CFLAGS) $(MDNS_CFLAGS) -Isrc -o "$@" tests/input-ei-capture.c src/input_capture_ei.c src/input_lease.c src/input_wire.c src/ipc.c $(BASE_LDFLAGS) $(LDFLAGS) $(INPUT_EI_TEST_LIBS) $(LDLIBS)
+
+input-ei-capture-test: $(BUILD_DIR)/input-ei-capture-test
+	"$(BUILD_DIR)/input-ei-capture-test"
+
+$(BUILD_DIR)/input-wire-test: tests/input-wire.c src/input_wire.c src/input_wire.h src/input_ei.h src/ipc.c src/continuity_internal.h $(MDNS_HEADER) | $(BUILD_DIR) check-mdns
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(MDNS_CFLAGS) -Isrc -o "$@" tests/input-wire.c src/input_wire.c src/ipc.c $(BASE_LDFLAGS) $(LDFLAGS) $(LDLIBS)
+
+input-wire-test: $(BUILD_DIR)/input-wire-test
+	"$(BUILD_DIR)/input-wire-test"
+
+$(BUILD_DIR)/input-native-handshake-test: tests/input-native-handshake.c $(OBJECTS) $(GEN_OBJECTS) | $(BUILD_DIR) check-input-runtime
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(CORE_CFLAGS) $(PKG_CFLAGS) $(MDNS_CFLAGS) $(INPUT_RUNTIME_CFLAGS) -Isrc -pthread -o "$@" tests/input-native-handshake.c $(filter-out $(BUILD_DIR)/main.o,$(OBJECTS)) $(GEN_OBJECTS) $(BASE_LDFLAGS) $(LDFLAGS) $(CORE_LIBS) $(PKG_LIBS) $(MDNS_LIBS) $(INPUT_RUNTIME_LIBS) -pthread $(LDLIBS)
+
+input-native-handshake-test: $(BUILD_DIR)/input-native-handshake-test
+	$(TEST_ENV) "$(BUILD_DIR)/input-native-handshake-test"
+
+$(BUILD_DIR)/input-receiver-owner-test: tests/input-receiver-owner.c $(OBJECTS) $(GEN_OBJECTS) | $(BUILD_DIR) check-input-runtime
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(CORE_CFLAGS) $(MDNS_CFLAGS) $(PKG_CFLAGS) $(INPUT_RUNTIME_CFLAGS) -Isrc -pthread -o "$@" tests/input-receiver-owner.c $(filter-out $(BUILD_DIR)/main.o,$(OBJECTS)) $(GEN_OBJECTS) $(BASE_LDFLAGS) $(LDFLAGS) $(CORE_LIBS) $(PKG_LIBS) $(MDNS_LIBS) $(INPUT_RUNTIME_LIBS) -pthread $(LDLIBS)
+
+input-receiver-owner-test: $(BUILD_DIR)/input-receiver-owner-test
+
+check-input-portal:
+	@$(PKG_CONFIG) --exists $(INPUT_PORTAL_TEST_PKGS) || { echo 'libsystemd development metadata is required for portal tests' >&2; exit 1; }
+	@command -v dbus-run-session >/dev/null || { echo 'dbus-run-session is required for portal tests' >&2; exit 1; }
+
+$(BUILD_DIR)/input-portal-test: tests/input-portal.c src/input_portal.c src/input_portal.h | $(BUILD_DIR) check-input-portal
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(INPUT_PORTAL_TEST_CFLAGS) -Isrc -pthread -o "$@" tests/input-portal.c src/input_portal.c $(BASE_LDFLAGS) $(LDFLAGS) $(INPUT_PORTAL_TEST_LIBS) -pthread $(LDLIBS)
+
+input-portal-test: $(BUILD_DIR)/input-portal-test
+	dbus-run-session -- "$(BUILD_DIR)/input-portal-test"
+
+$(BUILD_DIR)/input-capture-portal-test: tests/input-capture-portal.c src/input_capture_portal.c src/input_capture_portal.h | $(BUILD_DIR) check-input-portal
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(INPUT_PORTAL_TEST_CFLAGS) -Isrc -pthread -o "$@" tests/input-capture-portal.c src/input_capture_portal.c $(BASE_LDFLAGS) $(LDFLAGS) $(INPUT_PORTAL_TEST_LIBS) -pthread $(LDLIBS)
+
+input-capture-portal-test: $(BUILD_DIR)/input-capture-portal-test
+	dbus-run-session -- "$(BUILD_DIR)/input-capture-portal-test"
 
 # Link only the retained clipboard I/O helpers; discarded sections keep the
 # unit test independent of the core and mDNS runtime APIs.
@@ -169,10 +250,10 @@ gui-test: $(TARGET) $(DAEMON_TARGET) $(TOUCH_GUI_TARGET) $(TOUCH_GUI_TEST)
 build-directory-test: | check-mdns
 	CORE_ROOT="$(CORE_ROOT)" MDNS_ROOT="$(MDNS_ROOT)" CC="$(CC)" BASE_CFLAGS="$(BASE_CFLAGS)" BASE_ASFLAGS="$(BASE_ASFLAGS)" BASE_LDFLAGS="$(BASE_LDFLAGS)" CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS)" LDFLAGS="$(LDFLAGS)" $(TEST_ENV) python3 -I -B tests/build-directory.py
 
-test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-policy $(BUILD_DIR)/clipboard-io-test build-directory-test input-lease-test | check-mdns
+test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-policy $(BUILD_DIR)/clipboard-io-test build-directory-test input-lease-test input-ei-test input-ei-capture-test input-wire-test input-native-handshake-test input-receiver-owner-test input-portal-test input-capture-portal-test media-test trust-test display-test suite-test | check-mdns
 	$(TEST_ENV) "$(BUILD_DIR)/mdns-policy"
 	$(TEST_ENV) "$(BUILD_DIR)/clipboard-io-test"
-	$(TEST_ENV) ./tests/run.sh "$(abspath $(TARGET))" "$(abspath $(DAEMON_TARGET))"
+	$(TEST_ENV) ./tests/run.sh "$(abspath $(TARGET))" "$(abspath $(DAEMON_TARGET))" "$(abspath $(BUILD_DIR)/input-receiver-owner-test)"
 
 install: $(TARGET) $(DAEMON_TARGET) $(if $(filter 1,$(BUILD_GUI)),$(TOUCH_GUI_TARGET))
 	install -D -m 0755 "$(TARGET)" "$(DESTDIR)$(BINDIR)/synapse-continuity"
@@ -185,6 +266,7 @@ endif
 	install -D -m 0644 CHANGELOG.md "$(DESTDIR)$(DATADIR)/doc/synapse-continuity/CHANGELOG.md"
 	install -D -m 0644 docs/architecture.md "$(DESTDIR)$(DATADIR)/doc/synapse-continuity/architecture.md"
 	install -D -m 0644 docs/json-contracts.md "$(DESTDIR)$(DATADIR)/doc/synapse-continuity/json-contracts.md"
+	install -D -m 0644 docs/input-sharing-protocol.md "$(DESTDIR)$(DATADIR)/doc/synapse-continuity/input-sharing-protocol.md"
 	install -D -m 0644 LICENSE "$(DESTDIR)$(DATADIR)/licenses/synapse-continuity/LICENSE"
 
 clean:

@@ -264,7 +264,39 @@ not dismiss the message.
 
 NOTE: `TODO: capture screenshot of desktop notification popup triggered by synapse-continuity message notify <token>`
 
-== 7. Route Planning, Broker Commands, and Self-Tests
+== 7. Media Control, Input Sharing, Activity Handoff & Attention Ring
+
+[source,bash]
+----
+# Enumerate local MPRIS2 players and control a specific owner-verified handle
+build/synapse-continuity media players --format text
+build/synapse-continuity media command player-0123456789abcdef play-pause --format json
+build/synapse-continuity media send --peer peer-0123456789abcdef --crypto --format json
+build/synapse-continuity peers media --format text
+
+# Direct Wayland clipboard send (sealed memfd, no disk temp file) & file send with SHA-256
+build/synapse-continuity clipboard send --peer peer-0123456789abcdef --crypto
+build/synapse-continuity file send --peer peer-0123456789abcdef --file archive.tar.zst --crypto
+build/synapse-continuity message copy message-1790543023-ca3e
+
+# Registered TTL-bounded Activity Handoff
+build/synapse-continuity handoff send --peer peer-0123456789abcdef \
+  --app org.synapse.files --uri https://synapse-linux.github.io/docs --ttl 300 --crypto
+build/synapse-continuity handoff list --format text
+build/synapse-continuity handoff accept handoff-1798605000-0123abcd
+
+# Opt-in rate-limited Peer Attention Ring
+build/synapse-continuity ring arm --duration 3600 --require-verified
+build/synapse-continuity ring send --peer peer-0123456789abcdef --note "Desk locator" --crypto
+build/synapse-continuity ring list --format text
+build/synapse-continuity ring alert ring-1798605010-89abcdef
+
+# Portal-authorized native keyboard & pointer sharing (libei + XDG portals)
+build/synapse-continuity input receive --peer peer-0123456789abcdef --lease-ms 60000
+build/synapse-continuity input share --peer peer-0123456789abcdef --edge right --lease-ms 60000
+----
+
+== 8. Route Planning, Broker Commands, and Self-Tests
 
 [source,bash]
 ----
@@ -290,7 +322,7 @@ build/synapse-continuity daemon status
 build/synapse-continuity daemon transfer.list '{}'
 ----
 
-== 8. Environment Variables & Troubleshooting
+== 9. Environment Variables & Troubleshooting
 
 === Isolation Overrides
 

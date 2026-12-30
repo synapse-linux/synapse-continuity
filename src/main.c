@@ -2,8 +2,14 @@
 #define _GNU_SOURCE
 
 #include "continuity_internal.h"
+#include "input_capture_ei.h"
+#include "input_capture_portal.h"
+#include "input_lease.h"
+#include "input_portal.h"
+#include "input_session.h"
 #include "trust.h"
 #include "crypto_channel.h"
+#include "peer_suite.h"
 #include "touch_display.h"
 #include "touch_adapter.h"
 #include "touch_dashboard.h"
@@ -17,7 +23,11 @@
 #include <unistd.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <signal.h>
+#include <poll.h>
 
 #define CLI_MIME_DEFAULT "text/plain;charset=utf-8"
 
@@ -31,6 +41,639 @@ static bool route_flag(int argc, char **argv, int start, const char *key) {
     for (int i = start; i < argc; i++)
         if (strcmp(argv[i], key) == 0) return true;
     return false;
+}
+
+static volatile sig_atomic_t input_receive_stop_requested;
+static volatile sig_atomic_t input_share_stop_requested;
+
+static void input_receive_signal(int signum) {
+    (void)signum;
+    input_receive_stop_requested = 1;
+}
+
+static void input_share_signal(int signum) {
+    (void)signum;
+    input_share_stop_requested = 1;
+}
+
+static int parse_input_lease(const char *text, uint32_t *lease_ms_out) {
+    if (!text || !*text || !lease_ms_out) return -1;
+    uint64_t value = 0;
+    for (size_t i = 0; text[i]; i++) {
+        if (text[i] < '0' || text[i] > '9') return -1;
+        unsigned digit = (unsigned)(text[i] - '0');
+        if (value > (UINT32_MAX - digit) / 10U) return -1;
+        value = value * 10U + digit;
+    }
+    if (value < CONTINUITY_INPUT_LEASE_MIN_MS ||
+        value > CONTINUITY_INPUT_LEASE_MAX_MS) return -1;
+    *lease_ms_out = (uint32_t)value;
+    return 0;
+}
+
+static int input_receive_status(const char *socket_path, char *response,
+                                size_t response_cap, bool *armed, bool *ready,
+                                bool *active, bool *owned) {
+    if (!socket_path || !response || response_cap == 0 || !armed || !ready ||
+        !active || !owned)
+        return -1;
+    if (continuity_client_message(socket_path, "input.receive.status", NULL, -1,
+                                  response, response_cap) != 0)
+        return -1;
+    size_t length = strnlen(response, response_cap);
+    if (length == response_cap ||
+        continuity_msg_bool((const uint8_t *)response, length, "armed", armed) != 0 ||
+        continuity_msg_bool((const uint8_t *)response, length, "ready", ready) != 0 ||
+        continuity_msg_bool((const uint8_t *)response, length, "active", active) != 0 ||
+        continuity_msg_bool((const uint8_t *)response, length, "owned", owned) != 0)
+        return -1;
+    return 0;
+}
+
+static int input_receive_stop_owned(const char *socket_path, char *response,
+                                    size_t response_cap) {
+    if (!socket_path || !response || response_cap == 0) return -1;
+    if (continuity_client_message(socket_path, "input.receive.stop", NULL, -1,
+                                  response, response_cap) != 0)
+        return -1;
+    size_t length = strnlen(response, response_cap);
+    if (length == response_cap) return -1;
+    char error[64];
+    if (continuity_msg_string((const uint8_t *)response, length, "error",
+                              error, sizeof(error)) == 0)
+        return -1;
+    bool armed = true;
+    if (continuity_msg_bool((const uint8_t *)response, length, "armed",
+                            &armed) != 0 || armed)
+        return -1;
+    return 0;
+}
+
+static int input_receive_run(const char *selected_peer_id, uint32_t lease_ms) {
+    if (!continuity_peer_id_valid(selected_peer_id)) {
+        fputs("synapse-continuity: invalid selected peer ID\n", stderr);
+        return 2;
+    }
+    char socket_path[SYNAPSE_PATH_MAX];
+    if (continuity_socket_path(socket_path, sizeof(socket_path)) != 0) {
+        fputs("synapse-continuity: cannot resolve daemon socket\n", stderr);
+        return 2;
+    }
+    continuity_input_portal_result portal_result = CONTINUITY_INPUT_PORTAL_FAILURE;
+    continuity_input_portal_session *portal =
+        continuity_input_portal_open(&portal_result);
+    if (!portal) {
+        fprintf(stderr, "synapse-continuity: local input portal did not authorize a session (result=%u)\n",
+                (unsigned)portal_result);
+        return 2;
+    }
+    int portal_fd = continuity_input_portal_take_eis_fd(portal);
+    if (portal_fd < 0) {
+        continuity_input_portal_close(portal);
+        fputs("synapse-continuity: portal did not provide an EIS descriptor\n", stderr);
+        return 2;
+    }
+
+    char params[256];
+    int params_len = snprintf(params, sizeof(params),
+        "{\"selectedPeer\":\"%s\",\"leaseMs\":%u,\"consent\":\"portal-approved\"}",
+        selected_peer_id, (unsigned)lease_ms);
+    char response[4096] = {0};
+    int rc = params_len < 0 || (size_t)params_len >= sizeof(params) ? -1 :
+        continuity_client_message(socket_path, "input.receive.arm", params,
+                                   portal_fd, response, sizeof(response));
+    close(portal_fd);
+    if (rc != 0) {
+        continuity_input_portal_close(portal);
+        fputs("synapse-continuity: daemon could not arm input receiver\n", stderr);
+        return 2;
+    }
+    bool armed = false, owned = false;
+    size_t response_len = strnlen(response, sizeof(response));
+    if (response_len == sizeof(response) ||
+        continuity_msg_bool((const uint8_t *)response, response_len,
+                            "armed", &armed) != 0 || !armed ||
+        continuity_msg_bool((const uint8_t *)response, response_len,
+                            "owned", &owned) != 0 || !owned) {
+        fputs(response, stdout);
+        continuity_input_portal_close(portal);
+        return 2;
+    }
+    fputs(response, stdout);
+    fflush(stdout);
+
+    struct sigaction action = {0};
+    struct sigaction previous_int = {0};
+    struct sigaction previous_term = {0};
+    action.sa_handler = input_receive_signal;
+    sigemptyset(&action.sa_mask);
+    input_receive_stop_requested = 0;
+    if (sigaction(SIGINT, &action, &previous_int) != 0) {
+        fputs("synapse-continuity: cannot install receiver stop handler\n", stderr);
+        (void)input_receive_stop_owned(socket_path, response, sizeof(response));
+        continuity_input_portal_close(portal);
+        return 2;
+    }
+    if (sigaction(SIGTERM, &action, &previous_term) != 0) {
+        fputs("synapse-continuity: cannot install receiver stop handler\n", stderr);
+        (void)sigaction(SIGINT, &previous_int, NULL);
+        (void)input_receive_stop_owned(socket_path, response, sizeof(response));
+        continuity_input_portal_close(portal);
+        return 2;
+    }
+
+    bool last_ready = false;
+    bool last_active = false;
+    int exit_code = 0;
+    while (!input_receive_stop_requested) {
+        bool ready = false;
+        bool active = false;
+        bool owned = false;
+        if (input_receive_status(socket_path, response, sizeof(response),
+                                 &armed, &ready, &active, &owned) != 0) {
+            fputs("synapse-continuity: input receiver status unavailable\n", stderr);
+            exit_code = 2;
+            break;
+        }
+        if (!armed) {
+            fputs(response, stdout);
+            fflush(stdout);
+            break;
+        }
+        if (!owned) {
+            fputs("synapse-continuity: receiver ownership changed; leaving the other operation untouched\n",
+                  stderr);
+            exit_code = 2;
+            break;
+        }
+        if (ready != last_ready || active != last_active) {
+            fputs(response, stdout);
+            fflush(stdout);
+            last_ready = ready;
+            last_active = active;
+        }
+        (void)poll(NULL, 0, 500);
+    }
+    if (input_receive_stop_requested) {
+        if (input_receive_stop_owned(socket_path, response, sizeof(response)) == 0) {
+            fputs(response, stdout);
+            fflush(stdout);
+        } else {
+            fputs("synapse-continuity: could not stop the owned input receiver\n",
+                  stderr);
+            exit_code = 2;
+        }
+    }
+    (void)sigaction(SIGINT, &previous_int, NULL);
+    (void)sigaction(SIGTERM, &previous_term, NULL);
+    continuity_input_portal_close(portal);
+    return exit_code;
+}
+
+static int parse_input_edge(const char *text,
+                            continuity_input_capture_edge *edge_out) {
+    if (!text || !edge_out) return -1;
+    if (strcmp(text, "left") == 0)
+        *edge_out = CONTINUITY_INPUT_CAPTURE_EDGE_LEFT;
+    else if (strcmp(text, "right") == 0)
+        *edge_out = CONTINUITY_INPUT_CAPTURE_EDGE_RIGHT;
+    else if (strcmp(text, "top") == 0)
+        *edge_out = CONTINUITY_INPUT_CAPTURE_EDGE_TOP;
+    else if (strcmp(text, "bottom") == 0)
+        *edge_out = CONTINUITY_INPUT_CAPTURE_EDGE_BOTTOM;
+    else
+        return -1;
+    return 0;
+}
+
+static int input_share_peer_preflight(const char *selected_peer_id) {
+    if (!selected_peer_id || !continuity_peer_id_valid(selected_peer_id)) return -1;
+    continuity_peer_discovery peers;
+    if (continuity_peer_discover(&peers) != 0) return -1;
+    for (size_t i = 0; i < peers.count; i++) {
+        if (strcmp(peers.peers[i].peer_id, selected_peer_id) == 0 &&
+            peers.peers[i].address[0] && peers.peers[i].port != 0)
+            return 0;
+    }
+    return -1;
+}
+
+static uint64_t input_share_now_ms(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 || now.tv_sec < 0) return 0;
+    return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
+}
+
+static int input_share_capture_activation_state(
+    const continuity_input_capture_portal *portal,
+    const continuity_input_ei_capture *capture) {
+    if (!continuity_input_capture_portal_active(portal) ||
+        !continuity_input_ei_capture_ready(capture) ||
+        !continuity_input_ei_capture_active(capture))
+        return 0;
+    uint32_t activation_id = 0;
+    if (continuity_input_capture_portal_activation_id(portal, &activation_id) &&
+        !continuity_input_ei_capture_active_sequence_matches(capture, activation_id))
+        return -1;
+    return 1;
+}
+
+static int input_share_service_local(
+    continuity_input_capture_portal *portal,
+    continuity_input_ei_capture *capture, int network_fd, int timeout_ms,
+    bool *portal_ended, bool *network_failed) {
+    if (!portal || !capture || !portal_ended || !network_failed) return -1;
+    *portal_ended = false;
+    *network_failed = false;
+    int bus_fd = continuity_input_capture_portal_bus_fd(portal);
+    int bus_events = continuity_input_capture_portal_bus_events(portal);
+    int ei_fd = continuity_input_ei_capture_fd(capture);
+    if (bus_fd < 0 || bus_events < 0 || ei_fd < 0) return -1;
+    struct pollfd descriptors[3] = {
+        {.fd = bus_fd, .events = (short)bus_events, .revents = 0},
+        {.fd = ei_fd, .events = POLLIN, .revents = 0},
+        {.fd = network_fd, .events = network_fd >= 0 ? POLLIN : 0, .revents = 0},
+    };
+    nfds_t count = network_fd >= 0 ? 3U : 2U;
+    int polled = poll(descriptors, count, timeout_ms);
+    if (polled < 0) return errno == EINTR ? 0 : -1;
+
+    if (descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL)) return -1;
+    if (descriptors[0].revents & descriptors[0].events) {
+        if (continuity_input_capture_portal_dispatch(portal) !=
+            CONTINUITY_INPUT_CAPTURE_PORTAL_OK)
+            return -1;
+    }
+    if (descriptors[1].revents & (POLLERR | POLLHUP | POLLNVAL)) return -1;
+    if (descriptors[1].revents & POLLIN) {
+        if (continuity_input_ei_capture_dispatch(capture) !=
+            CONTINUITY_INPUT_CAPTURE_OK)
+            return -1;
+    }
+    if (network_fd >= 0 && descriptors[2].revents != 0) {
+        if (descriptors[2].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            *network_failed = true;
+        } else if (descriptors[2].revents & POLLIN) {
+            uint8_t unexpected = 0;
+            ssize_t received = recv(network_fd, &unexpected, sizeof(unexpected),
+                                    MSG_PEEK | MSG_DONTWAIT);
+            if (received == 0 || received > 0 ||
+                (received < 0 && errno != EAGAIN && errno != EWOULDBLOCK &&
+                 errno != EINTR))
+                *network_failed = true;
+        }
+    }
+    if (continuity_input_capture_portal_failed(portal) ||
+        continuity_input_ei_capture_fd(capture) < 0)
+        return -1;
+
+    continuity_input_capture_portal_event event;
+    while (continuity_input_capture_portal_pop(portal, &event)) {
+        if (event.type == CONTINUITY_INPUT_CAPTURE_PORTAL_DEACTIVATED ||
+            event.type == CONTINUITY_INPUT_CAPTURE_PORTAL_DISABLED ||
+            event.type == CONTINUITY_INPUT_CAPTURE_PORTAL_CLOSED)
+            *portal_ended = true;
+    }
+    return 0;
+}
+
+static void input_share_print_event(output_format format, const char *event,
+                                    const char *peer_id, uint32_t lease_ms,
+                                    const char *reason) {
+    if (format == OUTPUT_TEXT) {
+        if (strcmp(event, "ready") == 0)
+            printf("input share ready with %s for %u ms\n", peer_id,
+                   (unsigned)lease_ms);
+        else
+            printf("input share ended with %s: %s\n", peer_id,
+                   reason ? reason : "unspecified");
+        return;
+    }
+    fputs("{\"schema\":\"synapse.continuity.input-share/v1\",\"event\":", stdout);
+    synapse_json_string(stdout, event);
+    fputs(",\"peerId\":", stdout);
+    synapse_json_string(stdout, peer_id);
+    if (strcmp(event, "ready") == 0) {
+        printf(",\"leaseMs\":%u}\n", (unsigned)lease_ms);
+    } else {
+        fputs(",\"reason\":", stdout);
+        synapse_json_string(stdout, reason ? reason : "unspecified");
+        puts("}");
+    }
+    fflush(stdout);
+}
+
+static int input_share_wait_capture_active(
+    continuity_input_capture_portal *portal,
+    continuity_input_ei_capture *capture) {
+    while (!input_share_stop_requested) {
+        if (continuity_input_capture_portal_failed(portal) ||
+            continuity_input_ei_capture_fd(capture) < 0)
+            return -1;
+        int activation_state =
+            input_share_capture_activation_state(portal, capture);
+        if (activation_state > 0) return 0;
+        if (activation_state < 0) return -1;
+        bool portal_ended = false;
+        bool network_failed = false;
+        if (input_share_service_local(portal, capture, -1, 500,
+                                      &portal_ended, &network_failed) != 0 ||
+            portal_ended)
+            return -1;
+    }
+    return 1;
+}
+
+static int input_share_heartbeat_if_due(continuity_input_source *source,
+                                        uint64_t *heartbeat_at,
+                                        const char **reason_out) {
+    if (!source || !heartbeat_at || !reason_out) return -1;
+    uint64_t now = input_share_now_ms();
+    if (now == 0) {
+        *reason_out = "clock-failed";
+        return -1;
+    }
+    if (now < *heartbeat_at) return 0;
+    continuity_input_session_result heartbeat =
+        continuity_input_source_send_heartbeat(source);
+    if (heartbeat == CONTINUITY_INPUT_SESSION_EXPIRED) {
+        *reason_out = "lease-expired";
+        return 1;
+    }
+    if (heartbeat != CONTINUITY_INPUT_SESSION_OK) {
+        *reason_out = "heartbeat-failed";
+        return -1;
+    }
+    now = input_share_now_ms();
+    if (now == 0 || now > UINT64_MAX - 500U) {
+        *reason_out = "clock-failed";
+        return -1;
+    }
+    *heartbeat_at = now + 500U;
+    return 0;
+}
+
+static int input_share_session_loop(
+    continuity_input_source *source,
+    continuity_input_capture_portal *portal,
+    continuity_input_ei_capture *capture, const char **reason_out) {
+    if (!source || !portal || !capture || !reason_out) return -1;
+    *reason_out = "session-error";
+    uint64_t heartbeat_at = input_share_now_ms();
+    if (heartbeat_at == 0 || heartbeat_at > UINT64_MAX - 500U) return -1;
+    heartbeat_at += 500U;
+
+    while (!input_share_stop_requested) {
+        int activation_state =
+            input_share_capture_activation_state(portal, capture);
+        if (activation_state != 1) {
+            *reason_out = activation_state < 0
+                ? "activation-sequence-mismatch" : "capture-ended";
+            return activation_state < 0 ? -1 : 0;
+        }
+        uint64_t now = input_share_now_ms();
+        if (now == 0) {
+            *reason_out = "clock-failed";
+            return -1;
+        }
+        int heartbeat_result = input_share_heartbeat_if_due(
+            source, &heartbeat_at, reason_out);
+        if (heartbeat_result != 0) return heartbeat_result > 0 ? 0 : -1;
+        now = input_share_now_ms();
+        if (now == 0) {
+            *reason_out = "clock-failed";
+            return -1;
+        }
+        uint64_t until_heartbeat = heartbeat_at > now ? heartbeat_at - now : 0U;
+        int timeout_ms = until_heartbeat > 250U ? 250 : (int)until_heartbeat;
+        bool portal_ended = false;
+        bool network_failed = false;
+        if (input_share_service_local(portal, capture,
+                continuity_input_source_network_fd(source), timeout_ms,
+                &portal_ended, &network_failed) != 0) {
+            *reason_out = "capture-failed";
+            return -1;
+        }
+        if (network_failed) {
+            *reason_out = "peer-closed-or-protocol-error";
+            return -1;
+        }
+        activation_state = input_share_capture_activation_state(portal, capture);
+        if (portal_ended || activation_state != 1) {
+            *reason_out = activation_state < 0
+                ? "activation-sequence-mismatch" : "capture-ended";
+            return activation_state < 0 ? -1 : 0;
+        }
+        continuity_input_capture_event event;
+        while (continuity_input_ei_capture_pop(capture, &event)) {
+            heartbeat_result = input_share_heartbeat_if_due(
+                source, &heartbeat_at, reason_out);
+            if (heartbeat_result != 0)
+                return heartbeat_result > 0 ? 0 : -1;
+            if (event.type == CONTINUITY_INPUT_CAPTURE_INPUT) {
+                activation_state =
+                    input_share_capture_activation_state(portal, capture);
+                if (activation_state != 1) {
+                    *reason_out = activation_state < 0
+                        ? "activation-sequence-mismatch" : "capture-ended";
+                    return activation_state < 0 ? -1 : 0;
+                }
+            }
+            continuity_input_session_result sent =
+                continuity_input_source_send_capture(source, &event);
+            if (sent == CONTINUITY_INPUT_SESSION_EXPIRED) {
+                *reason_out = "lease-expired";
+                return 0;
+            }
+            if (sent != CONTINUITY_INPUT_SESSION_OK) {
+                *reason_out = "input-send-failed";
+                return -1;
+            }
+            if (event.type == CONTINUITY_INPUT_CAPTURE_STOPPED) {
+                *reason_out = "capture-stopped";
+                return 0;
+            }
+        }
+    }
+    *reason_out = "local-stop";
+    return 0;
+}
+
+static int input_share_run(const char *selected_peer_id,
+                           continuity_input_capture_edge edge,
+                           uint32_t lease_ms, output_format format) {
+    if (!continuity_peer_id_valid(selected_peer_id)) {
+        fputs("synapse-continuity: invalid selected peer ID\n", stderr);
+        return 2;
+    }
+    char local_peer_id[CONTINUITY_PEER_ID_LEN] = {0};
+    if (continuity_machine_identity(local_peer_id, sizeof(local_peer_id)) != 0 ||
+        strcmp(local_peer_id, selected_peer_id) == 0) {
+        fputs("synapse-continuity: selected peer ID must not be this machine's ID\n", stderr);
+        return 2;
+    }
+    int exit_code = 2;
+    int peer_fd = -1;
+    continuity_input_capture_portal *portal = NULL;
+    continuity_input_ei_capture *capture = NULL;
+    continuity_input_source *source = NULL;
+    struct sigaction action = {0};
+    struct sigaction previous_int = {0};
+    struct sigaction previous_term = {0};
+    bool handlers_installed = false;
+    bool ready_announced = false;
+    const char *reason = "setup-failed";
+
+    if (input_share_peer_preflight(selected_peer_id) != 0) {
+        fputs("synapse-continuity: selected peer is not currently discoverable or addressable\n", stderr);
+        return 2;
+    }
+    action.sa_handler = input_share_signal;
+    sigemptyset(&action.sa_mask);
+    input_share_stop_requested = 0;
+    if (sigaction(SIGINT, &action, &previous_int) != 0) {
+        fputs("synapse-continuity: cannot install input-share signal handlers\n", stderr);
+        goto cleanup;
+    }
+    if (sigaction(SIGTERM, &action, &previous_term) != 0) {
+        (void)sigaction(SIGINT, &previous_int, NULL);
+        fputs("synapse-continuity: cannot install input-share signal handlers\n", stderr);
+        goto cleanup;
+    }
+    handlers_installed = true;
+
+    continuity_input_capture_portal_result portal_result =
+        CONTINUITY_INPUT_CAPTURE_PORTAL_FAILURE;
+    portal = continuity_input_capture_portal_open(edge, &portal_result);
+    if (!portal) {
+        fprintf(stderr, "synapse-continuity: InputCapture portal did not authorize a local session (result=%u)\n",
+                (unsigned)portal_result);
+        reason = "portal-refused";
+        goto cleanup;
+    }
+    int portal_fd = continuity_input_capture_portal_take_eis_fd(portal);
+    if (portal_fd < 0) {
+        fputs("synapse-continuity: InputCapture portal did not provide an EIS descriptor\n", stderr);
+        reason = "portal-fd-missing";
+        goto cleanup;
+    }
+    continuity_input_capture_result capture_result = CONTINUITY_INPUT_CAPTURE_FAILURE;
+    capture = continuity_input_ei_capture_new(portal_fd, &capture_result);
+    if (!capture) {
+        fprintf(stderr, "synapse-continuity: cannot connect to portal EIS capture (result=%u)\n",
+                (unsigned)capture_result);
+        reason = "capture-unavailable";
+        goto cleanup;
+    }
+
+    fputs("synapse-continuity: waiting for local InputCapture activation at the selected edge\n",
+          stderr);
+    int active = input_share_wait_capture_active(portal, capture);
+    if (active != 0) {
+        reason = active > 0 ? "local-stop" : "capture-not-ready";
+        exit_code = active > 0 ? 0 : 2;
+        goto cleanup;
+    }
+
+    char connect_reason[64] = {0};
+    if (continuity_native_connect_to_peer(selected_peer_id, &peer_fd,
+            NULL, 0, NULL, connect_reason, sizeof(connect_reason)) != 0) {
+        fprintf(stderr, "synapse-continuity: cannot connect to selected peer (%s)\n",
+                connect_reason[0] ? connect_reason : "connect-failed");
+        reason = "peer-unreachable";
+        goto cleanup;
+    }
+    bool portal_ended = false;
+    bool network_failed = false;
+    if (input_share_service_local(portal, capture, -1, 0, &portal_ended,
+                                  &network_failed) != 0) {
+        reason = "capture-failed-before-handshake";
+        goto cleanup;
+    }
+    int activation_state = input_share_capture_activation_state(portal, capture);
+    if (portal_ended || activation_state != 1) {
+        reason = activation_state < 0
+            ? "activation-sequence-mismatch-before-handshake"
+            : "capture-ended-before-handshake";
+        goto cleanup;
+    }
+
+    char declared_peer_id[CONTINUITY_PEER_ID_LEN] = {0};
+    if (continuity_native_input_handshake_client(
+            peer_fd, local_peer_id, selected_peer_id, declared_peer_id,
+            sizeof(declared_peer_id)) != 0) {
+        fprintf(stderr, "synapse-continuity: input/v1 handshake refused (%s)\n",
+                continuity_native_peer_last_reason());
+        reason = "handshake-refused";
+        goto cleanup;
+    }
+    if (input_share_service_local(portal, capture, -1, 0, &portal_ended,
+                                  &network_failed) != 0) {
+        reason = "capture-failed-before-session";
+        goto cleanup;
+    }
+    activation_state = input_share_capture_activation_state(portal, capture);
+    if (portal_ended || activation_state != 1) {
+        reason = activation_state < 0
+            ? "activation-sequence-mismatch-before-session"
+            : "capture-ended-before-session";
+        goto cleanup;
+    }
+
+    continuity_input_session_result session_result = CONTINUITY_INPUT_SESSION_ARGUMENT;
+    source = continuity_input_source_open(peer_fd, selected_peer_id,
+        declared_peer_id, lease_ms, activation_state == 1,
+        continuity_input_capture_portal_active(portal), &session_result);
+    if (!source) {
+        fprintf(stderr, "synapse-continuity: input session could not open (result=%u)\n",
+                (unsigned)session_result);
+        reason = "session-open-failed";
+        goto cleanup;
+    }
+    if (continuity_input_source_wait_ready(source) !=
+        CONTINUITY_INPUT_SESSION_OK) {
+        fputs("synapse-continuity: selected peer did not accept the input lease\n", stderr);
+        reason = "session-refused";
+        goto cleanup;
+    }
+    input_share_print_event(format, "ready", selected_peer_id, lease_ms, NULL);
+    ready_announced = true;
+    if (input_share_service_local(portal, capture, -1, 0, &portal_ended,
+                                  &network_failed) != 0) {
+        reason = "capture-failed-after-ready";
+        exit_code = 2;
+        goto cleanup;
+    }
+    activation_state = input_share_capture_activation_state(portal, capture);
+    if (portal_ended || activation_state != 1) {
+        reason = activation_state < 0
+            ? "activation-sequence-mismatch-after-ready"
+            : "capture-ended-after-ready";
+        exit_code = activation_state < 0 ? 2 : 0;
+        goto cleanup;
+    }
+
+    exit_code = input_share_session_loop(source, portal, capture, &reason) == 0
+        ? 0 : 2;
+
+cleanup:
+    if (source) {
+        (void)continuity_input_source_stop(source);
+        continuity_input_source_free(source);
+    }
+    if (portal && continuity_input_capture_portal_enabled(portal))
+        (void)continuity_input_capture_portal_disable(portal);
+    if (capture) continuity_input_ei_capture_free(capture);
+    if (portal) continuity_input_capture_portal_close(portal);
+    if (peer_fd >= 0) close(peer_fd);
+    if (handlers_installed) {
+        (void)sigaction(SIGINT, &previous_int, NULL);
+        (void)sigaction(SIGTERM, &previous_term, NULL);
+    }
+    if (ready_announced)
+        input_share_print_event(format, "ended", selected_peer_id, lease_ms,
+                                reason);
+    return exit_code;
 }
 
 /* --format is a machine contract: an unrecognised value must fail closed
@@ -87,6 +730,217 @@ static bool message_token_ok(const char *token) {
         if (ch == '.' && (i == 0 || token[i - 1] == '.' || (i + 1 < len && token[i + 1] == '.'))) return false;
     }
     return strncmp(token, "message-", 8) == 0;
+}
+
+static int resolve_dial_target(int argc, char **argv, int start,
+                               const char **peer_out, char *host_out, size_t host_cap,
+                               uint16_t *port_out) {
+    const char *peer = route_arg(argc, argv, start, "--peer");
+    if (peer_out) *peer_out = peer;
+    if (host_out && host_cap) host_out[0] = '\0';
+    if (port_out) *port_out = 0;
+    if (peer) {
+        if (!continuity_peer_id_valid(peer)) return -1;
+        return 0;
+    }
+    for (int k = start; k + 1 < argc; ++k) {
+        if (argv[k][0] == '-') {
+            if (strcmp(argv[k], "--format") == 0 || strcmp(argv[k], "--mime") == 0 ||
+                strcmp(argv[k], "--file") == 0 || strcmp(argv[k], "--app") == 0 ||
+                strcmp(argv[k], "--uri") == 0 || strcmp(argv[k], "--title") == 0 ||
+                strcmp(argv[k], "--ttl") == 0 || strcmp(argv[k], "--note") == 0) {
+                ++k;
+            }
+            continue;
+        }
+        unsigned long raw_p = strtoul(argv[k + 1], NULL, 10);
+        if (raw_p == 0 || raw_p > 65535 || argv[k + 1][0] == '0') return -1;
+        if (host_out && host_cap) snprintf(host_out, host_cap, "%s", argv[k]);
+        if (port_out) *port_out = (uint16_t)raw_p;
+        return 0;
+    }
+    return -1;
+}
+
+static int resolve_peer_for_crypto(const char *peer_id, char *host_out, size_t host_cap,
+                                   uint16_t *port_out) {
+    continuity_peer_discovery disc;
+    if (continuity_peer_discover(&disc) != 0) return -1;
+    for (size_t i = 0; i < disc.count; ++i) {
+        if (strcmp(disc.peers[i].peer_id, peer_id) == 0 &&
+            disc.peers[i].address[0] && disc.peers[i].port > 0) {
+            snprintf(host_out, host_cap, "%s", disc.peers[i].address);
+            *port_out = disc.peers[i].port;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static bool launch_xdg_open_safe(const char *uri) {
+    if (!continuity_handoff_uri_valid(uri)) return false;
+    if (strncmp(uri, "https://", 8) != 0 && strncmp(uri, "http://", 7) != 0) return false;
+    if (access("/usr/bin/xdg-open", X_OK) != 0) return false;
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            (void)dup2(devnull, STDIN_FILENO);
+            (void)dup2(devnull, STDOUT_FILENO);
+            (void)dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        char *const args[] = {(char *)"/usr/bin/xdg-open", (char *)uri, NULL};
+        execv("/usr/bin/xdg-open", args);
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid) return false;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool try_ring_sound_bell(void) {
+    if (access("/usr/bin/canberra-gtk-play", X_OK) != 0) return false;
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            (void)dup2(devnull, STDIN_FILENO);
+            (void)dup2(devnull, STDOUT_FILENO);
+            (void)dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        char *const args[] = {(char *)"/usr/bin/canberra-gtk-play",
+                              (char *)"-i", (char *)"bell", NULL};
+        execv("/usr/bin/canberra-gtk-play", args);
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid) return false;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static int print_message_copy(const char *id, size_t bytes, const char *actor,
+                              output_format format) {
+    if (format == OUTPUT_TEXT) {
+        printf("Message %s copied to clipboard (%zu bytes retained; %s).\n", id, bytes, actor);
+        return 0;
+    }
+    fputs("{\"schema\":\"synapse.continuity.message-copy/v1\",\"id\":", stdout);
+    synapse_json_string(stdout, id);
+    fputs(",\"copied\":true,\"retained\":true,\"mime\":", stdout);
+    synapse_json_string(stdout, CLI_MIME_DEFAULT);
+    printf(",\"bytes\":%zu,\"copiedBy\":", bytes);
+    synapse_json_string(stdout, actor);
+    fputs("}\n", stdout);
+    return 0;
+}
+
+static int copy_message_command(const char *token, output_format format) {
+    if (!message_token_ok(token)) {
+        fputs("synapse-continuity: invalid message token\n", stderr);
+        return 2;
+    }
+    char state_path[SYNAPSE_PATH_MAX];
+    if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
+        fputs("synapse-continuity: message copy cannot resolve state\n", stderr);
+        return 2;
+    }
+    continuity_state state;
+    if (continuity_state_load_or_init(&state, state_path) != 0) {
+        fputs("synapse-continuity: message copy state load failed\n", stderr);
+        return 2;
+    }
+    continuity_message message;
+    if (continuity_state_find_message(&state, token, &message) != 0) {
+        fputs("synapse-continuity: unknown message\n", stderr);
+        return 2;
+    }
+    if (strcmp(message.kind, "text") != 0 && strcmp(message.kind, "url") != 0) {
+        fputs("synapse-continuity: message kind is invalid\n", stderr);
+        return 2;
+    }
+    size_t body_len = strnlen(message.body, sizeof(message.body));
+    if (body_len == 0 || body_len > CONTINUITY_MESSAGE_BODY_MAX ||
+        (message.bytes != 0 && message.bytes != (uint64_t)body_len)) {
+        fputs("synapse-continuity: message body is invalid\n", stderr);
+        return 2;
+    }
+
+    fprintf(stderr,
+            "synapse-continuity: copy %s message %s (%zu bytes; trust %s) "
+            "to the local clipboard? [y/N]: ",
+            message.kind, token, body_len,
+            message.trust[0] ? message.trust : "unattested");
+    char answer[8];
+    if (fgets(answer, sizeof(answer), stdin) == NULL) {
+        fputs("synapse-continuity: consent unavailable\n", stderr);
+        return 2;
+    }
+    if (answer[0] != 'y' && answer[0] != 'Y') {
+        fputs("synapse-continuity: declined\n", stderr);
+        return 2;
+    }
+
+    char socket_path[SYNAPSE_PATH_MAX];
+    if (continuity_socket_path(socket_path, sizeof(socket_path)) == 0 &&
+        continuity_socket_live(socket_path)) {
+        char params[192];
+        snprintf(params, sizeof(params), "{\"id\":\"%s\",\"consent\":\"confirmed\"}", token);
+        char *response = malloc(1U * 1024U * 1024U);
+        if (!response) {
+            fputs("synapse-continuity: out of memory\n", stderr);
+            return 2;
+        }
+        if (continuity_client_message(socket_path, "message.copy", params, -1, response,
+                                      1U * 1024U * 1024U) != 0) {
+            free(response);
+            fputs("synapse-continuity: broker unavailable for message copy\n", stderr);
+            return 2;
+        }
+        bool copied = false, retained = false;
+        char schema[64] = {0}, response_id[64] = {0}, actor[32] = {0};
+        char mime[96] = {0}, reason[64] = {0};
+        size_t response_len = strlen(response);
+        bool valid = continuity_msg_string((const uint8_t *)response, response_len,
+                                           "schema", schema, sizeof(schema)) == 0 &&
+                     strcmp(schema, "synapse.continuity.message-copy/v1") == 0 &&
+                     continuity_msg_string((const uint8_t *)response, response_len,
+                                           "id", response_id, sizeof(response_id)) == 0 &&
+                     strcmp(response_id, token) == 0 &&
+                     continuity_msg_bool((const uint8_t *)response, response_len,
+                                         "copied", &copied) == 0 && copied &&
+                     continuity_msg_bool((const uint8_t *)response, response_len,
+                                         "retained", &retained) == 0 && retained &&
+                     continuity_msg_string((const uint8_t *)response, response_len,
+                                           "mime", mime, sizeof(mime)) == 0 &&
+                     strcmp(mime, CLI_MIME_DEFAULT) == 0 &&
+                     continuity_msg_string((const uint8_t *)response, response_len,
+                                           "copiedBy", actor, sizeof(actor)) == 0 &&
+                     strcmp(actor, "broker") == 0;
+        if (!valid) {
+            if (continuity_msg_string((const uint8_t *)response, strlen(response),
+                                      "error", reason, sizeof(reason)) != 0 || !reason[0])
+                snprintf(reason, sizeof(reason), "%s", "copy-refused");
+            fprintf(stderr, "synapse-continuity: broker refused message copy: %s\n", reason);
+            free(response);
+            return 2;
+        }
+        free(response);
+        return print_message_copy(token, body_len, "broker", format);
+    }
+
+    continuity_clipboard_status clipboard = {0};
+    int rc = continuity_clipboard_write_bytes(CLI_MIME_DEFAULT, message.body, body_len,
+                                              &clipboard);
+    if (rc != 0 || !clipboard.ready || !clipboard.retained) {
+        fprintf(stderr, "synapse-continuity: message copy failed reason=%s\n",
+                clipboard.reason[0] ? clipboard.reason : "not-retained");
+        return 2;
+    }
+    return print_message_copy(token, body_len, "direct", format);
 }
 
 static bool mime_ok(const char *mime) {
@@ -303,6 +1157,35 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (strcmp(argv[1], "input") == 0) {
+        if (argc < 3 || (strcmp(argv[2], "receive") != 0 &&
+                         strcmp(argv[2], "share") != 0)) {
+            fputs("synapse-continuity: input requires receive or share\n", stderr);
+            return 2;
+        }
+        const char *selected_peer_id = route_arg(argc, argv, 3, "--peer");
+        const char *lease_text = route_arg(argc, argv, 3, "--lease-ms");
+        uint32_t lease_ms = 60000U;
+        if (!selected_peer_id) {
+            fputs("synapse-continuity: input command requires --peer\n", stderr);
+            return 2;
+        }
+        if (lease_text && parse_input_lease(lease_text, &lease_ms) != 0) {
+            fputs("synapse-continuity: --lease-ms must be 1000 through 300000\n", stderr);
+            return 2;
+        }
+        if (strcmp(argv[2], "receive") == 0)
+            return input_receive_run(selected_peer_id, lease_ms);
+        const char *edge_text = route_arg(argc, argv, 3, "--edge");
+        continuity_input_capture_edge edge;
+        if (!edge_text || parse_input_edge(edge_text, &edge) != 0) {
+            fputs("synapse-continuity: input share requires --edge left|right|top|bottom\n", stderr);
+            return 2;
+        }
+        return input_share_run(selected_peer_id, edge, lease_ms,
+                               format_after(argc, argv, 3));
+    }
+
     if (strcmp(argv[1], "route") == 0) {
         if (argc < 3) {
             fputs("synapse-continuity: route requires a subcommand\n", stderr);
@@ -471,6 +1354,15 @@ int main(int argc, char **argv) {
         printf("]}\n");
         return 0;
     }
+    if (strcmp(argv[1], "message") == 0 && argc >= 4 && strcmp(argv[2], "copy") == 0) {
+        output_format copy_fmt;
+        if (continuity_parse_format(argc, argv, 4, &copy_fmt) != 0) {
+            fputs("synapse-continuity: message copy accepts only [--format text|json]\n", stderr);
+            return 2;
+        }
+        if (argc == 4) copy_fmt = OUTPUT_JSON;
+        return copy_message_command(argv[3], copy_fmt);
+    }
     if (strcmp(argv[1], "message") == 0 && argc >= 4 && strcmp(argv[2], "dismiss") == 0) {
         const char *token = argv[3];
         if (!message_token_ok(token)) {
@@ -584,9 +1476,14 @@ int main(int argc, char **argv) {
         output_format format = format_after(argc, argv, 3);
         if (format == OUTPUT_TEXT) {
             printf("transfers: %zu\n", state.transfer_count);
-            for (size_t i = 0; i < state.transfer_count; i++)
-                printf("  %s %s %s %llu bytes\n", state.transfers[i].id, state.transfers[i].peer,
+            for (size_t i = 0; i < state.transfer_count; i++) {
+                printf("  %s %s %s %llu bytes",
+                       state.transfers[i].id, state.transfers[i].peer,
                        state.transfers[i].mime, (unsigned long long)state.transfers[i].bytes);
+                if (state.transfers[i].file_name[0])
+                    printf(" (%s)", state.transfers[i].file_name);
+                putchar('\n');
+            }
             return 0;
         }
         printf("{\"schema\":\"synapse.continuity.transfers/v1\",\"count\":%zu,\"transfers\":[", state.transfer_count);
@@ -609,6 +1506,20 @@ int main(int argc, char **argv) {
             synapse_json_string(stdout, "path");
             fputc(':', stdout);
             synapse_json_string(stdout, state.transfers[i].path);
+            fputc(',', stdout);
+            synapse_json_string(stdout, "fileName");
+            fputc(':', stdout);
+            if (state.transfers[i].file_name[0])
+                synapse_json_string(stdout, state.transfers[i].file_name);
+            else
+                fputs("null", stdout);
+            fputc(',', stdout);
+            synapse_json_string(stdout, "sha256");
+            fputc(':', stdout);
+            if (state.transfers[i].sha256[0])
+                synapse_json_string(stdout, state.transfers[i].sha256);
+            else
+                fputs("null", stdout);
             printf(",\"originProven\":%s,", state.transfers[i].origin_proven ? "true" : "false");
             synapse_json_string(stdout, "trust");
             fputc(':', stdout);
@@ -1030,22 +1941,533 @@ int main(int argc, char **argv) {
         fputs("synapse-continuity: unknown trust subcommand\n", stderr);
         return 2;
     }
-    if (strcmp(argv[1], "handoff") == 0 && argc >= 3 && strcmp(argv[2], "build") == 0) {
-        const char *app_id = NULL, *uri = NULL, *title = "";
-        for (int i = 3; i < argc; ++i) {
-            if (strcmp(argv[i], "--app") == 0 && i + 1 < argc) app_id = argv[++i];
-            else if (strcmp(argv[i], "--uri") == 0 && i + 1 < argc) uri = argv[++i];
-            else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) title = argv[++i];
-            else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
-            else { fputs("synapse-continuity: invalid handoff arguments\n", stderr); return 2; }
+    if (strcmp(argv[1], "handoff") == 0 && argc >= 3) {
+        const char *hsub = argv[2];
+        if (strcmp(hsub, "build") == 0) {
+            const char *app_id = NULL, *uri = NULL, *title = "";
+            uint64_t ttl_val = 0;
+            bool has_ttl = false;
+            for (int i = 3; i < argc; ++i) {
+                if (strcmp(argv[i], "--app") == 0 && i + 1 < argc) app_id = argv[++i];
+                else if (strcmp(argv[i], "--uri") == 0 && i + 1 < argc) uri = argv[++i];
+                else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) title = argv[++i];
+                else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc) {
+                    if (!parse_u64_strict(argv[++i], &ttl_val)) {
+                        fputs("synapse-continuity: invalid --ttl\n", stderr);
+                        return 2;
+                    }
+                    has_ttl = true;
+                } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                else { fputs("synapse-continuity: invalid handoff arguments\n", stderr); return 2; }
+            }
+            char doc_buf[CONTINUITY_HANDOFF_DOC_MAX];
+            int brc = (!app_id || !uri)
+                          ? -1
+                          : (has_ttl
+                                 ? continuity_handoff_build_live_json(app_id, uri, title,
+                                                                      (uint32_t)ttl_val, 0U,
+                                                                      doc_buf, sizeof(doc_buf))
+                                 : continuity_handoff_build_json(app_id, uri, title,
+                                                                 doc_buf, sizeof(doc_buf)));
+            if (brc != 0) {
+                fputs("synapse-continuity: invalid handoff payload or unsafe URI scheme\n", stderr);
+                return 2;
+            }
+            printf("%s\n", doc_buf);
+            return 0;
         }
-        char doc_buf[2048];
-        if (!app_id || !uri || continuity_handoff_build_json(app_id, uri, title, doc_buf, sizeof(doc_buf)) != 0) {
-            fputs("synapse-continuity: invalid handoff payload or unsafe URI scheme\n", stderr);
+        if (strcmp(hsub, "send") == 0) {
+            const char *peer_id = NULL;
+            char host[CONTINUITY_ADDR_LEN] = "";
+            uint16_t port = 0;
+            if (resolve_dial_target(argc, argv, 3, &peer_id, host, sizeof(host), &port) != 0) {
+                fputs("synapse-continuity: handoff send requires --peer <id> or <host> <port>\n",
+                      stderr);
+                return 2;
+            }
+            const char *app_id = route_arg(argc, argv, 3, "--app");
+            const char *uri = route_arg(argc, argv, 3, "--uri");
+            const char *title = route_arg(argc, argv, 3, "--title");
+            const char *ttl_arg = route_arg(argc, argv, 3, "--ttl");
+            uint64_t ttl_sec = CONTINUITY_HANDOFF_TTL_DEFAULT_SEC;
+            if (ttl_arg && (!parse_u64_strict(ttl_arg, &ttl_sec) ||
+                            ttl_sec < CONTINUITY_HANDOFF_TTL_MIN_SEC ||
+                            ttl_sec > CONTINUITY_HANDOFF_TTL_MAX_SEC)) {
+                fputs("synapse-continuity: handoff --ttl must be 30 through 3600\n", stderr);
+                return 2;
+            }
+            char doc_buf[CONTINUITY_HANDOFF_DOC_MAX];
+            if (!app_id || !uri ||
+                continuity_handoff_build_live_json(app_id, uri, title ? title : "",
+                                                   (uint32_t)ttl_sec, (uint64_t)time(NULL),
+                                                   doc_buf, sizeof(doc_buf)) != 0) {
+                fputs("synapse-continuity: invalid handoff payload or unsafe URI scheme\n", stderr);
+                return 2;
+            }
+            int pfd = -1;
+            uint64_t plen = 0;
+            char sha256[CONTINUITY_SHA256_HEX_LEN] = "";
+            if (continuity_clipboard_payload_create(doc_buf, strlen(doc_buf), &pfd, &plen) != 0 ||
+                continuity_fd_sha256_hex(pfd, plen, sha256) != 0) {
+                if (pfd >= 0) close(pfd);
+                fputs("synapse-continuity: handoff payload descriptor failed\n", stderr);
+                return 2;
+            }
+            bool use_crypto = route_flag(argc, argv, 3, "--crypto");
+            output_format fmt = format_after(argc, argv, 3);
+            if (use_crypto) {
+                if (peer_id && resolve_peer_for_crypto(peer_id, host, sizeof(host), &port) != 0) {
+                    close(pfd);
+                    fputs("synapse-continuity: handoff send --crypto could not resolve peer\n", stderr);
+                    return 2;
+                }
+                char sdir[SYNAPSE_PATH_MAX];
+                char rpeer[64] = "";
+                char rfp[CONTINUITY_FINGERPRINT_LEN] = "";
+                char reason[64] = "";
+                uint64_t sent_bytes = 0;
+                int rc = (continuity_trust_state_dir(sdir, sizeof(sdir)) == 0)
+                             ? continuity_crypto_client_send_fd(host, port, sdir, pfd, plen,
+                                                                CONTINUITY_HANDOFF_MIME, NULL, sha256,
+                                                                true, rpeer, sizeof(rpeer),
+                                                                rfp, sizeof(rfp), &sent_bytes,
+                                                                reason, sizeof(reason))
+                             : -1;
+                close(pfd);
+                if (rc != 0) {
+                    fprintf(stderr, "synapse-continuity: encrypted handoff send rejected reason=%s\n",
+                            reason[0] ? reason : "send-failed");
+                    return 2;
+                }
+                if (fmt == OUTPUT_TEXT) {
+                    printf("encrypted handoff send ok: peer=%s app=%s ttl=%llus trust=verified\n",
+                           rpeer, app_id, (unsigned long long)ttl_sec);
+                } else {
+                    fputs("{\"schema\":\"synapse.continuity.handoff-send/v1\",\"sent\":true,"
+                          "\"encrypted\":true,\"trust\":\"verified\",\"originProven\":true,"
+                          "\"remotePeerId\":", stdout);
+                    synapse_json_string(stdout, rpeer);
+                    fputs(",\"appId\":", stdout);
+                    synapse_json_string(stdout, app_id);
+                    printf(",\"ttlSeconds\":%llu,\"bytes\":%llu}\n",
+                           (unsigned long long)ttl_sec, (unsigned long long)sent_bytes);
+                }
+                return 0;
+            }
+            char target[CONTINUITY_ADDR_LEN] = "";
+            uint16_t dialed_port = port;
+            char reason[64] = "";
+            int rc = peer_id
+                         ? continuity_native_send_fd_to_peer(peer_id, pfd, plen,
+                                                             CONTINUITY_HANDOFF_MIME, NULL, sha256,
+                                                             target, sizeof(target), &dialed_port,
+                                                             reason, sizeof(reason))
+                         : continuity_native_client_send_fd(host, port, NULL, pfd, plen,
+                                                            CONTINUITY_HANDOFF_MIME, NULL, sha256);
+            close(pfd);
+            if (rc != 0) {
+                fprintf(stderr, "synapse-continuity: handoff send failed reason=%s\n",
+                        peer_id ? (reason[0] ? reason : "send-failed")
+                                : continuity_native_peer_last_reason());
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) {
+                printf("handoff send ok: app=%s ttl=%llus bytes=%llu\n",
+                       app_id, (unsigned long long)ttl_sec, (unsigned long long)plen);
+            } else {
+                fputs("{\"schema\":\"synapse.continuity.handoff-send/v1\",\"sent\":true,"
+                      "\"encrypted\":false,\"trust\":\"unattested\",\"originProven\":false,"
+                      "\"appId\":", stdout);
+                synapse_json_string(stdout, app_id);
+                printf(",\"ttlSeconds\":%llu,\"bytes\":%llu}\n",
+                       (unsigned long long)ttl_sec, (unsigned long long)plen);
+            }
+            return 0;
+        }
+        if (strcmp(hsub, "list") == 0) {
+            output_format fmt;
+            if (continuity_parse_format(argc, argv, 3, &fmt) != 0) {
+                fputs("synapse-continuity: invalid handoff list format\n", stderr);
+                return 2;
+            }
+            char sdir[SYNAPSE_PATH_MAX];
+            if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+                continuity_handoff_print_list(sdir, (uint64_t)time(NULL), fmt) != 0) {
+                fputs("synapse-continuity: handoff list failed\n", stderr);
+                return 2;
+            }
+            return 0;
+        }
+        if (strcmp(hsub, "accept") == 0 && argc >= 4) {
+            const char *token = argv[3];
+            bool do_open = route_flag(argc, argv, 4, "--open");
+            output_format fmt = format_after(argc, argv, 4);
+            if (!continuity_handoff_token_valid(token)) {
+                fputs("synapse-continuity: invalid handoff token\n", stderr);
+                return 2;
+            }
+            char sdir[SYNAPSE_PATH_MAX];
+            continuity_handoff_item preview;
+            if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+                continuity_handoff_find_item(sdir, token, &preview) != 0) {
+                fprintf(stderr, "synapse-continuity: unknown handoff %s\n", token);
+                return 2;
+            }
+            uint64_t now = (uint64_t)time(NULL);
+            if (now >= preview.expires_at) {
+                fputs("synapse-continuity: handoff expired\n", stderr);
+                return 2;
+            }
+            fprintf(stderr,
+                    "synapse-continuity: accept activity handoff %s from %s (app %s, uri %s, trust %s)? [y/N]: ",
+                    token, preview.peer, preview.app_id, preview.uri,
+                    preview.trust[0] ? preview.trust : "unattested");
+            char answer[8];
+            if (fgets(answer, sizeof(answer), stdin) == NULL) {
+                fputs("synapse-continuity: consent unavailable\n", stderr);
+                return 2;
+            }
+            if (answer[0] != 'y' && answer[0] != 'Y') {
+                fputs("synapse-continuity: declined\n", stderr);
+                return 2;
+            }
+
+            const char *actor = "direct";
+            continuity_handoff_item accepted_item = preview;
+            char sock_path[SYNAPSE_PATH_MAX];
+            if (continuity_socket_path(sock_path, sizeof(sock_path)) == 0 &&
+                continuity_socket_live(sock_path)) {
+                char params[192];
+                snprintf(params, sizeof(params), "{\"id\":\"%s\",\"consent\":\"confirmed\"}", token);
+                char *resp = malloc(256U * 1024U);
+                if (!resp) return 2;
+                if (continuity_client_message(sock_path, "handoff.accept", params, -1,
+                                              resp, 256U * 1024U) != 0) {
+                    free(resp);
+                    fputs("synapse-continuity: broker unavailable for handoff accept\n", stderr);
+                    return 2;
+                }
+                bool ok = false;
+                (void)continuity_msg_bool((const uint8_t *)resp, strlen(resp), "accepted", &ok);
+                if (!ok) {
+                    char err[64] = "";
+                    (void)continuity_msg_string((const uint8_t *)resp, strlen(resp), "error",
+                                                err, sizeof(err));
+                    fprintf(stderr, "synapse-continuity: broker refused handoff accept: %s\n",
+                            err[0] ? err : "refused");
+                    free(resp);
+                    return 2;
+                }
+                free(resp);
+                actor = "broker";
+            } else {
+                char reason[64] = "";
+                if (continuity_handoff_accept_item(sdir, token, (uint64_t)time(NULL),
+                                                   &accepted_item, reason, sizeof(reason)) != 0) {
+                    fprintf(stderr, "synapse-continuity: handoff accept failed: %s\n",
+                            reason[0] ? reason : "failed");
+                    return 2;
+                }
+            }
+            bool opened = do_open ? launch_xdg_open_safe(accepted_item.uri) : false;
+            if (fmt == OUTPUT_TEXT) {
+                printf("handoff %s accepted (%s): app=%s uri=%s opened=%s\n",
+                       accepted_item.id, actor, accepted_item.app_id, accepted_item.uri,
+                       opened ? "true" : "false");
+            } else {
+                fputs("{\"schema\":\"synapse.continuity.handoff-accept/v1\",\"id\":", stdout);
+                synapse_json_string(stdout, accepted_item.id);
+                fputs(",\"accepted\":true,\"peer\":", stdout);
+                synapse_json_string(stdout, accepted_item.peer);
+                fputs(",\"appId\":", stdout);
+                synapse_json_string(stdout, accepted_item.app_id);
+                fputs(",\"uri\":", stdout);
+                synapse_json_string(stdout, accepted_item.uri);
+                fputs(",\"title\":", stdout);
+                synapse_json_string(stdout, accepted_item.title);
+                printf(",\"opened\":%s,\"originProven\":%s,\"trust\":",
+                       opened ? "true" : "false",
+                       accepted_item.origin_proven ? "true" : "false");
+                synapse_json_string(stdout, accepted_item.trust);
+                printf(",\"acceptedBy\":\"%s\"}\n", actor);
+            }
+            return 0;
+        }
+        if (strcmp(hsub, "dismiss") == 0 && argc >= 4) {
+            const char *token = argv[3];
+            output_format fmt = format_after(argc, argv, 4);
+            if (!continuity_handoff_token_valid(token)) {
+                fputs("synapse-continuity: invalid handoff token\n", stderr);
+                return 2;
+            }
+            char sdir[SYNAPSE_PATH_MAX];
+            continuity_handoff_item preview;
+            if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+                continuity_handoff_find_item(sdir, token, &preview) != 0) {
+                fprintf(stderr, "synapse-continuity: unknown handoff %s\n", token);
+                return 2;
+            }
+            const char *actor = "direct";
+            char sock_path[SYNAPSE_PATH_MAX];
+            if (continuity_socket_path(sock_path, sizeof(sock_path)) == 0 &&
+                continuity_socket_live(sock_path)) {
+                char params[192];
+                snprintf(params, sizeof(params), "{\"id\":\"%s\",\"consent\":\"confirmed\"}", token);
+                char *resp = malloc(256U * 1024U);
+                if (!resp) return 2;
+                if (continuity_client_message(sock_path, "handoff.dismiss", params, -1,
+                                              resp, 256U * 1024U) != 0) {
+                    free(resp);
+                    fputs("synapse-continuity: broker unavailable for handoff dismiss\n", stderr);
+                    return 2;
+                }
+                bool ok = false;
+                (void)continuity_msg_bool((const uint8_t *)resp, strlen(resp), "dismissed", &ok);
+                free(resp);
+                if (!ok) {
+                    fputs("synapse-continuity: broker refused handoff dismiss\n", stderr);
+                    return 2;
+                }
+                actor = "broker";
+            } else {
+                char reason[64] = "";
+                if (continuity_handoff_dismiss_item(sdir, token, reason, sizeof(reason)) != 0) {
+                    fprintf(stderr, "synapse-continuity: handoff dismiss failed: %s\n",
+                            reason[0] ? reason : "failed");
+                    return 2;
+                }
+            }
+            if (fmt == OUTPUT_TEXT) {
+                printf("handoff %s dismissed (%s)\n", token, actor);
+            } else {
+                fputs("{\"schema\":\"synapse.continuity.handoff-dismiss/v1\",\"id\":", stdout);
+                synapse_json_string(stdout, token);
+                printf(",\"dismissed\":true,\"dismissedBy\":\"%s\"}\n", actor);
+            }
+            return 0;
+        }
+        fputs("synapse-continuity: handoff requires build, send, list, accept, or dismiss\n", stderr);
+        return 2;
+    }
+    if (strcmp(argv[1], "ring") == 0 && argc >= 3) {
+        const char *rsub = argv[2];
+        char sdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0) {
+            fputs("synapse-continuity: ring state dir failed\n", stderr);
             return 2;
         }
-        printf("%s\n", doc_buf);
-        return 0;
+        if (strcmp(rsub, "arm") == 0) {
+            const char *dur_arg = route_arg(argc, argv, 3, "--duration");
+            bool req_ver = route_flag(argc, argv, 3, "--require-verified");
+            uint64_t dur = CONTINUITY_RING_ARM_DEFAULT_SEC;
+            if (dur_arg && (!parse_u64_strict(dur_arg, &dur) ||
+                            dur < CONTINUITY_RING_ARM_MIN_SEC ||
+                            dur > CONTINUITY_RING_ARM_MAX_SEC)) {
+                fputs("synapse-continuity: ring --duration must be 60 through 86400\n", stderr);
+                return 2;
+            }
+            output_format fmt = format_after(argc, argv, 3);
+            if (continuity_ring_arm(sdir, (uint32_t)dur, req_ver, (uint64_t)time(NULL)) != 0 ||
+                continuity_ring_print_status(sdir, (uint64_t)time(NULL), fmt) != 0) {
+                fputs("synapse-continuity: ring arm failed\n", stderr);
+                return 2;
+            }
+            return 0;
+        }
+        if (strcmp(rsub, "disarm") == 0) {
+            output_format fmt;
+            if (continuity_parse_format(argc, argv, 3, &fmt) != 0) {
+                fputs("synapse-continuity: invalid ring disarm format\n", stderr);
+                return 2;
+            }
+            if (argc == 3) fmt = OUTPUT_JSON;
+            if (continuity_ring_disarm(sdir) != 0 ||
+                continuity_ring_print_status(sdir, (uint64_t)time(NULL), fmt) != 0) {
+                fputs("synapse-continuity: ring disarm failed\n", stderr);
+                return 2;
+            }
+            return 0;
+        }
+        if (strcmp(rsub, "status") == 0) {
+            output_format fmt;
+            if (continuity_parse_format(argc, argv, 3, &fmt) != 0) {
+                fputs("synapse-continuity: invalid ring status format\n", stderr);
+                return 2;
+            }
+            if (continuity_ring_print_status(sdir, (uint64_t)time(NULL), fmt) != 0) {
+                fputs("synapse-continuity: ring status failed\n", stderr);
+                return 2;
+            }
+            return 0;
+        }
+        if (strcmp(rsub, "list") == 0) {
+            output_format fmt;
+            if (continuity_parse_format(argc, argv, 3, &fmt) != 0) {
+                fputs("synapse-continuity: invalid ring list format\n", stderr);
+                return 2;
+            }
+            if (continuity_ring_print_list(sdir, fmt) != 0) {
+                fputs("synapse-continuity: ring list failed\n", stderr);
+                return 2;
+            }
+            return 0;
+        }
+        if (strcmp(rsub, "send") == 0) {
+            const char *peer_id = NULL;
+            char host[CONTINUITY_ADDR_LEN] = "";
+            uint16_t port = 0;
+            if (resolve_dial_target(argc, argv, 3, &peer_id, host, sizeof(host), &port) != 0) {
+                fputs("synapse-continuity: ring send requires --peer <id> or <host> <port>\n",
+                      stderr);
+                return 2;
+            }
+            const char *note = route_arg(argc, argv, 3, "--note");
+            char doc_buf[CONTINUITY_RING_DOC_MAX];
+            if (continuity_ring_request_write(note ? note : "", (uint64_t)time(NULL),
+                                              doc_buf, sizeof(doc_buf)) != 0) {
+                fputs("synapse-continuity: invalid ring --note\n", stderr);
+                return 2;
+            }
+            int pfd = -1;
+            uint64_t plen = 0;
+            char sha256[CONTINUITY_SHA256_HEX_LEN] = "";
+            if (continuity_clipboard_payload_create(doc_buf, strlen(doc_buf), &pfd, &plen) != 0 ||
+                continuity_fd_sha256_hex(pfd, plen, sha256) != 0) {
+                if (pfd >= 0) close(pfd);
+                fputs("synapse-continuity: ring payload descriptor failed\n", stderr);
+                return 2;
+            }
+            bool use_crypto = route_flag(argc, argv, 3, "--crypto");
+            output_format fmt = format_after(argc, argv, 3);
+            if (use_crypto) {
+                if (peer_id && resolve_peer_for_crypto(peer_id, host, sizeof(host), &port) != 0) {
+                    close(pfd);
+                    fputs("synapse-continuity: ring send --crypto could not resolve peer\n", stderr);
+                    return 2;
+                }
+                char rpeer[64] = "";
+                char rfp[CONTINUITY_FINGERPRINT_LEN] = "";
+                char reason[64] = "";
+                uint64_t sent_bytes = 0;
+                int rc = continuity_crypto_client_send_fd(host, port, sdir, pfd, plen,
+                                                          CONTINUITY_RING_MIME, NULL, sha256,
+                                                          true, rpeer, sizeof(rpeer),
+                                                          rfp, sizeof(rfp), &sent_bytes,
+                                                          reason, sizeof(reason));
+                close(pfd);
+                if (rc != 0) {
+                    fprintf(stderr, "synapse-continuity: encrypted ring send rejected reason=%s\n",
+                            reason[0] ? reason : "send-failed");
+                    return 2;
+                }
+                if (fmt == OUTPUT_TEXT) {
+                    printf("encrypted ring send ok: peer=%s bytes=%llu trust=verified\n",
+                           rpeer, (unsigned long long)sent_bytes);
+                } else {
+                    fputs("{\"schema\":\"synapse.continuity.ring-send/v1\",\"sent\":true,"
+                          "\"encrypted\":true,\"trust\":\"verified\",\"originProven\":true,"
+                          "\"remotePeerId\":", stdout);
+                    synapse_json_string(stdout, rpeer);
+                    printf(",\"bytes\":%llu}\n", (unsigned long long)sent_bytes);
+                }
+                return 0;
+            }
+            char target[CONTINUITY_ADDR_LEN] = "";
+            uint16_t dialed_port = port;
+            char reason[64] = "";
+            int rc = peer_id
+                         ? continuity_native_send_fd_to_peer(peer_id, pfd, plen,
+                                                             CONTINUITY_RING_MIME, NULL, sha256,
+                                                             target, sizeof(target), &dialed_port,
+                                                             reason, sizeof(reason))
+                         : continuity_native_client_send_fd(host, port, NULL, pfd, plen,
+                                                            CONTINUITY_RING_MIME, NULL, sha256);
+            close(pfd);
+            if (rc != 0) {
+                fprintf(stderr, "synapse-continuity: ring send failed reason=%s\n",
+                        peer_id ? (reason[0] ? reason : "send-failed")
+                                : continuity_native_peer_last_reason());
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) {
+                printf("ring send ok: bytes=%llu\n", (unsigned long long)plen);
+            } else {
+                printf("{\"schema\":\"synapse.continuity.ring-send/v1\",\"sent\":true,"
+                       "\"encrypted\":false,\"trust\":\"unattested\",\"originProven\":false,"
+                       "\"bytes\":%llu}\n",
+                       (unsigned long long)plen);
+            }
+            return 0;
+        }
+        if (strcmp(rsub, "alert") == 0 && argc >= 4) {
+            const char *token = argv[3];
+            output_format fmt = format_after(argc, argv, 4);
+            continuity_ring_event ev;
+            if (!continuity_ring_token_valid(token) ||
+                continuity_ring_find_event(sdir, token, &ev) != 0) {
+                fprintf(stderr, "synapse-continuity: unknown ring event %s\n", token);
+                return 2;
+            }
+            char summary[CONTINUITY_PEER_ID_LEN + 48];
+            snprintf(summary, sizeof(summary), "Attention request from %s", ev.peer);
+            const char *body = ev.note[0] ? ev.note : "Node locator ring requested";
+            char reason[64] = "";
+            uint32_t notify_id = 0;
+            if (continuity_notify_present_urgent(SYNAPSE_NOTIFY_APP, "dialog-warning",
+                                                 summary, body, &notify_id,
+                                                 reason, sizeof(reason)) != 0) {
+                fprintf(stderr, "synapse-continuity: ring alert failed: %s\n",
+                        reason[0] ? reason : "notify-refused");
+                return 2;
+            }
+            bool bell_played = try_ring_sound_bell();
+            const char *recorded_by = "direct";
+            char sock_path[SYNAPSE_PATH_MAX];
+            if (continuity_socket_path(sock_path, sizeof(sock_path)) == 0 &&
+                continuity_socket_live(sock_path)) {
+                char params[192];
+                snprintf(params, sizeof(params), "{\"id\":\"%s\",\"notifyId\":%u}",
+                         token, (unsigned)notify_id);
+                char *resp = malloc(256U * 1024U);
+                if (!resp) return 2;
+                if (continuity_client_message(sock_path, "ring.alert", params, -1,
+                                              resp, 256U * 1024U) != 0) {
+                    free(resp);
+                    fputs("synapse-continuity: ring alert shown, broker unavailable to record\n",
+                          stderr);
+                    return 2;
+                }
+                bool ok = false;
+                (void)continuity_msg_bool((const uint8_t *)resp, strlen(resp), "alerted", &ok);
+                free(resp);
+                if (!ok) {
+                    fputs("synapse-continuity: ring alert shown, broker refused to record\n",
+                          stderr);
+                    return 2;
+                }
+                recorded_by = "broker";
+            } else {
+                if (continuity_ring_mark_alerted(sdir, token, (uint64_t)time(NULL),
+                                                 notify_id, &ev, reason, sizeof(reason)) != 0) {
+                    fputs("synapse-continuity: ring alert shown, state save failed\n", stderr);
+                    return 2;
+                }
+            }
+            if (fmt == OUTPUT_TEXT) {
+                printf("ring %s alerted (notifyId=%u, audioBell=%s, recordedBy=%s)\n",
+                       token, (unsigned)notify_id, bell_played ? "true" : "false", recorded_by);
+            } else {
+                fputs("{\"schema\":\"synapse.continuity.ring-alert/v1\",\"id\":", stdout);
+                synapse_json_string(stdout, token);
+                printf(",\"alerted\":true,\"notifyId\":%u,\"audioBell\":%s,"
+                       "\"alertedBy\":\"session\",\"recordedBy\":\"%s\"}\n",
+                       (unsigned)notify_id, bell_played ? "true" : "false", recorded_by);
+            }
+            return 0;
+        }
+        fputs("synapse-continuity: ring requires arm, disarm, status, send, list, or alert\n",
+              stderr);
+        return 2;
     }
     if (strcmp(argv[1], "display") == 0 && argc >= 3) {
         char state_dir[SYNAPSE_PATH_MAX];
@@ -1502,6 +2924,7 @@ int main(int argc, char **argv) {
             const char *in_file = route_arg(argc, argv, 6, "--in");
             const char *mime_arg = route_arg(argc, argv, 6, "--mime");
             bool is_dev = route_flag(argc, argv, 6, "--device");
+            bool is_med = route_flag(argc, argv, 6, "--media");
             char spool[SYNAPSE_PATH_MAX] = "";
             const char *send_path = in_file;
             const char *send_mime = mime_arg ? mime_arg : CLI_MIME_DEFAULT;
@@ -1516,10 +2939,24 @@ int main(int argc, char **argv) {
                 }
                 send_path = spool;
                 send_mime = CONTINUITY_DEVICE_MIME;
+            } else if (is_med) {
+                continuity_media_inventory inv;
+                char self_id[CONTINUITY_PEER_ID_LEN];
+                char doc[CONTINUITY_MEDIA_DOC_MAX + 1];
+                if (continuity_machine_identity(self_id, sizeof(self_id)) != 0 ||
+                    continuity_media_probe(&inv) != 0 ||
+                    continuity_peer_media_report_write(&inv, self_id, (uint64_t)time(NULL),
+                                                       doc, sizeof(doc)) != 0 ||
+                    spool_write(doc, spool, sizeof(spool)) != 0) {
+                    fputs("synapse-continuity: crypto media report build failed\n", stderr);
+                    return 2;
+                }
+                send_path = spool;
+                send_mime = CONTINUITY_MEDIA_MIME;
             }
             if (!send_path || !mime_ok(send_mime)) {
                 if (spool[0]) unlink(spool);
-                fputs("synapse-continuity: --crypto send requires --in <file> or --device\n", stderr);
+                fputs("synapse-continuity: --crypto send requires --in <file>, --device, or --media\n", stderr);
                 return 2;
             }
             char sdir[SYNAPSE_PATH_MAX];
@@ -1634,6 +3071,77 @@ int main(int argc, char **argv) {
                 }
                 printf(",\"port\":%u,\"mime\":", (unsigned)dialed_port);
                 synapse_json_string(stdout, CONTINUITY_DEVICE_MIME);
+                printf(",\"bytes\":%zu}\n", strlen(doc));
+                return 0;
+            }
+            if (route_flag(argc, argv, 3, "--media")) {
+                const char *msg_host = "";
+                uint16_t msg_port = 0;
+                if (!peer) {
+                    if (argc < 5) {
+                        fputs("synapse-continuity: --media needs --peer <id> or <host> <port>\n",
+                              stderr);
+                        return 2;
+                    }
+                    msg_host = argv[3];
+                    unsigned long raw_port = strtoul(argv[4], NULL, 10);
+                    if (raw_port == 0 || raw_port > 65535 || argv[4][0] == '0') {
+                        fputs("synapse-continuity: port is invalid\n", stderr);
+                        return 2;
+                    }
+                    msg_port = (uint16_t)raw_port;
+                }
+                continuity_media_inventory inv;
+                char self_id[CONTINUITY_PEER_ID_LEN];
+                char doc[CONTINUITY_MEDIA_DOC_MAX + 1];
+                if (continuity_machine_identity(self_id, sizeof(self_id)) != 0 ||
+                    continuity_media_probe(&inv) != 0 ||
+                    continuity_peer_media_report_write(&inv, self_id, (uint64_t)time(NULL),
+                                                       doc, sizeof(doc)) != 0) {
+                    fputs("synapse-continuity: media report build failed\n", stderr);
+                    return 2;
+                }
+                char spool[SYNAPSE_PATH_MAX];
+                if (spool_write(doc, spool, sizeof(spool)) != 0) {
+                    fputs("synapse-continuity: media spool failed\n", stderr);
+                    return 2;
+                }
+                char target[CONTINUITY_ADDR_LEN] = "";
+                uint16_t dialed_port = msg_port;
+                char reason[64] = "";
+                int rc = peer
+                             ? continuity_native_send_to_peer(peer, spool, CONTINUITY_MEDIA_MIME,
+                                                              target, sizeof(target), &dialed_port,
+                                                              reason, sizeof(reason))
+                             : continuity_native_client_send(msg_host, msg_port, NULL, spool,
+                                                             CONTINUITY_MEDIA_MIME);
+                int spool_errno = errno;
+                (void)unlink(spool);
+                if (rc != 0) {
+                    const char *stage = peer ? (reason[0] ? reason : "send-failed")
+                                             : (continuity_native_peer_last_reason() &&
+                                                *continuity_native_peer_last_reason()
+                                                ? continuity_native_peer_last_reason() : "send-failed");
+                    fprintf(stderr, "synapse-continuity: ntransport send failed reason=%s errno=%d (%s)\n",
+                            stage, spool_errno, strerror(spool_errno));
+                    return 2;
+                }
+                printf("{\"schema\":\"synapse.continuity.peer-send/v1\",\"sent\":true,\"peer\":");
+                if (peer) synapse_json_string(stdout, peer);
+                else {
+                    char addr[CONTINUITY_ADDR_LEN + 16];
+                    snprintf(addr, sizeof(addr), "%s:%u", msg_host, (unsigned)msg_port);
+                    synapse_json_string(stdout, addr);
+                }
+                printf(",\"address\":");
+                if (peer && target[0]) synapse_json_string(stdout, target);
+                else {
+                    char addr[CONTINUITY_ADDR_LEN + 16];
+                    snprintf(addr, sizeof(addr), "%s:%u", msg_host, (unsigned)msg_port);
+                    synapse_json_string(stdout, addr);
+                }
+                printf(",\"port\":%u,\"mime\":", (unsigned)dialed_port);
+                synapse_json_string(stdout, CONTINUITY_MEDIA_MIME);
                 printf(",\"bytes\":%zu}\n", strlen(doc));
                 return 0;
             }
@@ -1788,6 +3296,210 @@ int main(int argc, char **argv) {
         printf("{\"schema\":\"synapse.continuity.peer-send/v1\",\"sent\":true,\"mime\":");
         synapse_json_string(stdout, mime);
         printf("}\n");
+        return 0;
+    }
+    if (strcmp(argv[1], "clipboard") == 0 && argc >= 3 && strcmp(argv[2], "send") == 0) {
+        const char *peer_id = NULL;
+        char host[CONTINUITY_ADDR_LEN] = "";
+        uint16_t port = 0;
+        if (resolve_dial_target(argc, argv, 3, &peer_id, host, sizeof(host), &port) != 0) {
+            fputs("synapse-continuity: clipboard send requires --peer <id> or <host> <port>\n",
+                  stderr);
+            return 2;
+        }
+        const char *req_mime = route_arg(argc, argv, 3, "--mime");
+        if (req_mime && !mime_ok(req_mime)) {
+            fputs("synapse-continuity: clipboard send --mime is invalid\n", stderr);
+            return 2;
+        }
+        bool use_crypto = route_flag(argc, argv, 3, "--crypto");
+        output_format fmt = format_after(argc, argv, 3);
+
+        continuity_clipboard_status clip = {0};
+        int payload_fd = -1;
+        uint64_t payload_len = 0;
+        char mime_out[CONTINUITY_MIME_LEN] = "";
+        if (continuity_clipboard_read(req_mime ? req_mime : CLI_MIME_DEFAULT,
+                                      &payload_fd, &payload_len,
+                                      mime_out, sizeof(mime_out), &clip) != 0 ||
+            !clip.ready || payload_fd < 0 || payload_len == 0) {
+            if (payload_fd >= 0) close(payload_fd);
+            fprintf(stderr, "synapse-continuity: clipboard send local read failed reason=%s\n",
+                    clip.reason[0] ? clip.reason : "not-ready");
+            return 2;
+        }
+        const char *send_mime = mime_ok(mime_out) ? mime_out : (req_mime ? req_mime : CLI_MIME_DEFAULT);
+        char sha256[CONTINUITY_SHA256_HEX_LEN] = "";
+        if (continuity_fd_sha256_hex(payload_fd, payload_len, sha256) != 0) {
+            close(payload_fd);
+            fputs("synapse-continuity: clipboard send sha256 failed\n", stderr);
+            return 2;
+        }
+
+        if (use_crypto) {
+            if (peer_id && resolve_peer_for_crypto(peer_id, host, sizeof(host), &port) != 0) {
+                close(payload_fd);
+                fputs("synapse-continuity: clipboard send --crypto could not resolve peer\n", stderr);
+                return 2;
+            }
+            char sdir[SYNAPSE_PATH_MAX];
+            char rpeer[64] = "";
+            char rfp[CONTINUITY_FINGERPRINT_LEN] = "";
+            char reason[64] = "";
+            uint64_t sent_bytes = 0;
+            int rc = (continuity_trust_state_dir(sdir, sizeof(sdir)) == 0)
+                         ? continuity_crypto_client_send_fd(host, port, sdir, payload_fd, payload_len,
+                                                            send_mime, NULL, sha256, true,
+                                                            rpeer, sizeof(rpeer), rfp, sizeof(rfp),
+                                                            &sent_bytes, reason, sizeof(reason))
+                         : -1;
+            close(payload_fd);
+            if (rc != 0) {
+                fprintf(stderr, "synapse-continuity: encrypted clipboard send rejected reason=%s\n",
+                        reason[0] ? reason : "send-failed");
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) {
+                printf("encrypted clipboard send ok: peer=%s mime=%s bytes=%llu sha256=%s trust=verified\n",
+                       rpeer, send_mime, (unsigned long long)sent_bytes, sha256);
+            } else {
+                fputs("{\"schema\":\"synapse.continuity.clipboard-send/v1\",\"sent\":true,"
+                      "\"encrypted\":true,\"trust\":\"verified\",\"originProven\":true,"
+                      "\"remotePeerId\":", stdout);
+                synapse_json_string(stdout, rpeer);
+                fputs(",\"mime\":", stdout);
+                synapse_json_string(stdout, send_mime);
+                printf(",\"bytes\":%llu,\"sha256\":\"%s\"}\n",
+                       (unsigned long long)sent_bytes, sha256);
+            }
+            return 0;
+        }
+
+        char target[CONTINUITY_ADDR_LEN] = "";
+        uint16_t dialed_port = port;
+        char reason[64] = "";
+        int rc = peer_id
+                     ? continuity_native_send_fd_to_peer(peer_id, payload_fd, payload_len,
+                                                         send_mime, NULL, sha256,
+                                                         target, sizeof(target), &dialed_port,
+                                                         reason, sizeof(reason))
+                     : continuity_native_client_send_fd(host, port, NULL, payload_fd, payload_len,
+                                                        send_mime, NULL, sha256);
+        close(payload_fd);
+        if (rc != 0) {
+            fprintf(stderr, "synapse-continuity: clipboard send failed reason=%s\n",
+                    peer_id ? (reason[0] ? reason : "send-failed")
+                            : continuity_native_peer_last_reason());
+            return 2;
+        }
+        if (fmt == OUTPUT_TEXT) {
+            printf("clipboard send ok: mime=%s bytes=%llu sha256=%s\n",
+                   send_mime, (unsigned long long)payload_len, sha256);
+        } else {
+            fputs("{\"schema\":\"synapse.continuity.clipboard-send/v1\",\"sent\":true,"
+                  "\"encrypted\":false,\"trust\":\"unattested\",\"originProven\":false,\"mime\":",
+                  stdout);
+            synapse_json_string(stdout, send_mime);
+            printf(",\"bytes\":%llu,\"sha256\":\"%s\"}\n",
+                   (unsigned long long)payload_len, sha256);
+        }
+        return 0;
+    }
+    if (strcmp(argv[1], "file") == 0 && argc >= 3 && strcmp(argv[2], "send") == 0) {
+        const char *peer_id = NULL;
+        char host[CONTINUITY_ADDR_LEN] = "";
+        uint16_t port = 0;
+        if (resolve_dial_target(argc, argv, 3, &peer_id, host, sizeof(host), &port) != 0) {
+            fputs("synapse-continuity: file send requires --peer <id> or <host> <port>\n", stderr);
+            return 2;
+        }
+        const char *file_path = route_arg(argc, argv, 3, "--file");
+        if (!file_path || !file_path[0]) {
+            fputs("synapse-continuity: file send requires --file <path>\n", stderr);
+            return 2;
+        }
+        const char *send_mime = route_arg(argc, argv, 3, "--mime");
+        if (!send_mime) send_mime = "application/octet-stream";
+        if (!mime_ok(send_mime)) {
+            fputs("synapse-continuity: file send --mime is invalid\n", stderr);
+            return 2;
+        }
+        char fname[CONTINUITY_FILE_NAME_LEN] = "";
+        char sha256[CONTINUITY_SHA256_HEX_LEN] = "";
+        uint64_t total_bytes = 0;
+        if (continuity_file_basename_sanitize(file_path, fname, sizeof(fname)) != 0 ||
+            continuity_path_sha256_hex(file_path, &total_bytes, sha256) != 0 ||
+            total_bytes == 0 || total_bytes > CONTINUITY_NATIVE_MAX_TRANSFER) {
+            fputs("synapse-continuity: file send source file is invalid, empty, or oversized\n",
+                  stderr);
+            return 2;
+        }
+        bool use_crypto = route_flag(argc, argv, 3, "--crypto");
+        output_format fmt = format_after(argc, argv, 3);
+        if (use_crypto) {
+            if (peer_id && resolve_peer_for_crypto(peer_id, host, sizeof(host), &port) != 0) {
+                fputs("synapse-continuity: file send --crypto could not resolve peer\n", stderr);
+                return 2;
+            }
+            char sdir[SYNAPSE_PATH_MAX];
+            char rpeer[64] = "";
+            char rfp[CONTINUITY_FINGERPRINT_LEN] = "";
+            char reason[64] = "";
+            uint64_t sent_bytes = 0;
+            int rc = (continuity_trust_state_dir(sdir, sizeof(sdir)) == 0)
+                         ? continuity_crypto_client_send(host, port, sdir, file_path, send_mime, true,
+                                                         rpeer, sizeof(rpeer), rfp, sizeof(rfp),
+                                                         &sent_bytes, reason, sizeof(reason))
+                         : -1;
+            if (rc != 0) {
+                fprintf(stderr, "synapse-continuity: encrypted file send rejected reason=%s\n",
+                        reason[0] ? reason : "send-failed");
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) {
+                printf("encrypted file send ok: peer=%s file=%s bytes=%llu sha256=%s trust=verified\n",
+                       rpeer, fname, (unsigned long long)sent_bytes, sha256);
+            } else {
+                fputs("{\"schema\":\"synapse.continuity.file-send/v1\",\"sent\":true,"
+                      "\"encrypted\":true,\"trust\":\"verified\",\"originProven\":true,"
+                      "\"remotePeerId\":", stdout);
+                synapse_json_string(stdout, rpeer);
+                fputs(",\"fileName\":", stdout);
+                synapse_json_string(stdout, fname);
+                fputs(",\"mime\":", stdout);
+                synapse_json_string(stdout, send_mime);
+                printf(",\"bytes\":%llu,\"sha256\":\"%s\"}\n",
+                       (unsigned long long)sent_bytes, sha256);
+            }
+            return 0;
+        }
+        char target[CONTINUITY_ADDR_LEN] = "";
+        uint16_t dialed_port = port;
+        char reason[64] = "";
+        int rc = peer_id
+                     ? continuity_native_send_to_peer(peer_id, file_path, send_mime,
+                                                      target, sizeof(target), &dialed_port,
+                                                      reason, sizeof(reason))
+                     : continuity_native_client_send(host, port, NULL, file_path, send_mime);
+        if (rc != 0) {
+            fprintf(stderr, "synapse-continuity: file send failed reason=%s\n",
+                    peer_id ? (reason[0] ? reason : "send-failed")
+                            : continuity_native_peer_last_reason());
+            return 2;
+        }
+        if (fmt == OUTPUT_TEXT) {
+            printf("file send ok: file=%s bytes=%llu sha256=%s\n",
+                   fname, (unsigned long long)total_bytes, sha256);
+        } else {
+            fputs("{\"schema\":\"synapse.continuity.file-send/v1\",\"sent\":true,"
+                  "\"encrypted\":false,\"trust\":\"unattested\",\"originProven\":false,"
+                  "\"fileName\":", stdout);
+            synapse_json_string(stdout, fname);
+            fputs(",\"mime\":", stdout);
+            synapse_json_string(stdout, send_mime);
+            printf(",\"bytes\":%llu,\"sha256\":\"%s\"}\n",
+                   (unsigned long long)total_bytes, sha256);
+        }
         return 0;
     }
     if (strcmp(argv[1], "clipboard") == 0 && argc >= 3 && strcmp(argv[2], "write") == 0) {
@@ -2032,6 +3744,217 @@ int main(int argc, char **argv) {
             return 2;
         }
         return continuity_print_peer_status(&state, format_after(argc, argv, 3));
+    }
+    if (strcmp(argv[1], "peers") == 0 && argc >= 3 && strcmp(argv[2], "media") == 0) {
+        output_format fmt;
+        if (continuity_parse_format(argc, argv, 3, &fmt) != 0) {
+            fputs("synapse-continuity: invalid peers media format\n", stderr);
+            return 2;
+        }
+        char sdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            continuity_peer_media_print(sdir, fmt) != 0) {
+            fputs("synapse-continuity: peers media load failed\n", stderr);
+            return 2;
+        }
+        return 0;
+    }
+    if (strcmp(argv[1], "media") == 0) {
+        if (argc >= 3 && strcmp(argv[2], "players") == 0) {
+            output_format media_format;
+            if (continuity_parse_format(argc, argv, 3, &media_format) != 0) {
+                fputs("synapse-continuity: invalid media output format\n", stderr);
+                continuity_usage(stderr);
+                return 2;
+            }
+            continuity_media_inventory inventory;
+            if (continuity_media_probe(&inventory) != 0) {
+                fputs("synapse-continuity: media inventory failed\n", stderr);
+                return 2;
+            }
+            return continuity_print_media_inventory(&inventory, media_format);
+        }
+        if (argc >= 5 && strcmp(argv[2], "command") == 0) {
+            const char *player_id = argv[3];
+            const char *action = argv[4];
+            bool seek_action = strcmp(action, "seek-relative") == 0 || strcmp(action, "seek-to") == 0;
+            bool simple_action = strcmp(action, "play") == 0 || strcmp(action, "pause") == 0 ||
+                                 strcmp(action, "play-pause") == 0 ||
+                                 strcmp(action, "stop") == 0 || strcmp(action, "next") == 0 ||
+                                 strcmp(action, "previous") == 0;
+            int64_t argument = 0;
+            int format_start = 5;
+            if (!seek_action && !simple_action) {
+                fputs("synapse-continuity: unknown media action\n", stderr);
+                continuity_usage(stderr);
+                return 2;
+            }
+            if (seek_action) {
+                if (argc < 6 || !argv[5] || !*argv[5]) {
+                    fputs("synapse-continuity: media seek requires seconds\n", stderr);
+                    continuity_usage(stderr);
+                    return 2;
+                }
+                const char *number = argv[5];
+                const char *digits = number;
+                if (*digits == '-' || *digits == '+') digits++;
+                if (!*digits) {
+                    fputs("synapse-continuity: invalid media seek seconds\n", stderr);
+                    return 2;
+                }
+                for (const char *cursor = digits; *cursor; cursor++) {
+                    if (*cursor < '0' || *cursor > '9') {
+                        fputs("synapse-continuity: invalid media seek seconds\n", stderr);
+                        return 2;
+                    }
+                }
+                errno = 0;
+                char *end = NULL;
+                long long parsed = strtoll(number, &end, 10);
+                if (errno != 0 || !end || *end != '\0' ||
+                    parsed < (long long)INT64_MIN || parsed > (long long)INT64_MAX) {
+                    fputs("synapse-continuity: invalid media seek seconds\n", stderr);
+                    return 2;
+                }
+                argument = (int64_t)parsed;
+                format_start = 6;
+            }
+            output_format media_format;
+            if (continuity_parse_format(argc, argv, format_start, &media_format) != 0) {
+                fputs("synapse-continuity: invalid media output format\n", stderr);
+                continuity_usage(stderr);
+                return 2;
+            }
+            continuity_media_command_result result;
+            if (continuity_media_command(player_id, action, argument, &result) != 0) {
+                fputs("synapse-continuity: media command failed\n", stderr);
+                return 2;
+            }
+            (void)continuity_print_media_command(&result, media_format);
+            return result.accepted ? 0 : 1;
+        }
+        if (argc >= 3 && strcmp(argv[2], "send") == 0) {
+            const char *peer_id = route_arg(argc, argv, 3, "--peer");
+            bool use_crypto = route_flag(argc, argv, 3, "--crypto");
+            const char *host = NULL;
+            uint16_t port = 0;
+            if (!peer_id) {
+                for (int k = 3; k + 1 < argc; ++k) {
+                    if (argv[k][0] == '-') {
+                        if (strcmp(argv[k], "--format") == 0) ++k;
+                        continue;
+                    }
+                    host = argv[k];
+                    unsigned long raw_p = strtoul(argv[k + 1], NULL, 10);
+                    if (raw_p > 0 && raw_p <= 65535 && argv[k + 1][0] != '0') {
+                        port = (uint16_t)raw_p;
+                    }
+                    break;
+                }
+                if (!host || port == 0) {
+                    fputs("synapse-continuity: media send requires --peer <id> or <host> <port>\n",
+                          stderr);
+                    return 2;
+                }
+            }
+            continuity_media_inventory inv;
+            char self_id[CONTINUITY_PEER_ID_LEN];
+            char doc[CONTINUITY_MEDIA_DOC_MAX + 1];
+            if (continuity_machine_identity(self_id, sizeof(self_id)) != 0 ||
+                continuity_media_probe(&inv) != 0 ||
+                continuity_peer_media_report_write(&inv, self_id, (uint64_t)time(NULL),
+                                                   doc, sizeof(doc)) != 0) {
+                fputs("synapse-continuity: media report build failed\n", stderr);
+                return 2;
+            }
+            char spool[SYNAPSE_PATH_MAX];
+            if (spool_write(doc, spool, sizeof(spool)) != 0) {
+                fputs("synapse-continuity: media spool failed\n", stderr);
+                return 2;
+            }
+            output_format fmt = format_after(argc, argv, 3);
+            if (use_crypto) {
+                char dial_host[CONTINUITY_ADDR_LEN] = "";
+                uint16_t dial_port = port;
+                if (peer_id) {
+                    continuity_peer_discovery disc;
+                    bool found = false;
+                    if (continuity_peer_discover(&disc) == 0) {
+                        for (size_t i = 0; i < disc.count; ++i) {
+                            if (strcmp(disc.peers[i].peer_id, peer_id) == 0 &&
+                                disc.peers[i].address[0] && disc.peers[i].port > 0) {
+                                snprintf(dial_host, sizeof(dial_host), "%s", disc.peers[i].address);
+                                dial_port = disc.peers[i].port;
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!found) {
+                        unlink(spool);
+                        fputs("synapse-continuity: media send --crypto could not resolve peer\n", stderr);
+                        return 2;
+                    }
+                } else {
+                    snprintf(dial_host, sizeof(dial_host), "%s", host);
+                }
+                char sdir[SYNAPSE_PATH_MAX];
+                char rpeer[64] = "";
+                char rfp[CONTINUITY_FINGERPRINT_LEN] = "";
+                char reason[64] = "";
+                uint64_t bytes = 0;
+                int rc = (continuity_trust_state_dir(sdir, sizeof(sdir)) == 0)
+                             ? continuity_crypto_client_send(dial_host, dial_port, sdir,
+                                                             spool, CONTINUITY_MEDIA_MIME, true,
+                                                             rpeer, sizeof(rpeer), rfp, sizeof(rfp),
+                                                             &bytes, reason, sizeof(reason))
+                             : -1;
+                unlink(spool);
+                if (rc != 0) {
+                    fprintf(stderr, "synapse-continuity: encrypted media send rejected reason=%s\n",
+                            reason[0] ? reason : "send-failed");
+                    return 2;
+                }
+                if (fmt == OUTPUT_TEXT) {
+                    printf("encrypted media send ok: peer=%s players=%zu bytes=%llu trust=verified\n",
+                           rpeer, inv.count, (unsigned long long)bytes);
+                } else {
+                    printf("{\"schema\":\"synapse.continuity.media-send/v1\",\"sent\":true,"
+                           "\"encrypted\":true,\"trust\":\"verified\",\"originProven\":true,"
+                           "\"remotePeerId\":\"%s\",\"players\":%zu,\"bytes\":%llu}\n",
+                           rpeer, inv.count, (unsigned long long)bytes);
+                }
+                return 0;
+            }
+            char target[CONTINUITY_ADDR_LEN] = "";
+            uint16_t dialed_port = port;
+            char reason[64] = "";
+            int rc = peer_id
+                         ? continuity_native_send_to_peer(peer_id, spool, CONTINUITY_MEDIA_MIME,
+                                                          target, sizeof(target), &dialed_port,
+                                                          reason, sizeof(reason))
+                         : continuity_native_client_send(host, port, NULL, spool,
+                                                         CONTINUITY_MEDIA_MIME);
+            unlink(spool);
+            if (rc != 0) {
+                fprintf(stderr, "synapse-continuity: media send failed reason=%s\n",
+                        peer_id ? (reason[0] ? reason : "send-failed")
+                                : continuity_native_peer_last_reason());
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) {
+                printf("media send ok: players=%zu bytes=%zu\n", inv.count, strlen(doc));
+            } else {
+                printf("{\"schema\":\"synapse.continuity.media-send/v1\",\"sent\":true,"
+                       "\"encrypted\":false,\"trust\":\"unattested\",\"originProven\":false,"
+                       "\"players\":%zu,\"bytes\":%zu}\n",
+                       inv.count, strlen(doc));
+            }
+            return 0;
+        }
+        fputs("synapse-continuity: media requires players, command, or send\n", stderr);
+        continuity_usage(stderr);
+        return 2;
     }
 
     output_format format;

@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "continuity_internal.h"
+#include "peer_suite.h"
 
 #include <synapse/core.h>
 
@@ -20,7 +21,7 @@
 /* Escaping can double a hostile string, and each record carries a bounded
  * SYNAPSE_PATH_MAX path. Budget for the worst case of every array at its
  * configured maximum instead of failing closed on a legal but long document. */
-#define STATE_BUFFER 262144U
+#define STATE_BUFFER 524288U
 
 typedef struct {
     char *p;
@@ -279,6 +280,10 @@ int continuity_state_save(const continuity_state *state, const char *path) {
         else if (json_builder_append(&b, ",\"bytes\":%llu,", (unsigned long long)trx->bytes) != 0) rc = -1;
         else if (json_builder_field(&b, "path", trx->path) != 0) rc = -1;
         else if (json_builder_append(&b, ",") != 0) rc = -1;
+        else if (json_builder_field(&b, "fileName", trx->file_name) != 0) rc = -1;
+        else if (json_builder_append(&b, ",") != 0) rc = -1;
+        else if (json_builder_field(&b, "sha256", trx->sha256) != 0) rc = -1;
+        else if (json_builder_append(&b, ",") != 0) rc = -1;
         else if (json_builder_append(&b, "\"originProven\":%s", trx->origin_proven ? "true" : "false") != 0) rc = -1;
         else if (json_builder_append(&b, ",") != 0) rc = -1;
         else if (json_builder_field(&b, "trust", trx->trust[0] ? trx->trust : "unattested") != 0) rc = -1;
@@ -466,6 +471,10 @@ int continuity_state_load(continuity_state *state, const char *path) {
             const char *by = strstr(lb, "\"bytes\":");
             if (by) trx->bytes = (uint64_t)strtoull(by + 8, NULL, 10);
             if (!json_str(lb, le, "path", trx->path, sizeof(trx->path))) break;
+            trx->file_name[0] = '\0';
+            trx->sha256[0] = '\0';
+            (void)json_str(lb, le, "fileName", trx->file_name, sizeof(trx->file_name));
+            (void)json_str(lb, le, "sha256", trx->sha256, sizeof(trx->sha256));
             trx->origin_proven = false;
             {
                 const char *op = strstr(lb, "\"originProven\":true");
@@ -626,6 +635,7 @@ int continuity_state_add_transfer(continuity_state *state, const char *id, const
     if (!state || !id || !peer || !path) return -1;
     if (state->transfer_count >= CONTINUITY_STATE_MAX_TRANSFERS) return -1;
     continuity_transfer *trx = &state->transfers[state->transfer_count];
+    memset(trx, 0, sizeof(*trx));
     snprintf(trx->id, sizeof(trx->id), "%s", id);
     snprintf(trx->peer, sizeof(trx->peer), "%s", peer);
     snprintf(trx->mime, sizeof(trx->mime), "%s", mime ? mime : "");
@@ -641,8 +651,22 @@ int continuity_state_add_transfer(continuity_state *state, const char *id, const
 int continuity_state_add_transfer_attested(continuity_state *state, const char *id, const char *peer,
                                            const char *mime, uint64_t bytes, const char *path,
                                            bool origin_proven, const char *trust) {
+    return continuity_state_add_transfer_meta(state, id, peer, mime, bytes, path,
+                                              NULL, NULL, origin_proven, trust);
+}
+
+int continuity_state_add_transfer_meta(continuity_state *state, const char *id, const char *peer,
+                                       const char *mime, uint64_t bytes, const char *path,
+                                       const char *file_name, const char *sha256,
+                                       bool origin_proven, const char *trust) {
     if (continuity_state_add_transfer(state, id, peer, mime, bytes, path) != 0) return -1;
     continuity_transfer *trx = &state->transfers[state->transfer_count - 1];
+    if (file_name && file_name[0] && continuity_file_name_valid(file_name)) {
+        snprintf(trx->file_name, sizeof(trx->file_name), "%s", file_name);
+    }
+    if (sha256 && sha256[0] && continuity_sha256_hex_valid(sha256)) {
+        snprintf(trx->sha256, sizeof(trx->sha256), "%s", sha256);
+    }
     trx->origin_proven = origin_proven;
     snprintf(trx->trust, sizeof(trx->trust), "%s",
              (origin_proven && trust && strcmp(trust, "verified") == 0) ? "verified" : "unattested");
@@ -793,6 +817,14 @@ int continuity_transfer_save(const char *id, const char *dest, uint64_t *written
     if (fstat(src, &info) != 0 || !S_ISREG(info.st_mode) || (uint64_t)info.st_size != trx.bytes) {
         close(src);
         SAVE_REASON("payload-size-mismatch");
+    }
+    if (trx.sha256[0]) {
+        char actual_sha[CONTINUITY_SHA256_HEX_LEN] = "";
+        if (continuity_fd_sha256_hex(src, trx.bytes, actual_sha) != 0 ||
+            strcmp(actual_sha, trx.sha256) != 0) {
+            close(src);
+            SAVE_REASON("payload-sha256-mismatch");
+        }
     }
     struct stat hint;
     if (stat(dest, &hint) == 0) {

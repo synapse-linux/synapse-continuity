@@ -8,6 +8,7 @@
 
 #include "crypto_channel.h"
 #include "continuity_internal.h"
+#include "peer_suite.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -714,14 +715,18 @@ static void set_socket_io_timeout(int fd, int seconds) {
     (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 }
 
-int continuity_crypto_peer_receive(int peer_fd, const char *state_dir, bool require_trusted,
-                                   char *peer_id_out, size_t peer_cap,
-                                   char *mime_out, size_t mime_cap,
-                                   int *payload_fd, uint64_t *len_out,
-                                   char *fingerprint_out, size_t fp_cap,
-                                   bool *origin_proven_out,
-                                   char *trust_out, size_t trust_cap,
-                                   char *reason_out, size_t reason_cap) {
+int continuity_crypto_peer_receive_meta(int peer_fd, const char *state_dir, bool require_trusted,
+                                        char *peer_id_out, size_t peer_cap,
+                                        char *mime_out, size_t mime_cap,
+                                        char *file_name_out, size_t fname_cap,
+                                        char *sha256_out, size_t sha_cap,
+                                        int *payload_fd, uint64_t *len_out,
+                                        char *fingerprint_out, size_t fp_cap,
+                                        bool *origin_proven_out,
+                                        char *trust_out, size_t trust_cap,
+                                        char *reason_out, size_t reason_cap) {
+    if (file_name_out && fname_cap > 0U) file_name_out[0] = '\0';
+    if (sha256_out && sha_cap > 0U) sha256_out[0] = '\0';
     if (peer_id_out && peer_cap) peer_id_out[0] = '\0';
     if (mime_out && mime_cap) mime_out[0] = '\0';
     if (fingerprint_out && fp_cap) fingerprint_out[0] = '\0';
@@ -809,6 +814,38 @@ int continuity_crypto_peer_receive(int peer_fd, const char *state_dir, bool requ
     }
     uint64_t declared = (uint64_t)declared_i64;
     copy_bounded_str(mime_out, mime_cap, mime_str);
+
+    char declared_fname[CONTINUITY_FILE_NAME_LEN] = "";
+    char declared_sha[CONTINUITY_SHA256_HEX_LEN] = "";
+    json_object *j_fname = NULL, *j_sha = NULL;
+    if (json_object_object_get_ex(meta, "fileName", &j_fname) && j_fname &&
+        !json_object_is_type(j_fname, json_type_null)) {
+        const char *fn = json_object_is_type(j_fname, json_type_string)
+                             ? json_object_get_string(j_fname)
+                             : NULL;
+        if (!fn || !continuity_file_name_valid(fn)) {
+            json_object_put(meta);
+            set_reason(reason_out, reason_cap, "meta-filename");
+            continuity_crypto_session_wipe(&sess);
+            continuity_trust_wipe_identity(&local_id);
+            return -1;
+        }
+        copy_bounded_str(declared_fname, sizeof(declared_fname), fn);
+    }
+    if (json_object_object_get_ex(meta, "sha256", &j_sha) && j_sha &&
+        !json_object_is_type(j_sha, json_type_null)) {
+        const char *sh = json_object_is_type(j_sha, json_type_string)
+                             ? json_object_get_string(j_sha)
+                             : NULL;
+        if (!sh || !continuity_sha256_hex_valid(sh)) {
+            json_object_put(meta);
+            set_reason(reason_out, reason_cap, "meta-sha256");
+            continuity_crypto_session_wipe(&sess);
+            continuity_trust_wipe_identity(&local_id);
+            return -1;
+        }
+        copy_bounded_str(declared_sha, sizeof(declared_sha), sh);
+    }
     json_object_put(meta);
 
     int memfd = (int)syscall(SYS_memfd_create, "synapse-crypto-rx", MFD_ALLOW_SEALING);
@@ -864,6 +901,24 @@ int continuity_crypto_peer_receive(int peer_fd, const char *state_dir, bool requ
     }
     free(chunk);
 
+    char computed_sha[CONTINUITY_SHA256_HEX_LEN] = "";
+    if (continuity_fd_sha256_hex(memfd, received, computed_sha) != 0) {
+        close(memfd);
+        set_reason(reason_out, reason_cap, "sha256-compute");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+    if (declared_sha[0] && strcmp(declared_sha, computed_sha) != 0) {
+        const char nack[] = "{\"ok\":false,\"error\":\"sha256-mismatch\"}";
+        (void)continuity_crypto_send_record(&sess, peer_fd, (const uint8_t *)nack, sizeof(nack) - 1U);
+        close(memfd);
+        set_reason(reason_out, reason_cap, "sha256-mismatch");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+
     if (fcntl(memfd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK) != 0) {
         close(memfd);
         set_reason(reason_out, reason_cap, "sealing");
@@ -877,6 +932,8 @@ int continuity_crypto_peer_receive(int peer_fd, const char *state_dir, bool requ
 
     copy_bounded_str(peer_id_out, peer_cap, sess.remote_peer_id);
     copy_bounded_str(fingerprint_out, fp_cap, sess.remote_fingerprint);
+    if (file_name_out && fname_cap > 0U) copy_bounded_str(file_name_out, fname_cap, declared_fname);
+    if (sha256_out && sha_cap > 0U) copy_bounded_str(sha256_out, sha_cap, computed_sha);
     bool verified = (sess.trust_verdict == CONTINUITY_TRUST_VERIFIED);
     if (origin_proven_out) *origin_proven_out = verified;
     copy_bounded_str(trust_out, trust_cap, verified ? "verified" : "unattested");
@@ -889,34 +946,54 @@ int continuity_crypto_peer_receive(int peer_fd, const char *state_dir, bool requ
     return 0;
 }
 
-int continuity_crypto_client_send(const char *host, uint16_t port, const char *state_dir,
-                                  const char *in_path, const char *mime, bool require_trusted,
-                                  char *remote_peer_out, size_t rpeer_cap,
-                                  char *remote_fp_out, size_t rfp_cap,
-                                  uint64_t *bytes_out,
-                                  char *reason_out, size_t reason_cap) {
+int continuity_crypto_peer_receive(int peer_fd, const char *state_dir, bool require_trusted,
+                                   char *peer_id_out, size_t peer_cap,
+                                   char *mime_out, size_t mime_cap,
+                                   int *payload_fd, uint64_t *len_out,
+                                   char *fingerprint_out, size_t fp_cap,
+                                   bool *origin_proven_out,
+                                   char *trust_out, size_t trust_cap,
+                                   char *reason_out, size_t reason_cap) {
+    return continuity_crypto_peer_receive_meta(peer_fd, state_dir, require_trusted,
+                                               peer_id_out, peer_cap,
+                                               mime_out, mime_cap,
+                                               NULL, 0U, NULL, 0U,
+                                               payload_fd, len_out,
+                                               fingerprint_out, fp_cap,
+                                               origin_proven_out, trust_out, trust_cap,
+                                               reason_out, reason_cap);
+}
+
+int continuity_crypto_client_send_fd(const char *host, uint16_t port, const char *state_dir,
+                                     int in_fd, uint64_t total, const char *mime,
+                                     const char *file_name, const char *sha256_hex,
+                                     bool require_trusted,
+                                     char *remote_peer_out, size_t rpeer_cap,
+                                     char *remote_fp_out, size_t rfp_cap,
+                                     uint64_t *bytes_out,
+                                     char *reason_out, size_t reason_cap) {
     if (remote_peer_out && rpeer_cap) remote_peer_out[0] = '\0';
     if (remote_fp_out && rfp_cap) remote_fp_out[0] = '\0';
     if (bytes_out) *bytes_out = 0;
 
-    if (!host || port == 0U || !state_dir || !in_path || !continuity_mime_valid(mime)) {
+    if (!host || port == 0U || !state_dir || in_fd < 0 ||
+        total == 0U || total > CONTINUITY_NATIVE_MAX_TRANSFER ||
+        !continuity_mime_valid(mime)) {
         set_reason(reason_out, reason_cap, "invalid-arguments");
         return -1;
     }
-
-    int in_fd = open(in_path, O_RDONLY | O_CLOEXEC);
-    if (in_fd < 0) {
-        set_reason(reason_out, reason_cap, "input-open");
+    if (file_name && file_name[0] && !continuity_file_name_valid(file_name)) {
+        set_reason(reason_out, reason_cap, "invalid-filename");
         return -1;
     }
-    struct stat st;
-    if (fstat(in_fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
-        (uint64_t)st.st_size > CONTINUITY_NATIVE_MAX_TRANSFER) {
-        close(in_fd);
-        set_reason(reason_out, reason_cap, "input-invalid");
+    if (sha256_hex && sha256_hex[0] && !continuity_sha256_hex_valid(sha256_hex)) {
+        set_reason(reason_out, reason_cap, "invalid-sha256");
         return -1;
     }
-    uint64_t total = (uint64_t)st.st_size;
+    if (lseek(in_fd, 0, SEEK_SET) < 0) {
+        set_reason(reason_out, reason_cap, "input-lseek");
+        return -1;
+    }
 
     union {
         struct sockaddr_in v4;
@@ -936,7 +1013,6 @@ int continuity_crypto_client_send(const char *host, uint16_t port, const char *s
         alen = sizeof(addr.v6);
         family = AF_INET6;
     } else {
-        close(in_fd);
         set_reason(reason_out, reason_cap, "invalid-address");
         return -1;
     }
@@ -946,7 +1022,6 @@ int continuity_crypto_client_send(const char *host, uint16_t port, const char *s
     if (continuity_trust_load_or_create_identity(state_dir, &local_id) != 0 ||
         continuity_trust_store_load(state_dir, &store) != 0) {
         continuity_trust_wipe_identity(&local_id);
-        close(in_fd);
         set_reason(reason_out, reason_cap, "identity-or-trust-load");
         return -1;
     }
@@ -954,7 +1029,6 @@ int continuity_crypto_client_send(const char *host, uint16_t port, const char *s
     int fd = socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         continuity_trust_wipe_identity(&local_id);
-        close(in_fd);
         set_reason(reason_out, reason_cap, "socket");
         return -1;
     }
@@ -962,7 +1036,6 @@ int continuity_crypto_client_send(const char *host, uint16_t port, const char *s
     if (connect(fd, (struct sockaddr *)&addr, alen) != 0) {
         close(fd);
         continuity_trust_wipe_identity(&local_id);
-        close(in_fd);
         set_reason(reason_out, reason_cap, "connect-failed");
         return -1;
     }
@@ -974,13 +1047,16 @@ int continuity_crypto_client_send(const char *host, uint16_t port, const char *s
         continuity_crypto_session_wipe(&sess);
         close(fd);
         continuity_trust_wipe_identity(&local_id);
-        close(in_fd);
         return -1;
     }
 
     json_object *meta = json_object_new_object();
     json_object_object_add(meta, "mime", json_object_new_string(mime));
     json_object_object_add(meta, "bytes", json_object_new_int64((int64_t)total));
+    if (file_name && file_name[0])
+        json_object_object_add(meta, "fileName", json_object_new_string(file_name));
+    if (sha256_hex && sha256_hex[0])
+        json_object_object_add(meta, "sha256", json_object_new_string(sha256_hex));
     const char *meta_str = json_object_to_json_string_ext(
         meta, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE);
     int mrc = meta_str ? continuity_crypto_send_record(&sess, fd, (const uint8_t *)meta_str,
@@ -992,7 +1068,6 @@ int continuity_crypto_client_send(const char *host, uint16_t port, const char *s
         continuity_crypto_session_wipe(&sess);
         close(fd);
         continuity_trust_wipe_identity(&local_id);
-        close(in_fd);
         return -1;
     }
 
@@ -1003,7 +1078,6 @@ int continuity_crypto_client_send(const char *host, uint16_t port, const char *s
         continuity_crypto_session_wipe(&sess);
         close(fd);
         continuity_trust_wipe_identity(&local_id);
-        close(in_fd);
         return -1;
     }
 
@@ -1017,7 +1091,6 @@ int continuity_crypto_client_send(const char *host, uint16_t port, const char *s
             continuity_crypto_session_wipe(&sess);
             close(fd);
             continuity_trust_wipe_identity(&local_id);
-            close(in_fd);
             return -1;
         }
         if (n == 0) break;
@@ -1027,13 +1100,11 @@ int continuity_crypto_client_send(const char *host, uint16_t port, const char *s
             continuity_crypto_session_wipe(&sess);
             close(fd);
             continuity_trust_wipe_identity(&local_id);
-            close(in_fd);
             return -1;
         }
         sent += (uint64_t)n;
     }
     free(buf);
-    close(in_fd);
 
     if (sent != total) {
         set_reason(reason_out, reason_cap, "short-read");
@@ -1070,4 +1141,51 @@ int continuity_crypto_client_send(const char *host, uint16_t port, const char *s
     close(fd);
     continuity_trust_wipe_identity(&local_id);
     return 0;
+}
+
+int continuity_crypto_client_send(const char *host, uint16_t port, const char *state_dir,
+                                  const char *in_path, const char *mime, bool require_trusted,
+                                  char *remote_peer_out, size_t rpeer_cap,
+                                  char *remote_fp_out, size_t rfp_cap,
+                                  uint64_t *bytes_out,
+                                  char *reason_out, size_t reason_cap) {
+    if (remote_peer_out && rpeer_cap) remote_peer_out[0] = '\0';
+    if (remote_fp_out && rfp_cap) remote_fp_out[0] = '\0';
+    if (bytes_out) *bytes_out = 0;
+
+    if (!host || port == 0U || !state_dir || !in_path || !continuity_mime_valid(mime)) {
+        set_reason(reason_out, reason_cap, "invalid-arguments");
+        return -1;
+    }
+
+    int in_fd = open(in_path, O_RDONLY | O_CLOEXEC);
+    if (in_fd < 0) {
+        set_reason(reason_out, reason_cap, "input-open");
+        return -1;
+    }
+    struct stat st;
+    if (fstat(in_fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+        (uint64_t)st.st_size > CONTINUITY_NATIVE_MAX_TRANSFER) {
+        close(in_fd);
+        set_reason(reason_out, reason_cap, "input-invalid");
+        return -1;
+    }
+    uint64_t total = (uint64_t)st.st_size;
+    char sha256[CONTINUITY_SHA256_HEX_LEN] = "";
+    char fname[CONTINUITY_FILE_NAME_LEN] = "";
+    if (continuity_fd_sha256_hex(in_fd, total, sha256) != 0) {
+        close(in_fd);
+        set_reason(reason_out, reason_cap, "sha256-compute");
+        return -1;
+    }
+    if (strncmp(mime, "application/x-synapse-", 22) != 0) {
+        (void)continuity_file_basename_sanitize(in_path, fname, sizeof(fname));
+    }
+    int rc = continuity_crypto_client_send_fd(host, port, state_dir, in_fd, total, mime,
+                                              fname[0] ? fname : NULL, sha256,
+                                              require_trusted, remote_peer_out, rpeer_cap,
+                                              remote_fp_out, rfp_cap, bytes_out,
+                                              reason_out, reason_cap);
+    close(in_fd);
+    return rc;
 }

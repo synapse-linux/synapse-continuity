@@ -76,6 +76,16 @@ int continuity_crypto_peer_receive(int peer_fd, const char *state_dir, bool requ
                                    bool *origin_proven_out,
                                    char *trust_out, size_t trust_cap,
                                    char *reason_out, size_t reason_cap);
+int continuity_crypto_peer_receive_meta(int peer_fd, const char *state_dir, bool require_trusted,
+                                        char *peer_id_out, size_t peer_cap,
+                                        char *mime_out, size_t mime_cap,
+                                        char *file_name_out, size_t fname_cap,
+                                        char *sha256_out, size_t sha_cap,
+                                        int *payload_fd, uint64_t *len_out,
+                                        char *fingerprint_out, size_t fp_cap,
+                                        bool *origin_proven_out,
+                                        char *trust_out, size_t trust_cap,
+                                        char *reason_out, size_t reason_cap);
 
 /* Client side: connects over TCP, runs mutual X25519+Ed25519 handshake against
  * state_dir trust store, streams encrypted metadata + file payload, and verifies ACK. */
@@ -85,5 +95,13 @@ int continuity_crypto_client_send(const char *host, uint16_t port, const char *s
                                   char *remote_fp_out, size_t rfp_cap,
                                   uint64_t *bytes_out,
                                   char *reason_out, size_t reason_cap);
+int continuity_crypto_client_send_fd(const char *host, uint16_t port, const char *state_dir,
+                                     int in_fd, uint64_t total_bytes, const char *mime,
+                                     const char *file_name, const char *sha256_hex,
+                                     bool require_trusted,
+                                     char *remote_peer_out, size_t rpeer_cap,
+                                     char *remote_fp_out, size_t rfp_cap,
+                                     uint64_t *bytes_out,
+                                     char *reason_out, size_t reason_cap);
 
 #endif
