@@ -90,5 +90,5 @@ endif()
 
 include(GNUInstallDirs)
 install(TARGETS synapse-continuity-touch RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES plugin.json DESTINATION ${CMAKE_INSTALL_DATADIR}/synapse/plugins/synapse-continuity-touch)
+install(FILES plugin.json DESTINATION ${CMAKE_INSTALL_DATADIR}/synapse/plugins/synapse-continuity)
 install(FILES ${CONTINUITY_QM_FILES} DESTINATION ${CMAKE_INSTALL_DATADIR}/synapse-continuity/i18n)

@@ -313,7 +313,7 @@ install: $(TARGET) $(DAEMON_TARGET) $(if $(filter 1,$(BUILD_GUI)),$(TOUCH_GUI_TA
 	install -D -m 0755 "$(DAEMON_TARGET)" "$(DESTDIR)$(BINDIR)/synapse-continuityd"
 ifeq ($(BUILD_GUI),1)
 	install -D -m 0755 "$(TOUCH_GUI_TARGET)" "$(DESTDIR)$(BINDIR)/synapse-continuity-touch"
-	install -D -m 0644 gui/plugin.json "$(DESTDIR)$(DATADIR)/synapse/plugins/synapse-continuity-touch/plugin.json"
+	install -D -m 0644 gui/plugin.json "$(DESTDIR)$(DATADIR)/synapse/plugins/synapse-continuity/plugin.json"
 	for catalog in $(GUI_QM); do \
 		install -D -m 0644 "$$catalog" "$(DESTDIR)$(DATADIR)/synapse-continuity/i18n/$${catalog##*/}"; \
 	done

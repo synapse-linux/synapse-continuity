@@ -13,6 +13,7 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <QImage>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -131,6 +132,10 @@ int main(int argc, char *argv[]) {
     QCommandLineOption smokeOpt(
         QStringLiteral("smoke-exit"),
         QStringLiteral("Verify QML load, theme, localization, and initial refresh then exit cleanly"));
+    QCommandLineOption screenshotOpt(
+        QStringLiteral("screenshot-png"),
+        QStringLiteral("Render surface, write PNG screenshot to path, and exit cleanly"),
+        QStringLiteral("path"));
 
     parser.addOption(backendOpt);
     parser.addOption(themeProviderOpt);
@@ -141,6 +146,7 @@ int main(int argc, char *argv[]) {
     parser.addOption(fullscreenOpt);
     parser.addOption(pollOpt);
     parser.addOption(smokeOpt);
+    parser.addOption(screenshotOpt);
     parser.process(app);
 
     const QString surfaceKind = parser.value(surfaceOpt);
@@ -218,6 +224,17 @@ int main(int argc, char *argv[]) {
     }
     if (surfaceKind == QLatin1String("touch")) {
         applyPlatformNonActivatingPolicy(win);
+    }
+
+    if (parser.isSet(screenshotOpt)) {
+        const QString outPng = parser.value(screenshotOpt);
+        win->show();
+        QTimer::singleShot(180, &app, [win, outPng, &app]() {
+            const QImage img = win->grabWindow();
+            const bool ok = !img.isNull() && img.save(outPng, "PNG");
+            app.exit(ok ? 0 : 4);
+        });
+        return app.exec();
     }
 
     if (parser.isSet(smokeOpt)) {
