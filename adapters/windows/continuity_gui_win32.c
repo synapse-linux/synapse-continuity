@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Zero-dependency Native Windows 10/11 Tokyo Night Desktop GUI Host for Synapse Continuity
 // (synapse-continuity-gui.exe). Wraps synapse-continuity.exe + synapse-continuityd.exe via
-// bounded JSON commands, providing immediate zero-DLL deployment on Windows 10/11 while Qt6
-// synapse-continuity-touch.exe remains the cross-platform QML target when Qt6 is installed.
+// bounded JSON commands with Per-Monitor-V2 HiDPI, bilingual en_US/it_IT UI, smart TCP 52419
+// daemon reuse, and deterministic BMP window capture for release verification.
 
 #ifdef _WIN32
 
@@ -16,10 +16,14 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <commdlg.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +33,12 @@
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
+
+#ifndef PW_RENDERFULLCONTENT
+#define PW_RENDERFULLCONTENT 0x00000002
+#endif
+
+#define IDI_APP_ICON 101
 
 /* Synapse Tokyo Night Palette (BGR COLORREF) */
 #define COL_BG      RGB(0x1a, 0x1b, 0x26)
@@ -49,6 +59,7 @@ enum {
 
     ID_BTN_REFRESH = 201,
     ID_BTN_COPY_MY_KEY,
+    ID_BTN_TOGGLE_LANG,
     ID_BTN_SEND_CLIP,
     ID_BTN_SEND_FILE,
     ID_BTN_ACCEPT_CLIP,
@@ -73,6 +84,8 @@ static wchar_t g_exe_dir[MAX_PATH];
 static wchar_t g_cli_path[MAX_PATH];
 static wchar_t g_daemon_path[MAX_PATH];
 static HANDLE g_daemon_proc = NULL;
+static bool g_daemon_owned = false;
+static bool g_lang_it = false;
 
 static HBRUSH g_br_bg = NULL;
 static HBRUSH g_br_surface = NULL;
@@ -85,7 +98,7 @@ static int g_section = 0;
 static char g_my_peer_id[64] = "";
 static char g_my_pub_hex[128] = "";
 static char g_my_fp[96] = "";
-static char g_status_msg[256] = "Canale cifrato Ed25519 / ChaCha20-Poly1305 pronto (porta TCP 52419).";
+static char g_status_msg[256] = "";
 static char g_first_trx_id[64] = "";
 static char g_first_trx_name[256] = "";
 static char g_first_handoff_id[64] = "";
@@ -93,6 +106,8 @@ static char g_first_handoff_id[64] = "";
 static HWND g_lbl_header = NULL;
 static HWND g_lbl_status = NULL;
 static HWND g_lbl_identity = NULL;
+static HWND g_lbl_host = NULL;
+static HWND g_lbl_pair = NULL;
 static HWND g_edit_host = NULL;
 static HWND g_edit_port = NULL;
 static HWND g_edit_url = NULL;
@@ -100,21 +115,23 @@ static HWND g_edit_pair_id = NULL;
 static HWND g_edit_pair_pub = NULL;
 static HWND g_edit_pair_lbl = NULL;
 static HWND g_list_items = NULL;
-static HWND g_btns[16];
+static HWND g_btn_map[32];
+static int g_btn_ids[32];
 static int g_btn_count = 0;
+
+static const wchar_t *trw(const wchar_t *en, const wchar_t *it) {
+    return g_lang_it ? it : en;
+}
+
+static const char *trc(const char *en, const char *it) {
+    return g_lang_it ? it : en;
+}
 
 static void utf8_to_wide(const char *s, wchar_t *out, int cap) {
     if (!out || cap <= 0) return;
     out[0] = L'\0';
     if (!s) return;
     MultiByteToWideChar(CP_UTF8, 0, s, -1, out, cap);
-}
-
-static void wide_to_utf8(const wchar_t *w, char *out, int cap) {
-    if (!out || cap <= 0) return;
-    out[0] = '\0';
-    if (!w) return;
-    WideCharToMultiByte(CP_UTF8, 0, w, -1, out, cap, NULL, NULL);
 }
 
 static char *run_cli_capture(const wchar_t *args_tail) {
@@ -168,7 +185,48 @@ static char *run_cli_capture(const wchar_t *args_tail) {
     return buf;
 }
 
-static void start_background_daemon(void) {
+static bool is_local_daemon_listening(uint16_t port) {
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) {
+        WSACleanup();
+        return false;
+    }
+    u_long nonblock = 1;
+    ioctlsocket(s, FIONBIO, &nonblock);
+    struct sockaddr_in addr;
+    ZeroMemory(&addr, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int rc = connect(s, (struct sockaddr *)&addr, sizeof(addr));
+    bool up = false;
+    if (rc == 0) {
+        up = true;
+    } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
+        fd_set wfds;
+        FD_ZERO(&wfds);
+        FD_SET(s, &wfds);
+        struct timeval tv = {0, 120000};
+        if (select(0, NULL, &wfds, NULL, &tv) > 0) {
+            int so_err = 0;
+            int slen = sizeof(so_err);
+            if (getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&so_err, &slen) == 0 && so_err == 0) {
+                up = true;
+            }
+        }
+    }
+    closesocket(s);
+    WSACleanup();
+    return up;
+}
+
+static void start_background_daemon_if_needed(void) {
+    if (is_local_daemon_listening(52419U)) {
+        g_daemon_owned = false;
+        return;
+    }
     wchar_t cmdline[1024];
     _snwprintf(cmdline, 1023, L"\"%ls\" --bind 0.0.0.0 --tcp-port 52419 --crypto required",
                g_daemon_path);
@@ -182,6 +240,76 @@ static void start_background_daemon(void) {
                        NULL, g_exe_dir, &si, &pi)) {
         CloseHandle(pi.hThread);
         g_daemon_proc = pi.hProcess;
+        g_daemon_owned = true;
+    }
+}
+
+static HWND find_btn(int id) {
+    for (int i = 0; i < g_btn_count; ++i) {
+        if (g_btn_ids[i] == id) return g_btn_map[i];
+    }
+    return NULL;
+}
+
+static void update_localized_labels(HWND hwnd) {
+    SetWindowTextW(hwnd, trw(
+        L"Synapse Continuity — Windows 10/11 Client (SYC4 Encrypted)",
+        L"Synapse Continuity — Client Windows 10/11 (SYC4 Cifrato)"));
+
+    static const struct { int id; const wchar_t *en; const wchar_t *it; } btns[] = {
+        {ID_NAV_SHARE,       L"1. Clipboard & Files",   L"1. Appunti e File"},
+        {ID_NAV_INPUT,       L"2. Keyboard & Pointer",  L"2. Tastiera e Mouse"},
+        {ID_NAV_HANDOFF,     L"3. Activity Handoff",    L"3. Passa Link / App"},
+        {ID_NAV_MEDIA,       L"4. Media Control",       L"4. Multimedia"},
+        {ID_NAV_RING,        L"5. Device Locator",      L"5. Trova Dispositivo"},
+        {ID_NAV_DEVICES,     L"6. Devices & Keys",      L"6. Dispositivi e Chiavi"},
+        {ID_BTN_REFRESH,     L"Refresh Status",         L"Aggiorna Stato"},
+        {ID_BTN_COPY_MY_KEY, L"Copy My ID + Key",       L"Copia Mio ID + Chiave"},
+        {ID_BTN_TOGGLE_LANG, L"Language: EN -> IT",     L"Lingua: IT -> EN"},
+        {ID_BTN_SEND_CLIP,   L"Send Clipboard",         L"Invia Appunti"},
+        {ID_BTN_SEND_FILE,   L"Choose & Send File…",    L"Scegli e Invia File…"},
+        {ID_BTN_ACCEPT_CLIP, L"Copy Incoming",          L"Copia Ricevuto"},
+        {ID_BTN_SAVE_FILE,   L"Save File…",             L"Salva File…"},
+        {ID_BTN_SEND_URL,    L"Send Link",              L"Passa Link"},
+        {ID_BTN_OPEN_HANDOFF,L"Open Link",              L"Apri Link"},
+        {ID_BTN_OPEN_DESKFLOW,L"Launch Deskflow",       L"Apri Deskflow"},
+        {ID_BTN_ARM_RING,    L"Arm Locator (1h)",       L"Attiva Squillo (1h)"},
+        {ID_BTN_SEND_RING,   L"Ring Peer Device",       L"Fai Suonare PC"},
+        {ID_BTN_PAIR_ADD,    L"Trust Peer",             L"Associa"}
+    };
+    for (size_t i = 0; i < sizeof(btns) / sizeof(btns[0]); ++i) {
+        HWND b = find_btn(btns[i].id);
+        if (b) SetWindowTextW(b, trw(btns[i].en, btns[i].it));
+    }
+    if (g_lbl_host) {
+        SetWindowTextW(g_lbl_host, trw(
+            L"Target Peer IP (e.g. Linux / macOS):",
+            L"IP PC Destinazione (es. Linux / macOS):"));
+    }
+    if (g_lbl_pair) {
+        SetWindowTextW(g_lbl_pair, trw(
+            L"Pair Peer (ID / Ed25519 Public Key / Label):",
+            L"Associa PC (ID / Chiave Ed25519 / Nome):"));
+    }
+
+    static const wchar_t *const titles_en[6] = {
+        L"Clipboard & Files — Ed25519 / ChaCha20-Poly1305 / SHA-256 Share",
+        L"Keyboard & Pointer — Cross-Platform Input & Deskflow Bridge",
+        L"Activity Handoff — Pass Links & Sessions Across Linux, Windows, macOS",
+        L"Media Control — Cross-Node Playback Snapshots & Transport",
+        L"Device Locator — Opt-In Verified Attention Ring",
+        L"Devices & Keys — Ed25519 Identity, SAS Fingerprints & Trust Store"
+    };
+    static const wchar_t *const titles_it[6] = {
+        L"Appunti e File — Condivisione cifrata Ed25519 / SHA-256",
+        L"Tastiera e Mouse — Integrazione Input & Deskflow multipiattaforma",
+        L"Passa Link / App — Continuità attività tra Linux, Windows e macOS",
+        L"Multimedia — Stato riproduzione e controlli tra postazioni",
+        L"Trova Dispositivo — Avviso sonoro su richiesta verificata",
+        L"Dispositivi e Chiavi — Identità Ed25519, impronte SAS e fiducia"
+    };
+    if (g_lbl_header) {
+        SetWindowTextW(g_lbl_header, g_lang_it ? titles_it[g_section] : titles_en[g_section]);
     }
 }
 
@@ -199,8 +327,10 @@ static void refresh_state(void) {
     }
 
     char id_line[320];
-    snprintf(id_line, sizeof(id_line), "Questo PC Windows: %s  |  Impronta: %.26s…  |  Porta TCP: 52419",
-             g_my_peer_id[0] ? g_my_peer_id : "non inizializzato",
+    snprintf(id_line, sizeof(id_line),
+             trc("This Windows Node: %s  |  Fingerprint: %.26s…  |  SYC4 TCP: 52419",
+                 "Questo PC Windows: %s  |  Impronta: %.26s…  |  SYC4 TCP: 52419"),
+             g_my_peer_id[0] ? g_my_peer_id : trc("initializing", "inizializzazione"),
              g_my_fp[0] ? g_my_fp : "sha256:...");
     wchar_t wid[320];
     utf8_to_wide(id_line, wid, 320);
@@ -212,7 +342,7 @@ static void refresh_state(void) {
     g_first_trx_name[0] = '\0';
     g_first_handoff_id[0] = '\0';
 
-    /* Populate list with pending transfers, handoffs, and paired peers */
+    int added_rows = 0;
     char *trx_out = run_cli_capture(L"transfer pending --format json");
     if (trx_out) {
         sc_json *doc = sc_json_parse(trx_out, strlen(trx_out));
@@ -225,14 +355,19 @@ static void refresh_state(void) {
             int64_t bytes = sc_json_obj_int(t, "bytes", 0);
             if (i == 0U) {
                 snprintf(g_first_trx_id, sizeof(g_first_trx_id), "%s", tid);
-                snprintf(g_first_trx_name, sizeof(g_first_trx_name), "%s", fn[0] ? fn : "appunti.txt");
+                snprintf(g_first_trx_name, sizeof(g_first_trx_name), "%s",
+                         fn[0] ? fn : trc("clipboard.txt", "appunti.txt"));
             }
             char row[320];
-            snprintf(row, sizeof(row), "[FILE/APPUNTI IN ARRIVO] %s (%lld B) da %s [verificato SHA-256]",
-                     fn[0] ? fn : "Appunti ricevuti", (long long)bytes, peer);
+            snprintf(row, sizeof(row),
+                     trc("[INCOMING] %s (%lld B) from %s [SHA-256 verified]",
+                         "[IN ARRIVO] %s (%lld B) da %s [verificato SHA-256]"),
+                     fn[0] ? fn : trc("Clipboard payload", "Appunti ricevuti"),
+                     (long long)bytes, peer);
             wchar_t wrow[320];
             utf8_to_wide(row, wrow, 320);
             SendMessageW(g_list_items, LB_ADDSTRING, 0, (LPARAM)wrow);
+            ++added_rows;
         }
         sc_json_free(doc);
         free(trx_out);
@@ -249,10 +384,13 @@ static void refresh_state(void) {
             const char *peer = sc_json_obj_str(h, "peer", "");
             if (i == 0U) snprintf(g_first_handoff_id, sizeof(g_first_handoff_id), "%s", hid);
             char row[320];
-            snprintf(row, sizeof(row), "[LINK IN ARRIVO] %s da %s", uri, peer);
+            snprintf(row, sizeof(row),
+                     trc("[HANDOFF LINK] %s from %s", "[LINK IN ARRIVO] %s da %s"),
+                     uri, peer);
             wchar_t wrow[320];
             utf8_to_wide(row, wrow, 320);
             SendMessageW(g_list_items, LB_ADDSTRING, 0, (LPARAM)wrow);
+            ++added_rows;
         }
         sc_json_free(doc);
         free(ho_out);
@@ -265,33 +403,36 @@ static void refresh_state(void) {
         for (size_t i = 0; i < sc_json_array_len(arr); ++i) {
             const sc_json *p = sc_json_array_at(arr, i);
             char row[320];
-            snprintf(row, sizeof(row), "[PC ASSOCIATO] %s (%s) - stato: %s",
-                     sc_json_obj_str(p, "label", "PC Synapse"),
+            snprintf(row, sizeof(row),
+                     trc("[TRUSTED PEER] %s (%s) — status: %s",
+                         "[PC ASSOCIATO] %s (%s) — stato: %s"),
+                     sc_json_obj_str(p, "label", "Synapse Peer"),
                      sc_json_obj_str(p, "peerId", ""),
                      sc_json_obj_str(p, "status", "trusted"));
             wchar_t wrow[320];
             utf8_to_wide(row, wrow, 320);
             SendMessageW(g_list_items, LB_ADDSTRING, 0, (LPARAM)wrow);
+            ++added_rows;
         }
         sc_json_free(doc);
         free(tr_out);
     }
 
+    if (added_rows == 0) {
+        const wchar_t *empty_msg = trw(
+            L"[READY] No pending transfers. Pair a Linux, Windows, or macOS node using its Ed25519 key.",
+            L"[PRONTO] Nessun trasferimento in coda. Associa un nodo Linux, Windows o macOS con chiave Ed25519.");
+        SendMessageW(g_list_items, LB_ADDSTRING, 0, (LPARAM)empty_msg);
+    }
+
+    if (!g_status_msg[0]) {
+        snprintf(g_status_msg, sizeof(g_status_msg), "%s",
+                 trc("SYC4 encrypted Ed25519 / ChaCha20-Poly1305 channel active (TCP port 52419).",
+                     "Canale cifrato SYC4 Ed25519 / ChaCha20-Poly1305 attivo (porta TCP 52419)."));
+    }
     wchar_t wst[256];
     utf8_to_wide(g_status_msg, wst, 256);
     if (g_lbl_status) SetWindowTextW(g_lbl_status, wst);
-}
-
-static void update_section_visibility(void) {
-    static const wchar_t *const titles[6] = {
-        L"Appunti e File — Condivisione cifrata Ed25519 / SHA-256",
-        L"Tastiera e Mouse — Integrazione Deskflow multipiattaforma",
-        L"Passa Link / App — Continuità attività tra PC Windows, Linux e macOS",
-        L"Multimedia — Stato riproduzione tra postazioni",
-        L"Trova Dispositivo — Avviso sonoro su richiesta verificata",
-        L"Dispositivi e Batteria — Associazione chiavi Ed25519"
-    };
-    if (g_lbl_header) SetWindowTextW(g_lbl_header, titles[g_section]);
 }
 
 static void get_target_endpoint(wchar_t *host_w, int hcap, wchar_t *port_w, int pcap) {
@@ -306,8 +447,72 @@ static HWND add_btn(HWND parent, const wchar_t *text, int id, int x, int y, int 
                              x, y, w, h, parent, (HMENU)(intptr_t)id,
                              GetModuleHandleW(NULL), NULL);
     SendMessageW(b, WM_SETFONT, (WPARAM)g_font_ui, TRUE);
-    if (g_btn_count < 16) g_btns[g_btn_count++] = b;
+    if (g_btn_count < 32) {
+        g_btn_map[g_btn_count] = b;
+        g_btn_ids[g_btn_count] = id;
+        ++g_btn_count;
+    }
     return b;
+}
+
+static bool save_window_bmp(HWND hwnd, const wchar_t *out_path) {
+    RECT rc;
+    if (!GetWindowRect(hwnd, &rc)) return false;
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return false;
+
+    HDC hdc_scr = GetDC(NULL);
+    HDC hdc_mem = CreateCompatibleDC(hdc_scr);
+    BITMAPINFO bmi;
+    ZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 24;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    uint32_t stride = ((uint32_t)(w * 3 + 3)) & ~3U;
+    uint32_t img_size = stride * (uint32_t)h;
+    void *bits = NULL;
+    HBITMAP hbm = CreateDIBSection(hdc_scr, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!hbm || !bits) {
+        if (hbm) DeleteObject(hbm);
+        DeleteDC(hdc_mem);
+        ReleaseDC(NULL, hdc_scr);
+        return false;
+    }
+    HGDIOBJ old = SelectObject(hdc_mem, hbm);
+    if (!PrintWindow(hwnd, hdc_mem, PW_RENDERFULLCONTENT)) {
+        HDC hdc_wnd = GetWindowDC(hwnd);
+        BitBlt(hdc_mem, 0, 0, w, h, hdc_wnd, 0, 0, SRCCOPY);
+        ReleaseDC(hwnd, hdc_wnd);
+    }
+    GdiFlush();
+
+    BITMAPFILEHEADER bfh;
+    bfh.bfType = 0x4D42;
+    bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+    bfh.bfSize = bfh.bfOffBits + img_size;
+    bfh.bfReserved1 = 0;
+    bfh.bfReserved2 = 0;
+
+    HANDLE hf = CreateFileW(out_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    bool ok = false;
+    if (hf != INVALID_HANDLE_VALUE) {
+        DWORD wr = 0;
+        ok = WriteFile(hf, &bfh, sizeof(bfh), &wr, NULL) &&
+             WriteFile(hf, &bmi.bmiHeader, sizeof(bmi.bmiHeader), &wr, NULL) &&
+             WriteFile(hf, bits, img_size, &wr, NULL);
+        CloseHandle(hf);
+    }
+
+    SelectObject(hdc_mem, old);
+    DeleteObject(hbm);
+    DeleteDC(hdc_mem);
+    ReleaseDC(NULL, hdc_scr);
+    return ok;
 }
 
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -316,16 +521,16 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         BOOL dark = TRUE;
         DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
 
-        /* Left 6-section sidebar matching Synapse Linux ContinuityPopupContent.qml */
-        add_btn(hwnd, L"1. Appunti e File", ID_NAV_SHARE, 16, 20, 200, 36);
-        add_btn(hwnd, L"2. Tastiera e Mouse", ID_NAV_INPUT, 16, 64, 200, 36);
-        add_btn(hwnd, L"3. Passa Link / App", ID_NAV_HANDOFF, 16, 108, 200, 36);
-        add_btn(hwnd, L"4. Multimedia", ID_NAV_MEDIA, 16, 152, 200, 36);
-        add_btn(hwnd, L"5. Trova Dispositivo", ID_NAV_RING, 16, 196, 200, 36);
-        add_btn(hwnd, L"6. Dispositivi e Chiavi", ID_NAV_DEVICES, 16, 240, 200, 36);
+        add_btn(hwnd, L"", ID_NAV_SHARE,   16,  20, 200, 36);
+        add_btn(hwnd, L"", ID_NAV_INPUT,   16,  64, 200, 36);
+        add_btn(hwnd, L"", ID_NAV_HANDOFF, 16, 108, 200, 36);
+        add_btn(hwnd, L"", ID_NAV_MEDIA,   16, 152, 200, 36);
+        add_btn(hwnd, L"", ID_NAV_RING,    16, 196, 200, 36);
+        add_btn(hwnd, L"", ID_NAV_DEVICES, 16, 240, 200, 36);
 
-        add_btn(hwnd, L"Aggiorna Stato", ID_BTN_REFRESH, 16, 300, 200, 34);
-        add_btn(hwnd, L"Copia Mio ID + Chiave", ID_BTN_COPY_MY_KEY, 16, 342, 200, 34);
+        add_btn(hwnd, L"", ID_BTN_REFRESH,     16, 298, 200, 34);
+        add_btn(hwnd, L"", ID_BTN_COPY_MY_KEY, 16, 338, 200, 34);
+        add_btn(hwnd, L"", ID_BTN_TOGGLE_LANG, 16, 378, 200, 34);
 
         g_lbl_header = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
                                        236, 18, 690, 28, hwnd, NULL, NULL, NULL);
@@ -335,8 +540,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                          236, 50, 690, 22, hwnd, NULL, NULL, NULL);
         SendMessageW(g_lbl_identity, WM_SETFONT, (WPARAM)g_font_mono, TRUE);
 
-        CreateWindowExW(0, L"STATIC", L"IP PC Destinazione (es. Z13 Linux):", WS_CHILD | WS_VISIBLE,
-                        236, 84, 250, 22, hwnd, NULL, NULL, NULL);
+        g_lbl_host = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
+                                     236, 84, 250, 22, hwnd, NULL, NULL, NULL);
+        SendMessageW(g_lbl_host, WM_SETFONT, (WPARAM)g_font_ui, TRUE);
+
         g_edit_host = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"192.168.5.10",
                                       WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                                       490, 80, 180, 26, hwnd, (HMENU)ID_EDIT_PEER_HOST, NULL, NULL);
@@ -347,42 +554,40 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                       680, 80, 80, 26, hwnd, (HMENU)ID_EDIT_PEER_PORT, NULL, NULL);
         SendMessageW(g_edit_port, WM_SETFONT, (WPARAM)g_font_mono, TRUE);
 
-        /* Primary Continuity Actions */
-        add_btn(hwnd, L"Invia Appunti", ID_BTN_SEND_CLIP, 236, 118, 160, 34);
-        add_btn(hwnd, L"Scegli e Invia File…", ID_BTN_SEND_FILE, 406, 118, 180, 34);
-        add_btn(hwnd, L"Copia Ricevuto", ID_BTN_ACCEPT_CLIP, 596, 118, 150, 34);
-        add_btn(hwnd, L"Salva File…", ID_BTN_SAVE_FILE, 756, 118, 150, 34);
+        add_btn(hwnd, L"", ID_BTN_SEND_CLIP,   236, 118, 160, 34);
+        add_btn(hwnd, L"", ID_BTN_SEND_FILE,   406, 118, 180, 34);
+        add_btn(hwnd, L"", ID_BTN_ACCEPT_CLIP, 596, 118, 150, 34);
+        add_btn(hwnd, L"", ID_BTN_SAVE_FILE,   756, 118, 150, 34);
 
-        /* Handoff & Ring & Deskflow row */
-        g_edit_url = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"https://synapse-linux.github.io/docs",
+        g_edit_url = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"https://synapse-linux.github.io/continuity/",
                                      WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                                      236, 164, 350, 28, hwnd, (HMENU)ID_EDIT_URL, NULL, NULL);
         SendMessageW(g_edit_url, WM_SETFONT, (WPARAM)g_font_mono, TRUE);
-        add_btn(hwnd, L"Passa Link", ID_BTN_SEND_URL, 596, 162, 140, 32);
-        add_btn(hwnd, L"Apri Link", ID_BTN_OPEN_HANDOFF, 746, 162, 160, 32);
+        add_btn(hwnd, L"", ID_BTN_SEND_URL,     596, 162, 140, 32);
+        add_btn(hwnd, L"", ID_BTN_OPEN_HANDOFF, 746, 162, 160, 32);
 
-        add_btn(hwnd, L"Apri Deskflow", ID_BTN_OPEN_DESKFLOW, 236, 204, 180, 32);
-        add_btn(hwnd, L"Attiva Squillo (1h)", ID_BTN_ARM_RING, 426, 204, 200, 32);
-        add_btn(hwnd, L"Fai Suonare PC", ID_BTN_SEND_RING, 636, 204, 270, 32);
+        add_btn(hwnd, L"", ID_BTN_OPEN_DESKFLOW, 236, 204, 180, 32);
+        add_btn(hwnd, L"", ID_BTN_ARM_RING,      426, 204, 200, 32);
+        add_btn(hwnd, L"", ID_BTN_SEND_RING,     636, 204, 270, 32);
 
-        /* Ed25519 Pairing Row */
-        CreateWindowExW(0, L"STATIC", L"Associa PC (ID / Chiave Ed25519 / Nome):", WS_CHILD | WS_VISIBLE,
-                        236, 248, 300, 20, hwnd, NULL, NULL, NULL);
+        g_lbl_pair = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
+                                     236, 248, 360, 20, hwnd, NULL, NULL, NULL);
+        SendMessageW(g_lbl_pair, WM_SETFONT, (WPARAM)g_font_ui, TRUE);
+
         g_edit_pair_id = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"peer-",
                                          WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                                          236, 270, 170, 26, hwnd, (HMENU)ID_EDIT_PAIR_ID, NULL, NULL);
         g_edit_pair_pub = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
                                           WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                                           414, 270, 230, 26, hwnd, (HMENU)ID_EDIT_PAIR_PUB, NULL, NULL);
-        g_edit_pair_lbl = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"ROG Flow Z13",
+        g_edit_pair_lbl = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Synapse Workstation",
                                           WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                                           652, 270, 130, 26, hwnd, (HMENU)ID_EDIT_PAIR_LABEL, NULL, NULL);
         SendMessageW(g_edit_pair_id, WM_SETFONT, (WPARAM)g_font_mono, TRUE);
         SendMessageW(g_edit_pair_pub, WM_SETFONT, (WPARAM)g_font_mono, TRUE);
         SendMessageW(g_edit_pair_lbl, WM_SETFONT, (WPARAM)g_font_ui, TRUE);
-        add_btn(hwnd, L"Associa", ID_BTN_PAIR_ADD, 790, 268, 116, 30);
+        add_btn(hwnd, L"", ID_BTN_PAIR_ADD, 790, 268, 116, 30);
 
-        /* Unified inbox / transfers / paired PCs list */
         g_list_items = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", NULL,
                                        WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY,
                                        236, 312, 670, 235, hwnd, (HMENU)ID_LIST_ITEMS, NULL, NULL);
@@ -392,7 +597,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                        16, 560, 890, 24, hwnd, NULL, NULL, NULL);
         SendMessageW(g_lbl_status, WM_SETFONT, (WPARAM)g_font_ui, TRUE);
 
-        update_section_visibility();
+        update_localized_labels(hwnd);
         refresh_state();
         SetTimer(hwnd, 1, 3000, NULL);
         return 0;
@@ -415,18 +620,29 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int id = LOWORD(wp);
         if (id >= ID_NAV_SHARE && id <= ID_NAV_DEVICES) {
             g_section = id - ID_NAV_SHARE;
-            update_section_visibility();
+            update_localized_labels(hwnd);
             return 0;
         }
+        if (id == ID_BTN_TOGGLE_LANG) {
+            g_lang_it = !g_lang_it;
+            g_status_msg[0] = '\0';
+            update_localized_labels(hwnd);
+            refresh_state();
+            InvalidateRect(hwnd, NULL, TRUE);
+            return 0;
+        }
+
         wchar_t host_w[128], port_w[32];
         get_target_endpoint(host_w, 128, port_w, 32);
 
         if (id == ID_BTN_REFRESH) {
-            snprintf(g_status_msg, sizeof(g_status_msg), "Stato aggiornato.");
+            snprintf(g_status_msg, sizeof(g_status_msg), "%s",
+                     trc("State refreshed.", "Stato aggiornato."));
             refresh_state();
         } else if (id == ID_BTN_COPY_MY_KEY) {
             char pair_txt[256];
-            snprintf(pair_txt, sizeof(pair_txt), "synapse-continuity trust add --peer %s --pubkey %s --label \"Windows PC\"",
+            snprintf(pair_txt, sizeof(pair_txt),
+                     "synapse-continuity trust add --peer %s --pubkey %s --label \"Windows PC\"",
                      g_my_peer_id, g_my_pub_hex);
             wchar_t wpair[256];
             utf8_to_wide(pair_txt, wpair, 256);
@@ -436,18 +652,24 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, cb);
                 if (hm) {
                     void *p = GlobalLock(hm);
-                    if (p) { memcpy(p, wpair, cb); GlobalUnlock(hm); SetClipboardData(CF_UNICODETEXT, hm); }
+                    if (p) {
+                        memcpy(p, wpair, cb);
+                        GlobalUnlock(hm);
+                        SetClipboardData(CF_UNICODETEXT, hm);
+                    }
                 }
                 CloseClipboard();
-                snprintf(g_status_msg, sizeof(g_status_msg),
-                         "Copiato comando di associazione Ed25519 negli appunti!");
+                snprintf(g_status_msg, sizeof(g_status_msg), "%s",
+                         trc("Copied Ed25519 pairing command to clipboard.",
+                             "Copiato comando di associazione Ed25519 negli appunti."));
             }
             refresh_state();
         } else if (id == ID_BTN_SEND_CLIP) {
             wchar_t args[512];
             _snwprintf(args, 511, L"clipboard send %ls %ls --crypto --format json", host_w, port_w);
             char *res = run_cli_capture(args);
-            snprintf(g_status_msg, sizeof(g_status_msg), "Invio appunti: %s", res ? res : "errore");
+            snprintf(g_status_msg, sizeof(g_status_msg), "%s: %s",
+                     trc("Clipboard send", "Invio appunti"), res ? res : "error");
             free(res);
             refresh_state();
         } else if (id == ID_BTN_SEND_FILE) {
@@ -458,14 +680,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ofn.hwndOwner = hwnd;
             ofn.lpstrFile = file_buf;
             ofn.nMaxFile = MAX_PATH;
-            ofn.lpstrFilter = L"Tutti i file (*.*)\0*.*\0";
+            ofn.lpstrFilter = g_lang_it ? L"Tutti i file (*.*)\0*.*\0" : L"All files (*.*)\0*.*\0";
             ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
             if (GetOpenFileNameW(&ofn)) {
                 wchar_t args[1024];
                 _snwprintf(args, 1023, L"file send %ls %ls --file \"%ls\" --crypto --format json",
                            host_w, port_w, file_buf);
                 char *res = run_cli_capture(args);
-                snprintf(g_status_msg, sizeof(g_status_msg), "Invio file cifrato: %s", res ? res : "errore");
+                snprintf(g_status_msg, sizeof(g_status_msg), "%s: %s",
+                         trc("Encrypted file transfer", "Invio file cifrato"), res ? res : "error");
                 free(res);
                 refresh_state();
             }
@@ -474,7 +697,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             utf8_to_wide(g_first_trx_id, tid_w, 64);
             _snwprintf(args, 255, L"transfer accept %ls --format json", tid_w);
             char *res = run_cli_capture(args);
-            snprintf(g_status_msg, sizeof(g_status_msg), "Trasferimento copiato negli appunti: %s", res ? res : "");
+            snprintf(g_status_msg, sizeof(g_status_msg), "%s: %s",
+                     trc("Accepted to clipboard", "Copiato negli appunti"), res ? res : "");
             free(res);
             refresh_state();
         } else if (id == ID_BTN_SAVE_FILE && g_first_trx_id[0]) {
@@ -492,7 +716,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 utf8_to_wide(g_first_trx_id, tid_w, 64);
                 _snwprintf(args, 1023, L"transfer save %ls --out \"%ls\" --format json", tid_w, save_buf);
                 char *res = run_cli_capture(args);
-                snprintf(g_status_msg, sizeof(g_status_msg), "Verifica SHA-256 e salvataggio: %s", res ? res : "");
+                snprintf(g_status_msg, sizeof(g_status_msg), "%s: %s",
+                         trc("SHA-256 verified & saved", "Verifica SHA-256 e salvataggio"), res ? res : "");
                 free(res);
                 refresh_state();
             }
@@ -502,7 +727,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             _snwprintf(args, 1399, L"handoff send %ls %ls --app org.synapse.browser --uri \"%ls\" --crypto --format json",
                        host_w, port_w, url_w);
             char *res = run_cli_capture(args);
-            snprintf(g_status_msg, sizeof(g_status_msg), "Invio link: %s", res ? res : "");
+            snprintf(g_status_msg, sizeof(g_status_msg), "%s: %s",
+                     trc("Handoff sent", "Link inviato"), res ? res : "");
             free(res);
             refresh_state();
         } else if (id == ID_BTN_OPEN_HANDOFF && g_first_handoff_id[0]) {
@@ -510,25 +736,30 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             utf8_to_wide(g_first_handoff_id, hid_w, 64);
             _snwprintf(args, 255, L"handoff accept %ls --open --format json", hid_w);
             char *res = run_cli_capture(args);
-            snprintf(g_status_msg, sizeof(g_status_msg), "Apertura link: %s", res ? res : "");
+            snprintf(g_status_msg, sizeof(g_status_msg), "%s: %s",
+                     trc("Opened handoff link", "Link aperto"), res ? res : "");
             free(res);
             refresh_state();
         } else if (id == ID_BTN_OPEN_DESKFLOW) {
             ShellExecuteW(hwnd, L"open", L"C:\\Program Files\\Deskflow\\deskflow.exe",
                           NULL, NULL, SW_SHOWNORMAL);
-            snprintf(g_status_msg, sizeof(g_status_msg), "Richiesto avvio Deskflow per Tastiera e Mouse.");
+            snprintf(g_status_msg, sizeof(g_status_msg), "%s",
+                     trc("Requested Deskflow launch for Keyboard & Pointer sharing.",
+                         "Richiesto avvio Deskflow per Tastiera e Mouse."));
             refresh_state();
         } else if (id == ID_BTN_ARM_RING) {
             char *res = run_cli_capture(L"ring arm --duration 3600 --require-verified --format json");
-            snprintf(g_status_msg, sizeof(g_status_msg), "Avviso sonoro attivo per 1 ora: %s", res ? res : "");
+            snprintf(g_status_msg, sizeof(g_status_msg), "%s: %s",
+                     trc("Locator armed for 1h", "Avviso sonoro attivo per 1 ora"), res ? res : "");
             free(res);
             refresh_state();
         } else if (id == ID_BTN_SEND_RING) {
             wchar_t args[512];
-            _snwprintf(args, 511, L"ring send %ls %ls --note \"Richiesta da Windows\" --crypto --format json",
-                       host_w, port_w);
+            _snwprintf(args, 511, L"ring send %ls %ls --note \"%ls\" --crypto --format json",
+                       host_w, port_w, trw(L"Locator ping from Windows", L"Richiesta da Windows"));
             char *res = run_cli_capture(args);
-            snprintf(g_status_msg, sizeof(g_status_msg), "Squillo inviato: %s", res ? res : "");
+            snprintf(g_status_msg, sizeof(g_status_msg), "%s: %s",
+                     trc("Locator ring sent", "Squillo inviato"), res ? res : "");
             free(res);
             refresh_state();
         } else if (id == ID_BTN_PAIR_ADD) {
@@ -540,7 +771,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                        L"trust add --peer %ls --pubkey %ls --label \"%ls\" --host %ls --port %ls --format json",
                        pid_w, pub_w, lbl_w, host_w, port_w);
             char *res = run_cli_capture(args);
-            snprintf(g_status_msg, sizeof(g_status_msg), "Associazione Ed25519: %s", res ? res : "");
+            snprintf(g_status_msg, sizeof(g_status_msg), "%s: %s",
+                     trc("Ed25519 trust updated", "Associazione Ed25519 aggiornata"), res ? res : "");
             free(res);
             refresh_state();
         }
@@ -559,6 +791,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR lpCmd, int nShow) {
     (void)hPrev;
     (void)lpCmd;
 
+    g_lang_it = ((GetUserDefaultUILanguage() & 0x3ffU) == LANG_ITALIAN);
+    const wchar_t *screenshot_path = NULL;
+
     GetModuleFileNameW(NULL, g_exe_dir, MAX_PATH);
     wchar_t *slash = wcsrchr(g_exe_dir, L'\\');
     if (slash) *slash = L'\0';
@@ -566,15 +801,24 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR lpCmd, int nShow) {
     _snwprintf(g_daemon_path, MAX_PATH - 1, L"%ls\\synapse-continuityd.exe", g_exe_dir);
 
     for (int i = 1; i < __argc; ++i) {
-        if (__wargv && wcscmp(__wargv[i], L"--smoke-exit") == 0) {
+        if (!__wargv) break;
+        if (wcscmp(__wargv[i], L"--smoke-exit") == 0) {
             char *res = run_cli_capture(L"selftest --format json");
             bool ok = res && strstr(res, "\"cryptoOk\":true") != NULL;
             free(res);
             return ok ? 0 : 1;
+        } else if (wcscmp(__wargv[i], L"--lang") == 0 && i + 1 < __argc) {
+            ++i;
+            g_lang_it = (wcscmp(__wargv[i], L"it") == 0 || wcscmp(__wargv[i], L"it_IT") == 0);
+        } else if (wcscmp(__wargv[i], L"--section") == 0 && i + 1 < __argc) {
+            int sec = _wtoi(__wargv[++i]);
+            if (sec >= 0 && sec <= 5) g_section = sec;
+        } else if (wcscmp(__wargv[i], L"--screenshot-bmp") == 0 && i + 1 < __argc) {
+            screenshot_path = __wargv[++i];
         }
     }
 
-    start_background_daemon();
+    start_background_daemon_if_needed();
 
     g_br_bg = CreateSolidBrush(COL_BG);
     g_br_surface = CreateSolidBrush(COL_SURFACE);
@@ -594,18 +838,40 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR lpCmd, int nShow) {
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = wnd_proc;
     wc.hInstance = hInst;
+    wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON));
+    wc.hIconSm = LoadIconW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON));
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.hbrBackground = g_br_bg;
     wc.lpszClassName = L"SynapseContinuityWin32Class";
     RegisterClassExW(&wc);
 
     HWND hwnd = CreateWindowExW(
-        0, wc.lpszClassName, L"Synapse Continuity — Windows 10/11 (Tokyo Night)",
+        0, wc.lpszClassName, L"Synapse Continuity",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 950, 640,
+        80, 60, 950, 640,
         NULL, NULL, hInst, NULL);
-    ShowWindow(hwnd, nShow);
+    ShowWindow(hwnd, screenshot_path ? SW_SHOW : nShow);
     UpdateWindow(hwnd);
+
+    if (screenshot_path) {
+        MSG msg;
+        DWORD t0 = GetTickCount();
+        while (GetTickCount() - t0 < 450U) {
+            while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            Sleep(25);
+        }
+        RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+        bool snap_ok = save_window_bmp(hwnd, screenshot_path);
+        DestroyWindow(hwnd);
+        if (g_daemon_owned && g_daemon_proc) {
+            TerminateProcess(g_daemon_proc, 0);
+            CloseHandle(g_daemon_proc);
+        }
+        return snap_ok ? 0 : 2;
+    }
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
@@ -613,7 +879,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR lpCmd, int nShow) {
         DispatchMessageW(&msg);
     }
 
-    if (g_daemon_proc) {
+    if (g_daemon_owned && g_daemon_proc) {
         TerminateProcess(g_daemon_proc, 0);
         CloseHandle(g_daemon_proc);
     }

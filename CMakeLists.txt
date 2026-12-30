@@ -7,15 +7,13 @@
 cmake_minimum_required(VERSION 3.24)
 
 if(APPLE)
-    project(synapse_continuity VERSION 0.1.0 LANGUAGES C CXX OBJC)
+    project(synapse_continuity VERSION 0.1.0 LANGUAGES C OBJC)
 else()
-    project(synapse_continuity VERSION 0.1.0 LANGUAGES C CXX)
+    project(synapse_continuity VERSION 0.1.0 LANGUAGES C)
 endif()
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(SYNAPSE_USE_OPENSSL "Use OpenSSL libcrypto when available (OFF forces builtin RFC C17 crypto)" ON)
@@ -79,21 +77,27 @@ endif()
 
 if(MINGW)
     # Link MinGW runtime statically so Windows .exe binaries require zero third-party DLLs
+    set(_SC_MINGW_STATIC_FLAGS -static)
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        list(APPEND _SC_MINGW_STATIC_FLAGS -static-libgcc)
+    endif()
     foreach(tgt IN ITEMS synapse-continuity synapse-continuityd)
-        target_link_options(${tgt} PRIVATE -static -static-libgcc)
+        target_link_options(${tgt} PRIVATE ${_SC_MINGW_STATIC_FLAGS})
     endforeach()
 endif()
 
-# 3. Native OS Auxiliary Display Adapters & Standalone Zero-DLL Windows GUI
+# 3. Native OS Auxiliary Display Adapters, Zero-DLL Windows GUI & User-Scope Uninstaller
 if(WIN32)
     add_library(synapse_touch_adapter_win32 STATIC
-        src/touch_display.c
         adapters/windows/touch_adapter_win32.c
     )
     target_include_directories(synapse_touch_adapter_win32 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(synapse_touch_adapter_win32 PUBLIC dxva2 user32)
 
-    add_executable(synapse-continuity-gui WIN32 adapters/windows/continuity_gui_win32.c)
+    add_executable(synapse-continuity-gui WIN32
+        adapters/windows/continuity_gui_win32.c
+        adapters/windows/continuity_gui.rc
+    )
     target_link_libraries(synapse-continuity-gui PRIVATE
         synapse_continuity_portable
         comdlg32
@@ -101,13 +105,28 @@ if(WIN32)
         gdi32
         shell32
         user32
+        ws2_32
     )
+
+    add_executable(synapse-continuity-uninstall WIN32
+        adapters/windows/continuity_uninstall_win32.c
+        adapters/windows/continuity_uninstall.rc
+    )
+    target_link_libraries(synapse-continuity-uninstall PRIVATE
+        advapi32
+        gdi32
+        ole32
+        shell32
+        user32
+        uuid
+    )
+
     if(MINGW)
-        target_link_options(synapse-continuity-gui PRIVATE -municode -static -static-libgcc)
+        target_link_options(synapse-continuity-gui PRIVATE -municode ${_SC_MINGW_STATIC_FLAGS})
+        target_link_options(synapse-continuity-uninstall PRIVATE -municode ${_SC_MINGW_STATIC_FLAGS})
     endif()
 elseif(APPLE)
     add_library(synapse_touch_adapter_macos STATIC
-        src/touch_display.c
         adapters/macos/touch_adapter_macos.m
     )
     target_include_directories(synapse_touch_adapter_macos PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -120,6 +139,9 @@ endif()
 
 # 4. Qt6 QML Graphical Surface Host (Linux / Windows / macOS with 64 pinned locales)
 if(SYNAPSE_BUILD_QT_GUI AND NOT CMAKE_CROSSCOMPILING)
+    enable_language(CXX)
+    set(CMAKE_CXX_STANDARD 20)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
     find_package(Qt6 QUIET COMPONENTS Core Gui Qml Quick QuickControls2 LinguistTools)
     if(Qt6_FOUND)
         message(STATUS "Synapse Continuity: building Qt6 QML graphical host (64 locales)")
@@ -133,6 +155,9 @@ include(GNUInstallDirs)
 install(TARGETS synapse-continuity synapse-continuityd RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 if(TARGET synapse-continuity-gui)
     install(TARGETS synapse-continuity-gui RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+if(TARGET synapse-continuity-uninstall)
+    install(TARGETS synapse-continuity-uninstall RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
 if(SYNAPSE_BUILD_TESTS)

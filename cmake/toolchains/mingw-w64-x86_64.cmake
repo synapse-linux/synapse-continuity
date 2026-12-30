@@ -1,13 +1,36 @@
 # SPDX-License-Identifier: MIT
-# CMake Toolchain File for Cross-Compiling Windows 10/11 (x86_64) Portable Executables via MinGW-w64
+# CMake Toolchain File for Cross-Compiling Windows 10/11 (x86_64) Zero-DLL Executables
+# Supports both x86_64-w64-mingw32-gcc and Clang + LLD (--target=x86_64-w64-mingw32).
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
 
-set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc)
-set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++)
-set(CMAKE_RC_COMPILER x86_64-w64-mingw32-windres)
+if(NOT DEFINED MINGW_SYSROOT)
+    if(DEFINED ENV{MINGW_SYSROOT} AND EXISTS "$ENV{MINGW_SYSROOT}")
+        set(MINGW_SYSROOT "$ENV{MINGW_SYSROOT}")
+    else()
+        set(MINGW_SYSROOT "/usr/x86_64-w64-mingw32")
+    endif()
+endif()
 
-set(CMAKE_FIND_ROOT_PATH /usr/x86_64-w64-mingw32)
+find_program(_SC_MINGW_GCC NAMES x86_64-w64-mingw32-gcc)
+if(_SC_MINGW_GCC)
+    set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc)
+    set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++)
+    set(CMAKE_RC_COMPILER x86_64-w64-mingw32-windres)
+else()
+    set(CMAKE_C_COMPILER clang)
+    set(CMAKE_C_COMPILER_TARGET x86_64-w64-mingw32)
+    set(CMAKE_CXX_COMPILER clang++)
+    set(CMAKE_CXX_COMPILER_TARGET x86_64-w64-mingw32)
+    set(CMAKE_RC_COMPILER llvm-windres)
+    set(CMAKE_SYSROOT "${MINGW_SYSROOT}")
+    set(CMAKE_C_FLAGS_INIT "-fuse-ld=lld")
+    set(CMAKE_CXX_FLAGS_INIT "-fuse-ld=lld")
+    set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld -static")
+    set(CMAKE_RC_FLAGS_INIT "-I${MINGW_SYSROOT}/include")
+endif()
+
+set(CMAKE_FIND_ROOT_PATH "${MINGW_SYSROOT}")
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
