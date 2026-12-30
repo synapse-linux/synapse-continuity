@@ -4,36 +4,52 @@
   <context>
     <name></name>
     <message id="continuity.action.bright">
-      <source>Bright</source>
-      <translation>Luminoso</translation>
+      <source>Normal Brightness</source>
+      <translation>Luminosità Normale</translation>
+    </message>
+    <message id="continuity.action.close">
+      <source>Close</source>
+      <translation>Chiudi</translation>
     </message>
     <message id="continuity.action.dim">
-      <source>Dim</source>
-      <translation>Attenua</translation>
+      <source>Dim Screen</source>
+      <translation>Attenua Schermo</translation>
     </message>
     <message id="continuity.action.lockTouchOnly">
-      <source>Lock Touch-Only</source>
-      <translation>Blocca Solo Touch</translation>
+      <source>Touch-Only Mode</source>
+      <translation>Modalità Solo Touch</translation>
     </message>
     <message id="continuity.action.refresh">
       <source>Refresh</source>
       <translation>Aggiorna</translation>
     </message>
     <message id="continuity.action.sleep">
-      <source>Sleep</source>
-      <translation>Sospendi</translation>
+      <source>Turn Off Screen</source>
+      <translation>Spegni Schermo</translation>
     </message>
     <message id="continuity.action.unlockInput">
-      <source>Unlock Mouse/KB (5m)</source>
-      <translation>Sblocca Mouse/Tastiera (5m)</translation>
+      <source>Allow Mouse &amp; Keyboard (5 min)</source>
+      <translation>Consenti Mouse e Tastiera (5 min)</translation>
+    </message>
+    <message id="continuity.badge.encryptedChannel">
+      <source>End-to-End Encrypted</source>
+      <translation>Cifrato End-to-End</translation>
     </message>
     <message id="continuity.badge.inputLease">
-      <source>INPUT LEASE ACTIVE</source>
-      <translation>LEASE INPUT ATTIVO</translation>
+      <source>MOUSE &amp; KB UNLOCKED</source>
+      <translation>MOUSE E TASTIERA SBLOCCATI</translation>
     </message>
     <message id="continuity.badge.touchOnly">
       <source>TOUCH ONLY</source>
       <translation>SOLO TOUCH</translation>
+    </message>
+    <message id="continuity.badge.unverified">
+      <source>Unverified sender</source>
+      <translation>Mittente non verificato</translation>
+    </message>
+    <message id="continuity.badge.verified">
+      <source>Verified encrypted device</source>
+      <translation>Dispositivo verificato e cifrato</translation>
     </message>
     <message id="continuity.confirm.approve">
       <source>Confirm</source>
@@ -43,169 +59,321 @@
       <source>Cancel</source>
       <translation>Annulla</translation>
     </message>
-    <message id="continuity.confirm.heading">
-      <source>Operator Consent Required</source>
-      <translation>Consenso Operatore Richiesto</translation>
+    <message id="continuity.confirm.copyTitle">
+      <source>Copy received content to your system clipboard?</source>
+      <translation>Vuoi copiare il contenuto ricevuto negli appunti di sistema?</translation>
     </message>
-    <message id="continuity.confirm.summary">
-      <source>Action: %1 | Peer: %2 | Trust: %3</source>
-      <translation>Azione: %1 | Nodo: %2 | Fiducia: %3</translation>
+    <message id="continuity.confirm.fromDevice">
+      <source>From %1 (%2)</source>
+      <translation>Da %1 (%2)</translation>
+    </message>
+    <message id="continuity.confirm.handoffTitle">
+      <source>Open this received link or activity on this computer?</source>
+      <translation>Vuoi aprire questo link o attività ricevuta su questo computer?</translation>
+    </message>
+    <message id="continuity.confirm.heading">
+      <source>Confirm Operation</source>
+      <translation>Conferma Operazione</translation>
+    </message>
+    <message id="continuity.confirm.saveDestinationLabel">
+      <source>Save destination file path:</source>
+      <translation>Percorso di salvataggio sul computer:</translation>
+    </message>
+    <message id="continuity.confirm.saveTitle">
+      <source>Save received file to this computer?</source>
+      <translation>Vuoi salvare il file ricevuto su questo computer?</translation>
     </message>
     <message id="continuity.deck.autoProfile">
-      <source>Auto Profile</source>
-      <translation>Profilo Automatico</translation>
+      <source>Automatic Layout</source>
+      <translation>Layout Automatico</translation>
     </message>
     <message id="continuity.deck.noActiveProfile">
-      <source>No active companion profile</source>
-      <translation>Nessun profilo companion attivo</translation>
+      <source>No touch panel layout active</source>
+      <translation>Nessun layout touch attivo</translation>
+    </message>
+    <message id="continuity.feedback.clipboardSent">
+      <source>Clipboard sent to the selected device.</source>
+      <translation>Appunti inviati al dispositivo selezionato.</translation>
+    </message>
+    <message id="continuity.feedback.copiedClipboard">
+      <source>Content copied to your system clipboard.</source>
+      <translation>Contenuto copiato negli appunti di sistema.</translation>
+    </message>
+    <message id="continuity.feedback.errDest">
+      <source>Choose a valid absolute destination path that does not overwrite an existing file.</source>
+      <translation>Scegli un percorso completo valido che non sovrascriva un file già esistente.</translation>
+    </message>
+    <message id="continuity.feedback.errFile">
+      <source>Select an existing local file (up to 8 MB) before sending.</source>
+      <translation>Seleziona un file locale esistente (fino a 8 MB) prima dell'invio.</translation>
+    </message>
+    <message id="continuity.feedback.errGeneric">
+      <source>The operation could not be completed. Check that the target device is reachable on the local network.</source>
+      <translation>Impossibile completare l'operazione. Verifica che il dispositivo scelto sia raggiungibile sulla rete locale.</translation>
+    </message>
+    <message id="continuity.feedback.errHandoff">
+      <source>Enter a valid https://, http://, or synapse:// address.</source>
+      <translation>Inserisci un indirizzo valido che inizi con https://, http:// oppure synapse://.</translation>
+    </message>
+    <message id="continuity.feedback.fileSaved">
+      <source>File verified (SHA-256) and saved to disk.</source>
+      <translation>File verificato (SHA-256) e salvato correttamente su disco.</translation>
+    </message>
+    <message id="continuity.feedback.fileSent">
+      <source>File sent over the encrypted channel.</source>
+      <translation>File inviato sul canale cifrato.</translation>
+    </message>
+    <message id="continuity.feedback.handoffAccepted">
+      <source>Activity accepted on this computer.</source>
+      <translation>Attività aperta su questo computer.</translation>
+    </message>
+    <message id="continuity.feedback.handoffSent">
+      <source>Link sent to the selected device.</source>
+      <translation>Link inviato al dispositivo selezionato.</translation>
+    </message>
+    <message id="continuity.feedback.itemRemoved">
+      <source>Item removed.</source>
+      <translation>Elemento rimosso.</translation>
+    </message>
+    <message id="continuity.feedback.mediaSent">
+      <source>Playback status shared with the selected device.</source>
+      <translation>Stato di riproduzione condiviso con il dispositivo selezionato.</translation>
+    </message>
+    <message id="continuity.feedback.ringArmed">
+      <source>This computer can now receive find alerts from your verified devices for 15 minutes.</source>
+      <translation>Questo computer può ora ricevere squilli dai tuoi dispositivi verificati per 15 minuti.</translation>
+    </message>
+    <message id="continuity.feedback.ringDisarmed">
+      <source>Find alerts on this computer are now turned off.</source>
+      <translation>La ricezione degli squilli su questo computer è stata disattivata.</translation>
+    </message>
+    <message id="continuity.feedback.ringSent">
+      <source>Alert sent to the selected device.</source>
+      <translation>Squillo inviato al dispositivo selezionato.</translation>
     </message>
     <message id="continuity.fleet.heading">
-      <source>Authenticated Synapse Nodes (Phase 4 Encrypted Channel)</source>
-      <translation>Nodi Synapse Autenticati (Canale Cifrato Fase 4)</translation>
+      <source>Connected Synapse Computers</source>
+      <translation>Computer Synapse Collegati</translation>
     </message>
     <message id="continuity.fleet.peerMeta">
-      <source>Trust: %1 | OS: %2 %3</source>
-      <translation>Fiducia: %1 | SO: %2 %3</translation>
+      <source>%1 • %2 %3</source>
+      <translation>%1 • %2 %3</translation>
     </message>
     <message id="continuity.fleet.pendingSummary">
-      <source>Pending Verified Transfers &amp; Handoffs: %1</source>
-      <translation>Trasferimenti e Handoff in Attesa: %1</translation>
+      <source>Items awaiting confirmation: %1</source>
+      <translation>Elementi in attesa di conferma: %1</translation>
     </message>
     <message id="continuity.handoff.acceptAction">
-      <source>Accept</source>
-      <translation>Accetta</translation>
-    </message>
-    <message id="continuity.handoff.appPlaceholder">
-      <source>Application ID (e.g. org.synapse.files)</source>
-      <translation>ID Applicazione (es. org.synapse.files)</translation>
+      <source>Open Here</source>
+      <translation>Apri Qui</translation>
     </message>
     <message id="continuity.handoff.dismissAction">
-      <source>Dismiss</source>
-      <translation>Rifiuta</translation>
+      <source>Ignore</source>
+      <translation>Ignora</translation>
     </message>
     <message id="continuity.handoff.incomingHeading">
-      <source>Incoming Handoff Offers (%1)</source>
-      <translation>Offerte Handoff in Arrivo (%1)</translation>
+      <source>Received Links &amp; Activities (%1)</source>
+      <translation>Link e Attività Ricevuti (%1)</translation>
+    </message>
+    <message id="continuity.handoff.kindFiles">
+      <source>Synapse Files Path</source>
+      <translation>Percorso Synapse Files</translation>
+    </message>
+    <message id="continuity.handoff.kindLabel">
+      <source>Open with:</source>
+      <translation>Apri con:</translation>
+    </message>
+    <message id="continuity.handoff.kindWeb">
+      <source>Web Browser</source>
+      <translation>Browser Web</translation>
+    </message>
+    <message id="continuity.handoff.noIncomingHint">
+      <source>No links or activities waiting. When you send a page from another Synapse computer, it appears here ready to open.</source>
+      <translation>Nessun link o attività in attesa. Quando invii una pagina da un altro computer Synapse, appare qui pronta da aprire.</translation>
     </message>
     <message id="continuity.handoff.sendAction">
-      <source>Send Handoff</source>
-      <translation>Invia Handoff</translation>
+      <source>Send to Device</source>
+      <translation>Invia al Dispositivo</translation>
     </message>
     <message id="continuity.handoff.sendHeading">
-      <source>Send Activity Handoff</source>
-      <translation>Invia Handoff Attività</translation>
+      <source>Continue on Another Computer</source>
+      <translation>Continua su un Altro Computer</translation>
+    </message>
+    <message id="continuity.handoff.sendHint">
+      <source>Send a web link or a Synapse URI so you can pick up right where you left off on the selected device.</source>
+      <translation>Invia un indirizzo web o un percorso Synapse per riprendere subito il lavoro sul dispositivo selezionato.</translation>
     </message>
     <message id="continuity.handoff.titlePlaceholder">
-      <source>Activity title</source>
-      <translation>Titolo attività</translation>
+      <source>Optional short description (e.g. Project documentation)</source>
+      <translation>Descrizione breve opzionale (es. Documentazione progetto)</translation>
     </message>
     <message id="continuity.handoff.uriPlaceholder">
-      <source>Activity URI (https:// or synapse://)</source>
-      <translation>URI Attività (https:// o synapse://)</translation>
+      <source>Paste address (https://... or synapse://...)</source>
+      <translation>Incolla l'indirizzo (https://... oppure synapse://...)</translation>
     </message>
     <message id="continuity.header.touchDefault">
-      <source>Synapse Touch Surface</source>
-      <translation>Superficie Touch Synapse</translation>
+      <source>Synapse Auxiliary Touch Screen</source>
+      <translation>Schermo Touch Ausiliario Synapse</translation>
+    </message>
+    <message id="continuity.media.idleRemote">
+      <source>No active media playback</source>
+      <translation>Nessun contenuto in riproduzione</translation>
     </message>
     <message id="continuity.media.localHeading">
-      <source>Local Session Players (%1)</source>
-      <translation>Lettori Sessione Locale (%1)</translation>
+      <source>Playing on This Computer (%1)</source>
+      <translation>In Riproduzione su Questo Computer (%1)</translation>
+    </message>
+    <message id="continuity.media.localHint">
+      <source>Control active audio/video players in this session and share your current track status with other devices.</source>
+      <translation>Controlla i lettori audio e video aperti in questa sessione e condividi il brano attuale con gli altri tuoi computer.</translation>
     </message>
     <message id="continuity.media.next">
       <source>Next</source>
-      <translation>Succ</translation>
+      <translation>Successivo</translation>
+    </message>
+    <message id="continuity.media.noLocalHint">
+      <source>No active audio or video player detected in this desktop session.</source>
+      <translation>Nessun lettore audio o video attivo rilevato in questa sessione.</translation>
+    </message>
+    <message id="continuity.media.noRemoteHint">
+      <source>No playback status received from other computers yet.</source>
+      <translation>Nessuno stato multimediale ricevuto finora dagli altri computer.</translation>
     </message>
     <message id="continuity.media.playPause">
-      <source>Play/Pause</source>
-      <translation>Riproduci/Pausa</translation>
+      <source>Play / Pause</source>
+      <translation>Riproduci / Pausa</translation>
     </message>
     <message id="continuity.media.prev">
-      <source>Prev</source>
-      <translation>Prec</translation>
+      <source>Previous</source>
+      <translation>Precedente</translation>
     </message>
     <message id="continuity.media.remoteHeading">
-      <source>Peer Media Snapshots (%1)</source>
-      <translation>Stato Multimedia Nodi (%1)</translation>
+      <source>Playing on Other Computers (%1)</source>
+      <translation>In Riproduzione sugli Altri Computer (%1)</translation>
     </message>
     <message id="continuity.media.shareSnapshot">
-      <source>Share Media Snapshot</source>
-      <translation>Condividi Stato Multimedia</translation>
+      <source>Share Status with Device</source>
+      <translation>Condividi Stato col Dispositivo</translation>
     </message>
-    <message id="continuity.panel.cryptoRequired">
-      <source>Require Verified Encryption</source>
-      <translation>Richiedi Cifratura Verificata</translation>
-    </message>
-    <message id="continuity.panel.noPeers">
-      <source>No discovered peers</source>
-      <translation>Nessun nodo rilevato</translation>
+    <message id="continuity.panel.noPeersHint">
+      <source>No other Synapse computer detected on the local network right now. As soon as another paired device is online, it will appear here automatically.</source>
+      <translation>Nessun altro computer Synapse rilevato sulla rete locale in questo momento. Appena un secondo dispositivo associato sarà online, apparirà qui automaticamente.</translation>
     </message>
     <message id="continuity.panel.peerTarget">
-      <source>Target Peer</source>
-      <translation>Nodo Destinatario</translation>
+      <source>Target Device</source>
+      <translation>Dispositivo Destinatario</translation>
+    </message>
+    <message id="continuity.panel.subtitle">
+      <source>Share clipboards, files, links, and playback controls across your Synapse computers</source>
+      <translation>Condividi appunti, file, link e controlli multimediali tra i tuoi computer Synapse</translation>
     </message>
     <message id="continuity.panel.title">
-      <source>Continuity</source>
-      <translation>Continuity</translation>
+      <source>Synapse Continuity</source>
+      <translation>Synapse Continuity</translation>
     </message>
     <message id="continuity.ring.armAction">
-      <source>Arm (15m)</source>
-      <translation>Arma (15m)</translation>
+      <source>Enable for 15 Minutes</source>
+      <translation>Attiva per 15 Minuti</translation>
     </message>
     <message id="continuity.ring.disarmAction">
-      <source>Disarm</source>
-      <translation>Disarma</translation>
+      <source>Turn Off</source>
+      <translation>Disattiva</translation>
     </message>
     <message id="continuity.ring.eventsHeading">
-      <source>Received Ring Requests (%1)</source>
-      <translation>Richiami Ricevuti (%1)</translation>
+      <source>Recent Find Alerts (%1)</source>
+      <translation>Ultimi Squilli Ricevuti (%1)</translation>
     </message>
     <message id="continuity.ring.notePlaceholder">
-      <source>Optional locator note</source>
-      <translation>Nota opzionale di richiamo</translation>
+      <source>Optional note shown on screen (e.g. Looking for the laptop)</source>
+      <translation>Messaggio opzionale mostrato sullo schermo (es. Cerco il portatile)</translation>
+    </message>
+    <message id="continuity.ring.privacyHint">
+      <source>For privacy, incoming ring alerts are off by default. Enable temporarily to let your verified devices play a locator alert on this computer.</source>
+      <translation>Per privacy, gli squilli in entrata sono spenti di default. Attivali temporaneamente per consentire solo ai tuoi dispositivi verificati di far squillare questo PC.</translation>
     </message>
     <message id="continuity.ring.sendAction">
-      <source>Send Ring</source>
-      <translation>Invia Richiamo</translation>
+      <source>Ring Device</source>
+      <translation>Fai Squillare</translation>
+    </message>
+    <message id="continuity.ring.sendHint">
+      <source>Play an audible alert and show a high-priority notification on the selected computer to help you locate it.</source>
+      <translation>Riproduce un segnale sonoro e mostra un avviso urgente sullo schermo del dispositivo selezionato per aiutarti a trovarlo.</translation>
+    </message>
+    <message id="continuity.ring.sendTitle">
+      <source>Ring Another Device</source>
+      <translation>Fai Squillare un Altro Dispositivo</translation>
     </message>
     <message id="continuity.ring.statusArmed">
-      <source>Locator Receiver: ARMED</source>
-      <translation>Ricevitore Richiamo: ARMATO</translation>
+      <source>Allow Finding This Computer: Active (Verified Devices Only)</source>
+      <translation>Rintracciabilità di Questo PC: Attiva (Solo Dispositivi Verificati)</translation>
     </message>
     <message id="continuity.ring.statusDisarmed">
-      <source>Locator Receiver: DISARMED</source>
-      <translation>Ricevitore Richiamo: DISARMATO</translation>
+      <source>Allow Finding This Computer: Off</source>
+      <translation>Rintracciabilità di Questo PC: Disattivata</translation>
     </message>
     <message id="continuity.share.applyClipboard">
-      <source>Apply to Clipboard</source>
-      <translation>Applica agli Appunti</translation>
+      <source>Copy to Clipboard</source>
+      <translation>Copia negli Appunti</translation>
+    </message>
+    <message id="continuity.share.browse">
+      <source>Browse…</source>
+      <translation>Sfoglia…</translation>
+    </message>
+    <message id="continuity.share.clipboardHint">
+      <source>Sends the text currently copied on this computer directly over the encrypted channel without creating temporary disk files.</source>
+      <translation>Invia il testo attualmente copiato su questo computer direttamente sul canale cifrato senza lasciare file temporanei su disco.</translation>
+    </message>
+    <message id="continuity.share.clipboardItem">
+      <source>Clipboard text</source>
+      <translation>Testo dagli appunti</translation>
+    </message>
+    <message id="continuity.share.clipboardTitle">
+      <source>Send Current Clipboard</source>
+      <translation>Invia gli Appunti Attuali</translation>
     </message>
     <message id="continuity.share.copyMessage">
       <source>Copy</source>
       <translation>Copia</translation>
     </message>
     <message id="continuity.share.dismissMessage">
-      <source>Dismiss</source>
-      <translation>Archivia</translation>
+      <source>Remove</source>
+      <translation>Rimuovi</translation>
+    </message>
+    <message id="continuity.share.fileHint">
+      <source>Choose a local file (up to 8 MB) to send with end-to-end encryption and SHA-256 integrity verification.</source>
+      <translation>Scegli un file locale (fino a 8 MB) da trasferire con cifratura end-to-end e controllo di integrità SHA-256.</translation>
     </message>
     <message id="continuity.share.filePlaceholder">
-      <source>Absolute file path to share</source>
-      <translation>Percorso assoluto del file da inviare</translation>
+      <source>Choose a file with Browse or paste its path…</source>
+      <translation>Scegli un file con Sfoglia… oppure incolla il percorso…</translation>
+    </message>
+    <message id="continuity.share.fileTitle">
+      <source>Send a File</source>
+      <translation>Invia un File</translation>
+    </message>
+    <message id="continuity.share.folderPrefix">
+      <source>[Folder]</source>
+      <translation>[Cartella]</translation>
     </message>
     <message id="continuity.share.messagesHeading">
-      <source>Inbox Messages (%1)</source>
-      <translation>Messaggi Ricevuti (%1)</translation>
+      <source>Received Notes &amp; Links (%1)</source>
+      <translation>Note e Link Ricevuti (%1)</translation>
+    </message>
+    <message id="continuity.share.noPendingHint">
+      <source>No incoming files or clipboard items waiting. Files sent from your other Synapse computers appear here for your approval before anything is written to disk.</source>
+      <translation>Nessun file o appunto in attesa. I file inviati dagli altri tuoi computer Synapse compaiono qui per la tua conferma prima di essere salvati su disco.</translation>
+    </message>
+    <message id="continuity.share.parentFolder">
+      <source>Up One Folder</source>
+      <translation>Cartella Superiore</translation>
     </message>
     <message id="continuity.share.pendingHeading">
-      <source>Pending Transfers (%1)</source>
-      <translation>Trasferimenti in Attesa (%1)</translation>
+      <source>Received on This Computer (%1)</source>
+      <translation>Ricevuti su Questo Computer (%1)</translation>
     </message>
     <message id="continuity.share.saveDisk">
-      <source>Save File</source>
-      <translation>Salva File</translation>
-    </message>
-    <message id="continuity.share.savePlaceholder">
-      <source>Destination path for save</source>
-      <translation>Percorso di destinazione salvataggio</translation>
+      <source>Save to Downloads…</source>
+      <translation>Salva in Scaricati…</translation>
     </message>
     <message id="continuity.share.sendClipboard">
       <source>Send Clipboard</source>
@@ -215,49 +383,53 @@
       <source>Send File</source>
       <translation>Invia File</translation>
     </message>
+    <message id="continuity.share.sentBy">
+      <source>Sent by %1 • %2</source>
+      <translation>Inviato da %1 • %2</translation>
+    </message>
     <message id="continuity.sleep.asleep">
-      <source>Auxiliary Screen Asleep</source>
-      <translation>Schermo Ausiliario Sospeso</translation>
+      <source>Auxiliary Screen Off</source>
+      <translation>Schermo Ausiliario Spento</translation>
     </message>
     <message id="continuity.sleep.wakeOnTouch">
-      <source>Auxiliary Screen Asleep — Touch to Wake</source>
-      <translation>Schermo Ausiliario Sospeso — Tocca per Riattivare</translation>
+      <source>Auxiliary Screen Off — Touch to Wake</source>
+      <translation>Schermo Ausiliario Spento — Tocca per Riattivare</translation>
     </message>
     <message id="continuity.tab.fleetCount">
-      <source>Synapse Fleet (%1)</source>
-      <translation>Flotta Synapse (%1)</translation>
+      <source>Devices (%1)</source>
+      <translation>Dispositivi (%1)</translation>
     </message>
     <message id="continuity.tab.handoff">
-      <source>Handoff</source>
-      <translation>Handoff</translation>
+      <source>Send Link / App</source>
+      <translation>Passa Link / App</translation>
     </message>
     <message id="continuity.tab.hostDeck">
-      <source>Host Deck</source>
-      <translation>Plancia Host</translation>
+      <source>Touch Panels</source>
+      <translation>Pannelli Touch</translation>
     </message>
     <message id="continuity.tab.media">
       <source>Media</source>
       <translation>Multimedia</translation>
     </message>
     <message id="continuity.tab.quickShare">
-      <source>Quick Share</source>
-      <translation>Condivisione Rapida</translation>
+      <source>Clipboard &amp; Files</source>
+      <translation>Appunti e File</translation>
     </message>
     <message id="continuity.tab.ring">
-      <source>Locator Ring</source>
-      <translation>Richiamo Nodo</translation>
+      <source>Find Device</source>
+      <translation>Trova Dispositivo</translation>
     </message>
     <message id="continuity.tab.suite">
-      <source>Continuity Suite</source>
-      <translation>Suite Continuity</translation>
+      <source>Continuity</source>
+      <translation>Continuity</translation>
     </message>
     <message id="continuity.window.panelTitle">
       <source>Synapse Continuity</source>
       <translation>Synapse Continuity</translation>
     </message>
     <message id="continuity.window.touchTitle">
-      <source>Synapse Continuity Touch Surface</source>
-      <translation>Superficie Touch Synapse Continuity</translation>
+      <source>Synapse Auxiliary Touch Screen</source>
+      <translation>Schermo Touch Ausiliario Synapse</translation>
     </message>
   </context>
 </TS>

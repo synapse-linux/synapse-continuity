@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "localization.h"
+#include "theme.h"
 #include "touch_surface_adapter.h"
 
 #include <QDir>
@@ -71,20 +72,21 @@ private slots:
         QCOMPARE(loc.availableLocales().size(), 64);
         QCOMPARE(loc.localeId(), QStringLiteral("en_US"));
         QVERIFY(!loc.rightToLeft());
-        QCOMPARE(loc.text("continuity.tab.quickShare"), QStringLiteral("Quick Share"));
+        QVERIFY(loc.setLocale(QStringLiteral("en_US")));
+        QCOMPARE(loc.text("continuity.tab.quickShare"), QStringLiteral("Clipboard & Files"));
 
         // Italian complete catalog resolves Italian translation and maps "it" -> "it_IT"
         QVERIFY(loc.setLocale(QStringLiteral("it")));
         QCOMPARE(loc.localeId(), QStringLiteral("it_IT"));
         QVERIFY(!loc.rightToLeft());
-        QCOMPARE(loc.text("continuity.tab.quickShare"), QStringLiteral("Condivisione Rapida"));
+        QCOMPARE(loc.text("continuity.tab.quickShare"), QStringLiteral("Appunti e File"));
 
         // RTL locales (ar, fa, he) enable rightToLeft while falling back per-message to en_US
         for (const QString &rtl : {QStringLiteral("ar"), QStringLiteral("fa"), QStringLiteral("he")}) {
             QVERIFY(loc.setLocale(rtl));
             QCOMPARE(loc.localeId(), rtl);
             QVERIFY(loc.rightToLeft());
-            QCOMPARE(loc.text("continuity.tab.quickShare"), QStringLiteral("Quick Share"));
+            QCOMPARE(loc.text("continuity.tab.quickShare"), QStringLiteral("Clipboard & Files"));
         }
 
         // Every one of the 64 pinned locales must exist as an embedded .qm and load cleanly
@@ -102,6 +104,41 @@ private slots:
         QVERIFY(!loc.rightToLeft());
         QVERIFY(loc.setLocale(QStringLiteral("bad;rm -rf /")));
         QCOMPARE(loc.localeId(), QStringLiteral("en_US"));
+    }
+
+    void testSynapseThemeProviderAndFallback() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+
+        ContinuityTheme missing(QStringLiteral("/nonexistent/synapse-theme"));
+        QVERIFY(!missing.reload());
+        QVERIFY(!missing.providerValid());
+        QCOMPARE(missing.id(), QStringLiteral("tokyo-night"));
+        QCOMPARE(missing.fontFamily(), QStringLiteral("monospace"));
+
+        const QString fakeBin = tmp.filePath(QStringLiteral("fake-synapse-theme.sh"));
+        QFile f(fakeBin);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("#!/bin/sh\n"
+                "cat <<'EOF'\n"
+                "{\"schema\":\"synapse.theme.current/v3\",\"id\":\"catppuccin-mocha\","
+                "\"theme\":{\"id\":\"catppuccin-mocha\",\"name\":\"Catppuccin Mocha\","
+                "\"description\":\"Test\",\"source\":\"omarchy-mit\",\"preview\":\"\","
+                "\"wallpaper\":\"\",\"backgrounds\":[],"
+                "\"palette\":{\"background\":\"#1e1e2e\",\"surface\":\"#181825\","
+                "\"surfaceHover\":\"#313244\",\"border\":\"#45475a\",\"accent\":\"#cba6f7\","
+                "\"text\":\"#cdd6f4\",\"muted\":\"#6c7086\",\"urgent\":\"#f38ba8\"}}}\n"
+                "EOF\n");
+        f.close();
+        QVERIFY(QFile::setPermissions(fakeBin,
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+        ContinuityTheme live(fakeBin);
+        QVERIFY(live.reload());
+        QVERIFY(live.providerValid());
+        QCOMPARE(live.id(), QStringLiteral("catppuccin-mocha"));
+        QCOMPARE(live.displayName(), QStringLiteral("Catppuccin Mocha"));
+        QCOMPARE(live.accent(), QColor(QStringLiteral("#cba6f7")));
     }
 
     void testTouchPolicyPowerAndInputLease() {

@@ -10,14 +10,16 @@ ApplicationWindow {
 
     required property var surfaceAdapter
     property var localization: null
+    property var theme: null
 
-    width: 560
-    height: 660
-    minimumWidth: 440
-    minimumHeight: 520
+    width: 820
+    height: 700
+    minimumWidth: 620
+    minimumHeight: 540
     visible: true
     title: qsTrId("continuity.window.panelTitle")
-    color: "#0b0e13"
+    color: panelWindow.theme ? panelWindow.theme.background : "#1a1b26"
+    font.family: panelWindow.theme ? panelWindow.theme.fontFamily : "monospace"
 
     onClosing: function(close) {
         if (!popupContent.requestHide()) {
@@ -31,5 +33,6 @@ ApplicationWindow {
         anchors.fill: parent
         surfaceAdapter: panelWindow.surfaceAdapter
         localization: panelWindow.localization
+        theme: panelWindow.theme
     }
 }

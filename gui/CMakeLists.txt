@@ -60,6 +60,8 @@ add_executable(synapse-continuity-touch
     main.cpp
     localization.cpp
     localization.h
+    theme.cpp
+    theme.h
     touch_surface_adapter.cpp
     touch_surface_adapter.h
     touch_surface.qrc

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
-// Standalone Qt6 host for Synapse Continuity graphical surfaces (non-activating Touch Surface
-// and Desktop Continuity Panel) with 64-locale pinned localization.
+// Standalone Qt6 host for Synapse Continuity graphical surfaces (Continuity Desktop Panel
+// and non-activating Auxiliary Touch Surface) with live Synapse Theme and 64-locale catalogs.
 #include "localization.h"
+#include "theme.h"
 #include "touch_surface_adapter.h"
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QFileInfo>
+#include <QFont>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
@@ -51,6 +53,12 @@ int main(int argc, char *argv[]) {
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0-alpha.1"));
     QCoreApplication::setOrganizationName(QStringLiteral("Synapse"));
 
+    QFont uiFont(app.font());
+    uiFont.setFamily(QStringLiteral("monospace"));
+    uiFont.setStyleHint(QFont::Monospace, QFont::PreferMatch);
+    uiFont.setFixedPitch(true);
+    app.setFont(uiFont);
+
     QCommandLineParser parser;
     parser.setApplicationDescription(
         QStringLiteral("Qt6 Graphical Surface Host for Synapse Continuity"));
@@ -63,15 +71,21 @@ int main(int argc, char *argv[]) {
         QStringLiteral("path"),
         qEnvironmentVariable("SYNAPSE_CONTINUITY_BIN",
                              QStringLiteral("/usr/bin/synapse-continuity")));
+    QCommandLineOption themeProviderOpt(
+        QStringLiteral("theme-provider"),
+        QStringLiteral("Absolute path to synapse-theme CLI binary"),
+        QStringLiteral("path"),
+        qEnvironmentVariable("SYNAPSE_THEME_BIN",
+                             QStringLiteral("/usr/bin/synapse-theme")));
     QCommandLineOption stateDirOpt(
         QStringLiteral("state-dir"),
         QStringLiteral("Optional state directory for isolated testing"),
         QStringLiteral("dir"));
     QCommandLineOption surfaceOpt(
         QStringLiteral("surface"),
-        QStringLiteral("Surface to host: touch (default) or panel"),
+        QStringLiteral("Surface to host: panel (default) or touch"),
         QStringLiteral("kind"),
-        QStringLiteral("touch"));
+        QStringLiteral("panel"));
     QCommandLineOption localeOpt(
         QStringLiteral("locale"),
         QStringLiteral("Requested locale from the 64 pinned Synapse locales (fallback en_US)"),
@@ -87,12 +101,13 @@ int main(int argc, char *argv[]) {
         QStringLiteral("poll-ms"),
         QStringLiteral("Periodic refresh interval in milliseconds (0 disables)"),
         QStringLiteral("ms"),
-        QStringLiteral("2000"));
+        QStringLiteral("2500"));
     QCommandLineOption smokeOpt(
         QStringLiteral("smoke-exit"),
-        QStringLiteral("Verify QML load, localization, and initial refresh then exit cleanly"));
+        QStringLiteral("Verify QML load, theme, localization, and initial refresh then exit cleanly"));
 
     parser.addOption(backendOpt);
+    parser.addOption(themeProviderOpt);
     parser.addOption(stateDirOpt);
     parser.addOption(surfaceOpt);
     parser.addOption(localeOpt);
@@ -104,7 +119,7 @@ int main(int argc, char *argv[]) {
 
     const QString surfaceKind = parser.value(surfaceOpt);
     if (surfaceKind != QLatin1String("touch") && surfaceKind != QLatin1String("panel")) {
-        qCritical("synapse-continuity-touch: --surface must be touch or panel");
+        qCritical("synapse-continuity-touch: --surface must be panel or touch");
         return 2;
     }
 
@@ -121,6 +136,10 @@ int main(int argc, char *argv[]) {
         qCritical("synapse-continuity-touch: failed to initialize 64-locale catalog inventory");
         return 2;
     }
+
+    ContinuityTheme theme(parser.value(themeProviderOpt));
+    theme.reload();
+    theme.watchDefaultSessionPaths();
 
     SynapseTouchSurfaceAdapter adapter(backendPath, parser.value(stateDirOpt));
     adapter.refresh();
@@ -141,10 +160,11 @@ int main(int argc, char *argv[]) {
     QVariantMap initialProps{
         {QStringLiteral("surfaceAdapter"), QVariant::fromValue(&adapter)},
         {QStringLiteral("localization"), QVariant::fromValue(&localization)},
+        {QStringLiteral("theme"), QVariant::fromValue(&theme)},
     };
-    const QUrl entryUrl = (surfaceKind == QLatin1String("panel"))
-        ? QUrl(QStringLiteral("qrc:/gui/PanelHostWindow.qml"))
-        : QUrl(QStringLiteral("qrc:/gui/TouchHostWindow.qml"));
+    const QUrl entryUrl = (surfaceKind == QLatin1String("touch"))
+        ? QUrl(QStringLiteral("qrc:/gui/TouchHostWindow.qml"))
+        : QUrl(QStringLiteral("qrc:/gui/PanelHostWindow.qml"));
     if (surfaceKind == QLatin1String("touch")) {
         initialProps.insert(QStringLiteral("fullscreenSurface"), parser.isSet(fullscreenOpt));
     }

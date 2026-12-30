@@ -19,7 +19,7 @@ TOUCH_GUI_PKGS = Qt6Core Qt6Gui Qt6Qml Qt6Quick Qt6QuickControls2
 TOUCH_GUI_CXX_COMPAT := $(if $(findstring clang,$(shell $(CXX) --version 2>/dev/null)),-Wno-c++26-extensions,)
 TOUCH_GUI_TARGET = $(BUILD_DIR)/synapse-continuity-touch
 TOUCH_GUI_TEST = $(BUILD_DIR)/test-touch-surface-adapter
-GUI_QML = gui/TouchSurface.qml gui/TouchHostWindow.qml gui/ContinuityPopupContent.qml gui/PanelHostWindow.qml
+GUI_QML = gui/ContinuityButton.qml gui/ContinuityTextField.qml gui/TouchSurface.qml gui/TouchHostWindow.qml gui/ContinuityPopupContent.qml gui/PanelHostWindow.qml
 
 GUI_LOCALES := ar as ast az az_AZ be bg bn ca ca@valencia cs_CZ da de el \
 	en_US en_GB eo es es_AR es_MX et eu fa fi_FI fr fur gl he hi hr hu \
@@ -261,15 +261,18 @@ $(GUI_I18N_RCC): $(GUI_I18N_QRC) | $(BUILD_DIR)
 $(BUILD_DIR)/moc_localization.cpp: gui/localization.h | $(BUILD_DIR)
 	"$(MOC6)" gui/localization.h -o "$@"
 
+$(BUILD_DIR)/moc_theme.cpp: gui/theme.h | $(BUILD_DIR)
+	"$(MOC6)" gui/theme.h -o "$@"
+
 $(BUILD_DIR)/moc_touch_surface_adapter.cpp: gui/touch_surface_adapter.h | $(BUILD_DIR)
 	"$(MOC6)" gui/touch_surface_adapter.h -o "$@"
 
 $(BUILD_DIR)/qrc_touch_surface.cpp: gui/touch_surface.qrc $(GUI_QML) gui/plugin.json | $(BUILD_DIR)
 	"$(RCC6)" -name touch_surface gui/touch_surface.qrc -o "$@"
 
-$(TOUCH_GUI_TARGET): gui/main.cpp gui/localization.cpp gui/localization.h gui/touch_surface_adapter.cpp gui/touch_surface_adapter.h $(BUILD_DIR)/moc_localization.cpp $(BUILD_DIR)/moc_touch_surface_adapter.cpp $(BUILD_DIR)/qrc_touch_surface.cpp $(GUI_I18N_RCC) | $(BUILD_DIR)
+$(TOUCH_GUI_TARGET): gui/main.cpp gui/localization.cpp gui/localization.h gui/theme.cpp gui/theme.h gui/touch_surface_adapter.cpp gui/touch_surface_adapter.h $(BUILD_DIR)/moc_localization.cpp $(BUILD_DIR)/moc_theme.cpp $(BUILD_DIR)/moc_touch_surface_adapter.cpp $(BUILD_DIR)/qrc_touch_surface.cpp $(GUI_I18N_RCC) | $(BUILD_DIR)
 	$(CXX) -D_FORTIFY_SOURCE=3 -O2 -g -std=c++20 -Wall -Wextra -Wpedantic -Werror $(TOUCH_GUI_CXX_COMPAT) $(CXXFLAGS) -fstack-protector-strong -fPIC $(TARGET_CFLAGS) -Igui $$($(PKG_CONFIG) --cflags $(TOUCH_GUI_PKGS)) \
-		-o "$@" gui/main.cpp gui/localization.cpp gui/touch_surface_adapter.cpp "$(BUILD_DIR)/moc_localization.cpp" "$(BUILD_DIR)/moc_touch_surface_adapter.cpp" "$(BUILD_DIR)/qrc_touch_surface.cpp" "$(GUI_I18N_RCC)" \
+		-o "$@" gui/main.cpp gui/localization.cpp gui/theme.cpp gui/touch_surface_adapter.cpp "$(BUILD_DIR)/moc_localization.cpp" "$(BUILD_DIR)/moc_theme.cpp" "$(BUILD_DIR)/moc_touch_surface_adapter.cpp" "$(BUILD_DIR)/qrc_touch_surface.cpp" "$(GUI_I18N_RCC)" \
 		$(BASE_LDFLAGS) $(LDFLAGS) $$($(PKG_CONFIG) --libs $(TOUCH_GUI_PKGS)) $(LDLIBS)
 
 gui-all: $(TOUCH_GUI_TARGET)
@@ -277,9 +280,9 @@ gui-all: $(TOUCH_GUI_TARGET)
 $(BUILD_DIR)/test_touch_surface_adapter.moc: tests/test_touch_surface_adapter.cpp | $(BUILD_DIR)
 	"$(MOC6)" tests/test_touch_surface_adapter.cpp -o "$@"
 
-$(TOUCH_GUI_TEST): tests/test_touch_surface_adapter.cpp gui/localization.cpp gui/localization.h gui/touch_surface_adapter.cpp gui/touch_surface_adapter.h $(BUILD_DIR)/moc_localization.cpp $(BUILD_DIR)/moc_touch_surface_adapter.cpp $(GUI_I18N_RCC) $(BUILD_DIR)/test_touch_surface_adapter.moc | $(BUILD_DIR)
+$(TOUCH_GUI_TEST): tests/test_touch_surface_adapter.cpp gui/localization.cpp gui/localization.h gui/theme.cpp gui/theme.h gui/touch_surface_adapter.cpp gui/touch_surface_adapter.h $(BUILD_DIR)/moc_localization.cpp $(BUILD_DIR)/moc_theme.cpp $(BUILD_DIR)/moc_touch_surface_adapter.cpp $(GUI_I18N_RCC) $(BUILD_DIR)/test_touch_surface_adapter.moc | $(BUILD_DIR)
 	$(CXX) -D_FORTIFY_SOURCE=3 -O2 -g -std=c++20 -Wall -Wextra -Werror $(TOUCH_GUI_CXX_COMPAT) $(CXXFLAGS) -fstack-protector-strong -fPIC $(TARGET_CFLAGS) -Igui -I"$(BUILD_DIR)" $$($(PKG_CONFIG) --cflags Qt6Core Qt6Gui Qt6Test) \
-		-o "$@" gui/localization.cpp gui/touch_surface_adapter.cpp "$(BUILD_DIR)/moc_localization.cpp" "$(BUILD_DIR)/moc_touch_surface_adapter.cpp" "$(GUI_I18N_RCC)" tests/test_touch_surface_adapter.cpp \
+		-o "$@" gui/localization.cpp gui/theme.cpp gui/touch_surface_adapter.cpp "$(BUILD_DIR)/moc_localization.cpp" "$(BUILD_DIR)/moc_theme.cpp" "$(BUILD_DIR)/moc_touch_surface_adapter.cpp" "$(GUI_I18N_RCC)" tests/test_touch_surface_adapter.cpp \
 		$(BASE_LDFLAGS) $(LDFLAGS) $$($(PKG_CONFIG) --libs Qt6Core Qt6Gui Qt6Test) $(LDLIBS)
 
 test-plugin-manifest:

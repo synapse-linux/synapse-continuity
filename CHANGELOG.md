@@ -15,11 +15,14 @@
     Control (local MPRIS2 players & remote peer snapshots), Registered Activity
     Handoff, and Peer Attention Ring with an adapter-owned two-step operator
     consent latch that blocks hide/unload while pending.
-  - Add `ContinuityLocalization` (`gui/localization.{h,cpp}`), typed
-    `continuity.*` translation IDs (`tools/check-i18n.py`), complete `en_US` and
-    `it_IT` catalogs, 62 generated `en_US` fallback `.qm` catalogs across all 64
-    pinned Synapse release locales, RTL layout mirroring, and QML lifecycle
-    tests (`tests/qml/tst_continuity_plugin_lifecycle.qml`).
+  - Add `ContinuityTheme` (`gui/theme.{h,cpp}`) consuming `synapse-theme current --format json`
+    (`synapse.theme.current/v3`) with live session theme reload and owned themed
+    controls (`ContinuityButton.qml`, `ContinuityTextField.qml`), plus
+    `ContinuityLocalization` (`gui/localization.{h,cpp}`), typed `continuity.*`
+    translation IDs (`tools/check-i18n.py`), complete `en_US` and `it_IT`
+    catalogs, 62 generated `en_US` fallback `.qm` catalogs across all 64 pinned
+    Synapse release locales, RTL layout mirroring, and QML lifecycle tests
+    (`tests/qml/tst_continuity_plugin_lifecycle.qml`).
 - Complete self-contained desktop and multi-node capability suite
   (`feature/continuity-desktop-suite`):
   - Add MPRIS2 media inventory (`media players`), capability-verified local

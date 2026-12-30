@@ -8,11 +8,10 @@
 #include <QVariantMap>
 
 // Owned typed Qt6 bridge for Synapse Continuity graphical surfaces:
+// - Desktop & Shell Continuity Panel (Appunti e File / Passa Attivita / Multimedia / Trova Dispositivo)
 // - Auxiliary Touch Display (TD0/TD1/TD2a/TD2b, surface "window")
-// - Desktop & Shell Continuity Panel (Quick Share / Media / Handoff / Ring, surface "shell-panel")
 // Enforces the Synapse boundary:
 //   authoritative C17 core (synapse-continuity) -> versioned JSON -> this typed Qt bridge -> presentation-only QML.
-// QML never parses transport, constructs argv, discovers binaries, or performs direct system mutations.
 class SynapseTouchSurfaceAdapter : public QObject {
     Q_OBJECT
 
@@ -46,8 +45,9 @@ class SynapseTouchSurfaceAdapter : public QObject {
     Q_PROPERTY(QVariantList profiles READ profiles NOTIFY dashboardChanged)
     Q_PROPERTY(QVariantList activeWidgets READ activeWidgets NOTIFY dashboardChanged)
 
-    // TD2b & Multi-node Peer / Trust / Quick Share / Inbox state
+    // Multi-node Peer / Trust / Quick Share / Inbox state
     Q_PROPERTY(QString localPeerId READ localPeerId NOTIFY fleetChanged)
+    Q_PROPERTY(QVariantList peerDevices READ peerDevices NOTIFY fleetChanged)
     Q_PROPERTY(QVariantList discoveredPeers READ discoveredPeers NOTIFY fleetChanged)
     Q_PROPERTY(QVariantList trustedPeers READ trustedPeers NOTIFY fleetChanged)
     Q_PROPERTY(QVariantList remotePeers READ remotePeers NOTIFY fleetChanged)
@@ -76,6 +76,7 @@ class SynapseTouchSurfaceAdapter : public QObject {
 
     // Operational selection & drafts owned by C++ bridge (preserved across hide/reload/theme/locale)
     Q_PROPERTY(QString selectedPeerId READ selectedPeerId WRITE setSelectedPeerId NOTIFY selectionChanged)
+    Q_PROPERTY(QString selectedPeerName READ selectedPeerName NOTIFY selectionChanged)
     Q_PROPERTY(bool cryptoRequired READ cryptoRequired WRITE setCryptoRequired NOTIFY selectionChanged)
     Q_PROPERTY(QString draftFilePath READ draftFilePath WRITE setDraftFilePath NOTIFY draftsChanged)
     Q_PROPERTY(QString draftSavePath READ draftSavePath WRITE setDraftSavePath NOTIFY draftsChanged)
@@ -84,15 +85,21 @@ class SynapseTouchSurfaceAdapter : public QObject {
     Q_PROPERTY(QString draftHandoffTitle READ draftHandoffTitle WRITE setDraftHandoffTitle NOTIFY draftsChanged)
     Q_PROPERTY(QString draftRingNote READ draftRingNote WRITE setDraftRingNote NOTIFY draftsChanged)
 
+    // Read-only themed in-window file chooser state
+    Q_PROPERTY(QString browserDir READ browserDir NOTIFY browserChanged)
+    Q_PROPERTY(QVariantList browserEntries READ browserEntries NOTIFY browserChanged)
+
     // Two-step explicit operator consent latch (blocks hide/unload while pending)
     Q_PROPERTY(bool confirmationPending READ confirmationPending NOTIFY confirmationChanged)
     Q_PROPERTY(QString confirmationAction READ confirmationAction NOTIFY confirmationChanged)
     Q_PROPERTY(QString confirmationTargetId READ confirmationTargetId NOTIFY confirmationChanged)
     Q_PROPERTY(QString confirmationPeer READ confirmationPeer NOTIFY confirmationChanged)
+    Q_PROPERTY(QString confirmationPeerName READ confirmationPeerName NOTIFY confirmationChanged)
     Q_PROPERTY(QString confirmationTrust READ confirmationTrust NOTIFY confirmationChanged)
-    Q_PROPERTY(QString confirmationDetail READ confirmationDetail NOTIFY confirmationChanged)
+    Q_PROPERTY(QString confirmationDetail READ confirmationDetail WRITE setConfirmationDetail NOTIFY confirmationChanged)
+    Q_PROPERTY(QString confirmationFileName READ confirmationFileName NOTIFY confirmationChanged)
 
-    // Diagnostics (bounded machine codes, never raw transport dumps)
+    // Diagnostics (bounded machine codes mapped to translated UI strings in QML)
     Q_PROPERTY(QString lastError READ lastError NOTIFY errorChanged)
     Q_PROPERTY(QString lastStatus READ lastStatus NOTIFY statusChanged)
 
@@ -137,6 +144,7 @@ public:
     QVariantList activeWidgets() const { return m_activeWidgets; }
 
     QString localPeerId() const { return m_localPeerId; }
+    QVariantList peerDevices() const { return m_peerDevices; }
     QVariantList discoveredPeers() const { return m_discoveredPeers; }
     QVariantList trustedPeers() const { return m_trustedPeers; }
     QVariantList remotePeers() const { return m_remotePeers; }
@@ -162,6 +170,7 @@ public:
 
     QString selectedPeerId() const { return m_selectedPeerId; }
     void setSelectedPeerId(const QString &peerId);
+    QString selectedPeerName() const { return peerDisplayName(m_selectedPeerId); }
     bool cryptoRequired() const { return m_cryptoRequired; }
     void setCryptoRequired(bool required);
 
@@ -178,12 +187,18 @@ public:
     QString draftRingNote() const { return m_draftRingNote; }
     void setDraftRingNote(const QString &note);
 
+    QString browserDir() const { return m_browserDir; }
+    QVariantList browserEntries() const { return m_browserEntries; }
+
     bool confirmationPending() const { return m_confirmationPending; }
     QString confirmationAction() const { return m_confirmationAction; }
     QString confirmationTargetId() const { return m_confirmationTargetId; }
     QString confirmationPeer() const { return m_confirmationPeer; }
+    QString confirmationPeerName() const { return peerDisplayName(m_confirmationPeer); }
     QString confirmationTrust() const { return m_confirmationTrust; }
     QString confirmationDetail() const { return m_confirmationDetail; }
+    void setConfirmationDetail(const QString &detail);
+    QString confirmationFileName() const { return m_confirmationFileName; }
 
     QString lastError() const { return m_lastError; }
     QString lastStatus() const { return m_lastStatus; }
@@ -191,6 +206,16 @@ public:
     // Plugin lifecycle boundaries
     Q_INVOKABLE bool requestHide() const { return !m_confirmationPending; }
     Q_INVOKABLE bool requestUnload() const { return !m_confirmationPending; }
+
+    // Presentation helpers
+    Q_INVOKABLE QString peerDisplayName(const QString &peerId) const;
+    Q_INVOKABLE QString formatBytes(qint64 bytes) const;
+    Q_INVOKABLE QString defaultSavePathForTransfer(const QString &transferId) const;
+    Q_INVOKABLE void clearFeedback();
+
+    // Themed in-window file browser
+    Q_INVOKABLE bool browseDirectory(const QString &dirPath = QString());
+    Q_INVOKABLE bool browseParentDirectory();
 
     // Refresh & TD0/TD2a display operations
     Q_INVOKABLE bool refresh();
@@ -213,7 +238,8 @@ public:
 
     // Two-step consented actions (never bypasses [y/N] operator confirmation)
     Q_INVOKABLE bool stageTransferAccept(const QString &transferId);
-    Q_INVOKABLE bool stageTransferSave(const QString &transferId, const QString &destinationPath);
+    Q_INVOKABLE bool stageTransferSave(const QString &transferId,
+                                       const QString &destinationPath = QString());
     Q_INVOKABLE bool stageMessageCopy(const QString &messageId);
     Q_INVOKABLE bool stageMessageDismiss(const QString &messageId);
     Q_INVOKABLE bool stageHandoffAccept(const QString &handoffId, bool openUri = false);
@@ -251,6 +277,7 @@ signals:
     void suiteChanged();
     void selectionChanged();
     void draftsChanged();
+    void browserChanged();
     void confirmationChanged();
     void errorChanged();
     void statusChanged();
@@ -262,9 +289,11 @@ private:
     bool refreshDashboards(const QString &processName, const QString &windowTitle);
     bool loadActiveProfileWidgets(const QString &profileId);
     bool refreshFleet();
+    void rebuildPeerDevices();
     void stageConfirmation(const QString &action, const QString &targetId,
                            const QString &peer, const QString &trust,
-                           const QString &detail, bool openUri = false);
+                           const QString &detail, const QString &fileName = QString(),
+                           bool openUri = false);
     void clearConfirmation();
     void setError(const QString &err);
     void setStatus(const QString &status);
@@ -288,7 +317,7 @@ private:
     bool m_keyboardEnabled = false;
     qint64 m_leaseExpiresAt = 0;
 
-    QString m_selectedMode = QStringLiteral("host");
+    QString m_selectedMode = QStringLiteral("suite");
     QString m_selectedSuiteTab = QStringLiteral("share");
     QString m_activeProfileId;
     QString m_activeProfileTitle;
@@ -300,6 +329,7 @@ private:
     QVariantList m_activeWidgets;
 
     QString m_localPeerId;
+    QVariantList m_peerDevices;
     QVariantList m_discoveredPeers;
     QVariantList m_trustedPeers;
     QVariantList m_remotePeers;
@@ -320,10 +350,13 @@ private:
     bool m_cryptoRequired = true;
     QString m_draftFilePath;
     QString m_draftSavePath;
-    QString m_draftHandoffAppId = QStringLiteral("org.synapse.files");
+    QString m_draftHandoffAppId = QStringLiteral("org.synapse.browser");
     QString m_draftHandoffUri;
     QString m_draftHandoffTitle;
     QString m_draftRingNote;
+
+    QString m_browserDir;
+    QVariantList m_browserEntries;
 
     bool m_confirmationPending = false;
     QString m_confirmationAction;
@@ -331,6 +364,7 @@ private:
     QString m_confirmationPeer;
     QString m_confirmationTrust;
     QString m_confirmationDetail;
+    QString m_confirmationFileName;
     bool m_confirmationOpenUri = false;
 
     QString m_lastError;

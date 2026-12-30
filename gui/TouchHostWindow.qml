@@ -10,17 +10,19 @@ ApplicationWindow {
 
     required property var surfaceAdapter
     property var localization: null
+    property var theme: null
     property bool fullscreenSurface: false
 
-    width: 1280
-    height: 720
+    width: 1160
+    height: 740
     minimumWidth: 800
-    minimumHeight: 480
+    minimumHeight: 520
     visible: true
     visibility: fullscreenSurface ? Window.FullScreen : Window.Windowed
     flags: Qt.Window | Qt.WindowDoesNotAcceptFocus
     title: qsTrId("continuity.window.touchTitle")
-    color: "#0b0e13"
+    color: hostWindow.theme ? hostWindow.theme.background : "#1a1b26"
+    font.family: hostWindow.theme ? hostWindow.theme.fontFamily : "monospace"
 
     onClosing: function(close) {
         if (hostWindow.surfaceAdapter && !hostWindow.surfaceAdapter.requestHide()) {
@@ -34,5 +36,6 @@ ApplicationWindow {
         anchors.fill: parent
         surfaceAdapter: hostWindow.surfaceAdapter
         localization: hostWindow.localization
+        theme: hostWindow.theme
     }
 }

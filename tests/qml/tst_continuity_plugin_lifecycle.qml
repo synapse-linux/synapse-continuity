@@ -16,7 +16,8 @@ Item {
         property string selectedSuiteTab: "share"
         property string selectedPeerId: "peer-beta00000002"
         property bool cryptoRequired: true
-        property var trustedPeers: [{"peerId": "peer-beta00000002", "status": "trusted"}]
+        property var peerDevices: [{"peerId": "peer-beta00000002", "name": "Workstation Studio", "subtitle": "Synapse Linux x86_64", "verified": true}]
+        property var trustedPeers: [{"peerId": "peer-beta00000002", "status": "trusted", "label": "Workstation Studio"}]
         property var remotePeers: []
         property var pendingTransfers: []
         property int pendingTransferCount: 0
@@ -40,13 +41,22 @@ Item {
         property bool confirmationPending: false
         property string confirmationAction: ""
         property string confirmationPeer: ""
+        property string confirmationPeerName: ""
         property string confirmationTrust: ""
+        property string confirmationDetail: ""
+        property string lastError: ""
+        property string lastStatus: ""
+        property string browserDir: "/tmp"
+        property var browserEntries: []
         property int cancelCount: 0
         property int confirmCount: 0
 
         function requestHide() { return !mockAdapter.confirmationPending; }
         function requestUnload() { return !mockAdapter.confirmationPending; }
         function refresh() { return true; }
+        function clearFeedback() { mockAdapter.lastError = ""; mockAdapter.lastStatus = ""; }
+        function browseDirectory() { return true; }
+        function browseParentDirectory() { return true; }
         function cancelStagedAction() {
             mockAdapter.cancelCount += 1;
             mockAdapter.confirmationPending = false;
@@ -146,16 +156,21 @@ Item {
             compare(validPopup.activeTab, "handoff");
 
             validPopup.themeTokens = {
-                "background": "#1a1b26",
-                "surface": "#13141c",
-                "card": "#24283b",
-                "border": "#414868",
-                "accent": "#7aa2f7",
-                "positive": "#9ece6a",
-                "warning": "#e0af68",
-                "urgent": "#f7768e",
-                "text": "#a9b1d6",
-                "muted": "#565f89"
+                "displayName": "Catppuccin Mocha",
+                "background": "#1e1e2e",
+                "surface": "#181825",
+                "surfaceHover": "#313244",
+                "border": "#45475a",
+                "accent": "#cba6f7",
+                "accentSoft": "#30cba6f7",
+                "onAccent": "#0d1117",
+                "urgent": "#f38ba8",
+                "urgentSoft": "#2cf38ba8",
+                "onUrgent": "#0d1117",
+                "text": "#cdd6f4",
+                "muted": "#6c7086",
+                "fontFamily": "monospace",
+                "radius": 8
             };
 
             // Selection and drafts remain intact in the C++ owner
