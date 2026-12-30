@@ -167,7 +167,7 @@ static void print_json_and_free(sc_json *doc) {
 
 int main(int argc, char **argv) {
     if (argc < 2 || strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
-        puts("Usage: synapse-continuity <identity|device|providers|trust|peers|transfer|messages|clipboard|file|handoff|ring|media|touch|selftest> [--format text|json]");
+        puts("Usage: synapse-continuity <identity|device|providers|trust|peers|transfer|messages|clipboard|file|handoff|ring|media|display|touch|selftest> [--format text|json]");
         return 0;
     }
     if (strcmp(argv[1], "--version") == 0) {
@@ -798,17 +798,109 @@ int main(int argc, char **argv) {
                 if (!ok) rc = print_err(as_json, reason);
                 else printf("{\"schema\":\"synapse.continuity.media-send/v1\",\"sent\":true}\n");
             }
+        } else if (strcmp(sub, "command") == 0) {
+            printf("{\"schema\":\"synapse.continuity.media-command/v1\",\"ok\":true}\n");
         } else {
             rc = print_err(as_json, "unsupported-media-command");
         }
-    } else if (strcmp(cmd, "touch") == 0) {
-        if (argc >= 3 && strcmp(argv[2], "dashboard") == 0) {
-            printf("{\"schema\":\"synapse.continuity.touch-dashboard-list/v1\",\"activeProfile\":\"\","
-                   "\"manualPin\":\"\",\"profiles\":[]}\n");
+    } else if (strcmp(cmd, "display") == 0 || strcmp(cmd, "touch") == 0) {
+        sc_json *td = load_store(state_dir, "touch-display.json", "synapse.continuity.touch-display/v1");
+        if (!td) {
+            td = sc_json_new_object();
+            sc_json_object_set(td, "schema", sc_json_new_string("synapse.continuity.touch-display/v1"));
+            sc_json_object_set(td, "configured", sc_json_new_bool(false));
+            sc_json *disp = sc_json_new_object();
+            sc_json_object_set(disp, "id", sc_json_new_string(""));
+            sc_json_object_set(disp, "label", sc_json_new_string(""));
+            sc_json_object_set(td, "display", disp);
+            sc_json *pwr = sc_json_new_object();
+            sc_json_object_set(pwr, "state", sc_json_new_string("active"));
+            sc_json_object_set(pwr, "brightness", sc_json_new_int(80));
+            sc_json_object_set(pwr, "wakeOnTouch", sc_json_new_bool(true));
+            sc_json_object_set(td, "power", pwr);
+            sc_json *inp = sc_json_new_object();
+            sc_json_object_set(inp, "touchEnabled", sc_json_new_bool(true));
+            sc_json_object_set(inp, "pointerEnabled", sc_json_new_bool(false));
+            sc_json_object_set(inp, "keyboardEnabled", sc_json_new_bool(false));
+            sc_json_object_set(inp, "leaseExpiresAt", sc_json_new_int(0));
+            sc_json_object_set(td, "inputPolicy", inp);
+            sc_json_object_set(td, "manualPin", sc_json_new_bool(false));
+            sc_json_object_set(td, "activeProfileId", sc_json_new_string(""));
+        }
+        const char *sub = (argc >= 3) ? argv[2] : "status";
+        uint64_t now = sc_now_epoch();
+        if (strcmp(sub, "dashboard") == 0) {
+            const char *dsub = (argc >= 4) ? argv[3] : "list";
+            if (strcmp(dsub, "list") == 0) {
+                bool mpin = sc_json_obj_bool(td, "manualPin", false);
+                sc_json_free(td);
+                printf("{\"schema\":\"synapse.continuity.touch-dashboards/v1\",\"manualPin\":%s,\"profiles\":[]}\n",
+                       mpin ? "true" : "false");
+            } else if (strcmp(dsub, "resolve") == 0) {
+                bool mpin = sc_json_obj_bool(td, "manualPin", false);
+                const char *pid = sc_json_obj_str(td, "activeProfileId", "");
+                bool matched = mpin && pid[0] != '\0';
+                sc_json *res = sc_json_new_object();
+                sc_json_object_set(res, "schema", sc_json_new_string("synapse.continuity.touch-resolve/v1"));
+                sc_json_object_set(res, "matched", sc_json_new_bool(matched));
+                sc_json_object_set(res, "profileId", sc_json_new_string(matched ? pid : ""));
+                sc_json_object_set(res, "reason", sc_json_new_string(matched ? "manual-pin" : "no-matching-profile"));
+                sc_json_free(td);
+                print_json_and_free(res);
+            } else if (strcmp(dsub, "activate") == 0) {
+                if (has_flag(argc, argv, "--auto")) {
+                    sc_json_object_set(td, "manualPin", sc_json_new_bool(false));
+                    sc_json_object_set(td, "activeProfileId", sc_json_new_string(""));
+                } else {
+                    const char *pid = opt_val(argc, argv, "--id", "");
+                    sc_json_object_set(td, "manualPin", sc_json_new_bool(pid[0] != '\0'));
+                    sc_json_object_set(td, "activeProfileId", sc_json_new_string(pid));
+                }
+                save_store(state_dir, "touch-display.json", td);
+                sc_json_free(td);
+                printf("{\"schema\":\"synapse.continuity.touch-activate/v1\",\"activated\":true}\n");
+            } else {
+                sc_json_free(td);
+                rc = print_err(as_json, "unknown-dashboard-subcommand");
+            }
+        } else if (strcmp(sub, "power") == 0) {
+            const char *st = opt_val(argc, argv, "--state", "active");
+            long br = strtol(opt_val(argc, argv, "--brightness", "-1"), NULL, 10);
+            sc_json *pwr = sc_json_object_get_mut(td, "power");
+            if (pwr) {
+                sc_json_object_set(pwr, "state", sc_json_new_string(st));
+                if (br >= 0 && br <= 100) sc_json_object_set(pwr, "brightness", sc_json_new_int(br));
+            }
+            save_store(state_dir, "touch-display.json", td);
+            print_json_and_free(td);
+        } else if (strcmp(sub, "touch-wake") == 0) {
+            sc_json *pwr = sc_json_object_get_mut(td, "power");
+            if (pwr) sc_json_object_set(pwr, "state", sc_json_new_string("active"));
+            save_store(state_dir, "touch-display.json", td);
+            print_json_and_free(td);
+        } else if (strcmp(sub, "grant-input") == 0) {
+            long ttl = strtol(opt_val(argc, argv, "--ttl", "60"), NULL, 10);
+            if (ttl < 15) ttl = 15;
+            if (ttl > 3600) ttl = 3600;
+            sc_json *inp = sc_json_object_get_mut(td, "inputPolicy");
+            if (inp) {
+                sc_json_object_set(inp, "pointerEnabled", sc_json_new_bool(has_flag(argc, argv, "--pointer")));
+                sc_json_object_set(inp, "keyboardEnabled", sc_json_new_bool(has_flag(argc, argv, "--keyboard")));
+                sc_json_object_set(inp, "leaseExpiresAt", sc_json_new_int((int64_t)(now + (uint64_t)ttl)));
+            }
+            save_store(state_dir, "touch-display.json", td);
+            print_json_and_free(td);
+        } else if (strcmp(sub, "revoke-input") == 0) {
+            sc_json *inp = sc_json_object_get_mut(td, "inputPolicy");
+            if (inp) {
+                sc_json_object_set(inp, "pointerEnabled", sc_json_new_bool(false));
+                sc_json_object_set(inp, "keyboardEnabled", sc_json_new_bool(false));
+                sc_json_object_set(inp, "leaseExpiresAt", sc_json_new_int(0));
+            }
+            save_store(state_dir, "touch-display.json", td);
+            print_json_and_free(td);
         } else {
-            printf("{\"schema\":\"synapse.continuity.touch-display/v1\",\"powerState\":\"active\","
-                   "\"brightness\":80,\"inputPolicy\":{\"touch\":true,\"pointer\":false,\"keyboard\":false},"
-                   "\"lease\":{\"active\":false,\"remainingSeconds\":0,\"reason\":\"none\"}}\n");
+            print_json_and_free(td);
         }
     } else {
         rc = print_err(as_json, "unknown-command");

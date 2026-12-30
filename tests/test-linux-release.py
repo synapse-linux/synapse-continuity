@@ -101,6 +101,24 @@ class LinuxReleaseTests(unittest.TestCase):
             )
             self.assertTrue(cli_st.get("cryptoOk"), cli_st)
 
+            disp_st = json.loads(
+                subprocess.check_output(
+                    [str(appimg), "cli", "display", "status", "--format", "json"],
+                    env=ai_env,
+                    text=True,
+                )
+            )
+            self.assertEqual(disp_st.get("schema"), "synapse.continuity.touch-display/v1")
+
+            dash_st = json.loads(
+                subprocess.check_output(
+                    [str(appimg), "cli", "display", "dashboard", "list", "--format", "json"],
+                    env=ai_env,
+                    text=True,
+                )
+            )
+            self.assertEqual(dash_st.get("schema"), "synapse.continuity.touch-dashboards/v1")
+
             for loc, surf in (("en_US", "panel"), ("it_IT", "panel"), ("ar_EG", "touch")):
                 subprocess.run(
                     [
