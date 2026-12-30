@@ -87,6 +87,40 @@ int continuity_crypto_peer_receive_meta(int peer_fd, const char *state_dir, bool
                                         char *trust_out, size_t trust_cap,
                                         char *reason_out, size_t reason_cap);
 
+#define CONTINUITY_INPUT_STREAM_MIME "application/x-synapse-input-stream+v1"
+
+typedef int (*continuity_crypto_stream_accept_fn)(int stream_local_fd,
+                                                  const char *verified_peer_id,
+                                                  void *userdata);
+
+/* Server side: handles standard one-shot encrypted transfers OR upgrades to a
+ * bidirectional ChaCha20-Poly1305 AEAD stream (e.g. input-sharing/v1 under
+ * --crypto required) when the authenticated client requests mode="stream". */
+int continuity_crypto_peer_receive_meta_or_stream(
+    int peer_fd, const char *state_dir, bool require_trusted,
+    char *peer_id_out, size_t peer_cap,
+    char *mime_out, size_t mime_cap,
+    char *file_name_out, size_t fname_cap,
+    char *sha256_out, size_t sha_cap,
+    int *payload_fd, uint64_t *len_out,
+    char *fingerprint_out, size_t fp_cap,
+    bool *origin_proven_out,
+    char *trust_out, size_t trust_cap,
+    continuity_crypto_stream_accept_fn stream_accept_cb,
+    void *stream_userdata,
+    bool *stream_upgraded_out,
+    char *reason_out, size_t reason_cap);
+
+/* Client side: performs mutual SYC4 Ed25519 + X25519 handshake on connected
+ * net_fd, verifies remote peer matches expected_peer_id and is trusted,
+ * negotiates CONTINUITY_INPUT_STREAM_MIME, spawns detached AEAD bridge pump
+ * (taking ownership of net_fd on success), and returns local socketpair fd. */
+int continuity_crypto_input_stream_open_fd(int net_fd, const char *state_dir,
+                                           const char *expected_peer_id,
+                                           int *stream_fd_out,
+                                           char *verified_peer_out, size_t vpeer_cap,
+                                           char *reason_out, size_t reason_cap);
+
 /* Client side: connects over TCP, runs mutual X25519+Ed25519 handshake against
  * state_dir trust store, streams encrypted metadata + file payload, and verifies ACK. */
 int continuity_crypto_client_send(const char *host, uint16_t port, const char *state_dir,

@@ -133,11 +133,17 @@ static bool resolve_target(const char *state_dir, int argc, char **argv, int sta
     return false;
 }
 
-static sc_json *build_device_json(void) {
+static sc_json *build_device_json(const char *state_dir) {
     sc_device_info d;
     sc_probe_device(&d);
+    sc_identity id;
+    memset(&id, 0, sizeof(id));
+    bool have_id = state_dir && state_dir[0] && sc_load_or_create_identity(state_dir, &id);
     sc_json *obj = sc_json_new_object();
     sc_json_object_set(obj, "schema", sc_json_new_string("synapse.continuity.device/v1"));
+    sc_json_object_set(obj, "peer",
+                       sc_json_new_string((have_id && id.peer_id[0]) ? id.peer_id : "peer-local0000000"));
+    sc_secure_zero(&id, sizeof(id));
     sc_json_object_set(obj, "hostname", sc_json_new_string(d.hostname));
     sc_json_object_set(obj, "os", sc_json_new_string(d.os));
     sc_json_object_set(obj, "osVersion", sc_json_new_string(d.os_version));
@@ -153,6 +159,9 @@ static sc_json *build_device_json(void) {
     sc_json_object_set(obj, "uptimeSeconds", sc_json_new_int((int64_t)d.uptime_seconds));
     sc_json_object_set(obj, "memTotalKb", sc_json_new_int((int64_t)d.mem_total_kb));
     sc_json_object_set(obj, "memAvailableKb", sc_json_new_int((int64_t)d.mem_available_kb));
+    sc_json_object_set(obj, "reportedAt", sc_json_new_int((int64_t)sc_now_epoch()));
+    sc_json_object_set(obj, "originProven", sc_json_new_bool(false));
+    sc_json_object_set(obj, "trust", sc_json_new_string("unattested"));
     return obj;
 }
 
@@ -206,7 +215,7 @@ int main(int argc, char **argv) {
             print_json_and_free(doc);
         }
     } else if (strcmp(cmd, "device") == 0) {
-        print_json_and_free(build_device_json());
+        print_json_and_free(build_device_json(state_dir));
     } else if (strcmp(cmd, "providers") == 0 || strcmp(cmd, "status") == 0) {
         sc_provider_info provs[4];
         size_t n = sc_probe_providers(provs);
@@ -556,7 +565,7 @@ int main(int argc, char **argv) {
         if (!resolve_target(state_dir, argc, argv, 3, host, sizeof(host), &port)) {
             rc = print_err(as_json, "peer-unaddressable");
         } else if (has_flag(argc, argv, "--device")) {
-            sc_json *dev = build_device_json();
+            sc_json *dev = build_device_json(state_dir);
             size_t len = 0U;
             char *raw = sc_json_stringify(dev, &len);
             sc_json_free(dev);
@@ -618,7 +627,7 @@ int main(int argc, char **argv) {
                 }
             }
             sc_json_object_set(out, "count", sc_json_new_int((int64_t)sc_json_array_len(arr)));
-            sc_json_object_set(out, "offers", arr);
+            sc_json_object_set(out, "handoffs", arr);
             sc_json_free(store);
             print_json_and_free(out);
         } else if (strcmp(sub, "send") == 0) {

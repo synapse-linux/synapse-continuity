@@ -31,20 +31,44 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-            puts("Usage: synapse-continuityd [--bind <ip>] [--tcp-port <port>] [--crypto required|off]");
+            puts("Usage: synapse-continuityd [--socket <path>] [--bind <ip>] [--tcp-port <port>] [--mdns on|off] [--crypto required|legacy|off]");
             return 0;
         }
         if (strcmp(argv[i], "--bind") == 0 && i + 1 < argc) {
             bind_ip = argv[++i];
+            if (!bind_ip[0]) {
+                fputs("synapse-continuityd: invalid --bind address\n", stderr);
+                return 2;
+            }
         } else if ((strcmp(argv[i], "--tcp-port") == 0 || strcmp(argv[i], "--port") == 0) && i + 1 < argc) {
-            long p = strtol(argv[++i], NULL, 10);
-            if (p >= 0 && p <= 65535) tcp_port = (uint16_t)p;
+            char *endp = NULL;
+            long p = strtol(argv[++i], &endp, 10);
+            if (!endp || *endp != '\0' || p <= 0 || p > 65535) {
+                fputs("synapse-continuityd: invalid --tcp-port\n", stderr);
+                return 2;
+            }
+            tcp_port = (uint16_t)p;
         } else if (strcmp(argv[i], "--crypto") == 0 && i + 1 < argc) {
-            require_trusted = (strcmp(argv[++i], "off") != 0);
+            const char *cm = argv[++i];
+            if (strcmp(cm, "required") == 0) {
+                require_trusted = true;
+            } else if (strcmp(cm, "legacy") == 0 || strcmp(cm, "off") == 0) {
+                require_trusted = false;
+            } else {
+                fputs("synapse-continuityd: --crypto accepts required, legacy, or off\n", stderr);
+                return 2;
+            }
         } else if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) {
-            ++i; /* Accepted for CLI compatibility with Linux broker launch flags */
+            ++i; /* Accepted for CLI compatibility with POSIX AF_UNIX broker flags */
         } else if (strcmp(argv[i], "--mdns") == 0 && i + 1 < argc) {
-            ++i;
+            const char *mm = argv[++i];
+            if (strcmp(mm, "on") != 0 && strcmp(mm, "off") != 0) {
+                fputs("synapse-continuityd: --mdns accepts on or off\n", stderr);
+                return 2;
+            }
+        } else {
+            fprintf(stderr, "synapse-continuityd: unknown or incomplete flag %s\n", argv[i]);
+            return 2;
         }
     }
 

@@ -174,7 +174,10 @@ int main(int argc, char *argv[]) {
     theme.watchDefaultSessionPaths();
 
     SynapseTouchSurfaceAdapter adapter(backendPath, parser.value(stateDirOpt));
-    adapter.refresh();
+    const bool initialRefreshOk = adapter.refresh();
+    if (!initialRefreshOk && adapter.lastError().isEmpty()) {
+        qWarning("synapse-continuity-touch: initial backend refresh returned false without error tag");
+    }
 
     QQmlApplicationEngine engine;
     QObject::connect(&localization, &ContinuityLocalization::localeChanged,
@@ -238,6 +241,13 @@ int main(int argc, char *argv[]) {
     }
 
     if (parser.isSet(smokeOpt)) {
+        if (!initialRefreshOk || !adapter.loaded() || !adapter.lastError().isEmpty()) {
+            qCritical("synapse-continuity-touch: backend smoke check failed (refreshOk=%d loaded=%d error=%s)",
+                      initialRefreshOk ? 1 : 0,
+                      adapter.loaded() ? 1 : 0,
+                      qPrintable(adapter.lastError()));
+            return 5;
+        }
         QTimer::singleShot(0, &app, [&]() { app.exit(0); });
         return app.exec();
     }

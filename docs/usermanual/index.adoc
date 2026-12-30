@@ -6,25 +6,31 @@
 :icons: font
 :sectlinks:
 
-This manual guides operators and Synapse Linux users through building, running,
-inspecting, and troubleshooting `synapse-continuity` and `synapse-continuityd`
-at baseline `0.1.0-alpha.1` (`develop@7b04dba`).
+This manual guides operators and cross-platform users through building, running,
+pairing, inspecting, and troubleshooting `synapse-continuity`,
+`synapse-continuityd`, and the graphical surfaces (`synapse-continuity-touch` /
+`synapse-continuity-gui.exe`) at `0.1.0-alpha.2`.
 
 For system architecture, C4 views, quality gates, risks, and ADRs, see the
 link:../arc42/arc42-template.adoc[Architecture Documentation (arc42)].
 
-[WARNING]
+[IMPORTANT]
 ====
-**Pre-Phase 4 Security Posture:** Pairing, authenticated cryptography, peer
-trust, and revocation are not implemented yet.
+**Authenticated `SYC4` Security Posture (`0.1.0-alpha.2`):**
 
-* `synapse-continuityd` opens **no** remote TCP listener unless you explicitly
-  pass `--tcp-port <n>`.
-* `--tcp-port <n>` binds the LAN by default; pass `--bind 127.0.0.1` to restrict
-  it to loopback.
-* Every remote-origin transfer, inbox message, and peer status report travels
-  over plaintext TCP and is marked `trust: "unattested"` with
-  `originProven: false`. Automatic trusted routing is disabled.
+* Per-node `Ed25519` identity (`0600`), symmetric SAS / `SHA-256` fingerprint
+  verification, revocation store (`trusted-peers.json`), and ephemeral
+  `X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305` AEAD sessions are active via
+  `--crypto required`.
+* On Linux, `synapse-continuityd` opens **no** remote TCP listener unless you
+  explicitly pass `--tcp-port <n>` (`--bind <ip>` restricts it to `127.0.0.1`
+  or a chosen LAN interface). On Windows/Portable, `synapse-continuityd` runs
+  with `--crypto required` by default on TCP port `52419`.
+* Both daemon editions accept `--crypto required|legacy|off`. In `required`
+  mode, unpaired or revoked peers are rejected during handshake, and verified
+  peers propagate `trust: "verified"` and `originProven: true` across
+  clipboard, file, handoff, device status, locator ring, and `libei` input
+  sharing sessions.
 * mDNS discovery (`libsynapse-mdns`, `_synapse-continuity._tcp`) provides
   transient reachability only — never identity verification or trust.
 ====

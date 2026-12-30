@@ -1224,6 +1224,24 @@ static int record_peer_ring(uint64_t len, const char *peer_id, const char *pendi
     return 0;
 }
 
+static int daemon_crypto_input_stream_accept(int stream_local_fd,
+                                             const char *verified_peer_id,
+                                             void *userdata) {
+    daemon_input_receiver *receiver = userdata;
+    if (!receiver || !receiver->armed || !receiver->sink || receiver->session ||
+        !continuity_input_ei_sink_ready(receiver->sink) || !verified_peer_id ||
+        strcmp(verified_peer_id, receiver->selected_peer_id) != 0)
+        return -1;
+    continuity_input_session_result result = CONTINUITY_INPUT_SESSION_ARGUMENT;
+    continuity_input_session *session = continuity_input_session_accept(
+        stream_local_fd, receiver->sink, receiver->selected_peer_id,
+        verified_peer_id, receiver->lease_ms, true, &result);
+    if (!session) return -1;
+    receiver->session = session;
+    receiver->session_peer_fd = stream_local_fd;
+    return 0;
+}
+
 static int daemon_input_request(int peer, const continuity_frame *request,
                                 const char *declared_peer_id, void *userdata) {
     daemon_input_receiver *receiver = userdata;
@@ -1267,20 +1285,30 @@ static int handle_native_peer(int peer, const char *source_addr, bool crypto_req
 
     if (crypto_required) {
         char sdir[SYNAPSE_PATH_MAX];
+        bool stream_upgraded = false;
+        continuity_crypto_stream_accept_fn stream_cb = NULL;
+        if (input_receiver && input_receiver->armed && input_receiver->sink &&
+            !input_receiver->session)
+            stream_cb = daemon_crypto_input_stream_accept;
         if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
-            continuity_crypto_peer_receive_meta(peer, sdir, true, peer_id, sizeof(peer_id),
-                                                mime, sizeof(mime),
-                                                file_name, sizeof(file_name),
-                                                sha256, sizeof(sha256),
-                                                &pfd, &len,
-                                                fingerprint, sizeof(fingerprint),
-                                                &origin_proven, trust, sizeof(trust),
-                                                crypto_reason, sizeof(crypto_reason)) != 0) {
+            continuity_crypto_peer_receive_meta_or_stream(
+                peer, sdir, true, peer_id, sizeof(peer_id),
+                mime, sizeof(mime),
+                file_name, sizeof(file_name),
+                sha256, sizeof(sha256),
+                &pfd, &len,
+                fingerprint, sizeof(fingerprint),
+                &origin_proven, trust, sizeof(trust),
+                stream_cb, input_receiver, &stream_upgraded,
+                crypto_reason, sizeof(crypto_reason)) != 0) {
             fprintf(stderr, "synapse-continuityd: encrypted peer rejected source=%s reason=%s\n",
                     (source_addr && source_addr[0]) ? source_addr : "unknown",
                     crypto_reason[0] ? crypto_reason : "handshake-failed");
-            close(peer);
+            if (!stream_upgraded) close(peer);
             return -1;
+        }
+        if (stream_upgraded) {
+            return 0;
         }
         encrypted = true;
     } else {
@@ -1487,9 +1515,9 @@ int main(int argc, char **argv) {
     bool crypto_required = false;
     if (crypto_arg) {
         if (strcmp(crypto_arg, "required") == 0) crypto_required = true;
-        else if (strcmp(crypto_arg, "legacy") == 0) crypto_required = false;
+        else if (strcmp(crypto_arg, "legacy") == 0 || strcmp(crypto_arg, "off") == 0) crypto_required = false;
         else {
-            fputs("synapse-continuityd: --crypto accepts required or legacy\n", stderr);
+            fputs("synapse-continuityd: --crypto accepts required, legacy, or off\n", stderr);
             return 2;
         }
     }
@@ -1595,31 +1623,16 @@ int main(int argc, char **argv) {
             unlink(path);
             return 2;
         }
-        if (bind_arg && strcmp(bind_arg, "127.0.0.1") == 0) {
-            if (continuity_native_server_start_loopback_port(&tcp_listener, (uint16_t)requested) != 0) {
-                fprintf(stderr, "synapse-continuityd: loopback peer listener failed errno=%d (%s)\n", errno, strerror(errno));
-                free(request_buf);
-                close(listener);
-                unlink(path);
-                return 2;
-            }
-            tcp_port = (uint16_t)requested;
-        } else if (bind_arg) {
-            fprintf(stderr, "synapse-continuityd: --bind accepts only 127.0.0.1 for now\n");
+        const char *effective_bind = (bind_arg && bind_arg[0]) ? bind_arg : "0.0.0.0";
+        if (continuity_native_server_start_addr_port(&tcp_listener, effective_bind, (uint16_t)requested) != 0) {
+            fprintf(stderr, "synapse-continuityd: peer listener failed bind=%s port=%ld errno=%d (%s)\n",
+                    effective_bind, requested, errno, strerror(errno));
             free(request_buf);
             close(listener);
             unlink(path);
             return 2;
-        } else {
-            if (continuity_native_server_start_lan_port(&tcp_listener, (uint16_t)requested) != 0) {
-                fprintf(stderr, "synapse-continuityd: peer listener failed errno=%d (%s)\n", errno, strerror(errno));
-                free(request_buf);
-                close(listener);
-                unlink(path);
-                return 2;
-            }
-            tcp_port = (uint16_t)requested;
         }
+        tcp_port = (uint16_t)requested;
     }
 
     if (mdns_arg && strcmp(mdns_arg, "on") != 0 && strcmp(mdns_arg, "off") != 0) {
@@ -1630,7 +1643,7 @@ int main(int argc, char **argv) {
         unlink(path);
         return 2;
     }
-    input_receiver.listener_enabled = (tcp_listener >= 0 && !crypto_required);
+    input_receiver.listener_enabled = (tcp_listener >= 0);
     int mdns_enabled = !mdns_arg || strcmp(mdns_arg, "on") == 0;
 
     continuity_native_advertise_handle adv_handle;

@@ -376,7 +376,7 @@ static void refresh_state(void) {
     char *ho_out = run_cli_capture(L"handoff list --format json");
     if (ho_out) {
         sc_json *doc = sc_json_parse(ho_out, strlen(ho_out));
-        const sc_json *arr = doc ? sc_json_object_get(doc, "offers") : NULL;
+        const sc_json *arr = doc ? sc_json_object_get(doc, "handoffs") : NULL;
         for (size_t i = 0; i < sc_json_array_len(arr); ++i) {
             const sc_json *h = sc_json_array_at(arr, i);
             const char *hid = sc_json_obj_str(h, "id", "");

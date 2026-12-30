@@ -85,24 +85,6 @@ static void store_be32(uint8_t p[4], uint32_t v) {
     p[3] = (uint8_t)v;
 }
 
-static uint32_t load_le32(const uint8_t p[4]) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-static void store_le32(uint8_t p[4], uint32_t v) {
-    p[0] = (uint8_t)(v & 0xFFU);
-    p[1] = (uint8_t)((v >> 8) & 0xFFU);
-    p[2] = (uint8_t)((v >> 16) & 0xFFU);
-    p[3] = (uint8_t)((v >> 24) & 0xFFU);
-}
-
-static void store_le64(uint8_t p[8], uint64_t v) {
-    for (size_t i = 0; i < 8U; ++i) {
-        p[i] = (uint8_t)((v >> (8U * i)) & 0xFFU);
-    }
-}
-
 static const uint32_t k_sha256[64] = {
     0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U,
     0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
@@ -307,6 +289,24 @@ bool sc_hkdf_sha256(const uint8_t *ikm, size_t ikm_len,
 }
 
 #if !defined(SC_USE_OPENSSL)
+
+static uint32_t load_le32(const uint8_t p[4]) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void store_le32(uint8_t p[4], uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFU);
+    p[1] = (uint8_t)((v >> 8) & 0xFFU);
+    p[2] = (uint8_t)((v >> 16) & 0xFFU);
+    p[3] = (uint8_t)((v >> 24) & 0xFFU);
+}
+
+static void store_le64(uint8_t p[8], uint64_t v) {
+    for (size_t i = 0; i < 8U; ++i) {
+        p[i] = (uint8_t)((v >> (8U * i)) & 0xFFU);
+    }
+}
 
 /* =========================================================================
  * 2. SHA-512 (FIPS 180-4, used by RFC 8032 Ed25519)

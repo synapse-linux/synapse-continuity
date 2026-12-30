@@ -4,8 +4,8 @@
 ## Current work / Resume here
 
 - **Active branch:** `feature/continuity-reengineering-and-handoff` (branched from `develop@0611b45`)
-- **Completed milestones:** `M00` (State reconstruction, 19+5 capability matrix, open-source ecosystem audit, canonical roadmap integration)
-- **Active milestone:** `M01` — Resolution of all reproducible `P0` defects (`P0-01` through `P0-08`)
+- **Completed milestones:** `M00` (State reconstruction, 19+5 capability matrix, open-source ecosystem audit, canonical roadmap integration), `M01` (All `P0-01`..`P0-08` backend, device report, handoff schema, CMake OpenSSL `-Werror`, `--crypto required` input stream, daemon CLI flags, non-blocking wire tests, and manual posture fixes verified)
+- **Active milestone:** `M02` (Shared C17 Dynamic Capability Registry) & `M03` (Reactive Persistent IPC / Aggregated Snapshot GUI)
 - **Next milestones in sequence:** `M02` (Unified C17 contracts & dynamic capability registry) → `M03` (Reactive persistent IPC / aggregated snapshot GUI) → `M04` (Graphical pairing & encrypted input transport) → `M05` (Streaming large-file & directory share) → `M06` (Universal multi-MIME clipboard sync) → **`M07` (Cross-platform Application Activity Handoff v2 + Public SDK — primary strategic differentiator)** → `M08`–`M14`
 - **Structured single source of truth:** [`../data/continuity-capability-matrix.json`](../data/continuity-capability-matrix.json) (`synapse.continuity.capability-matrix/v2`)
 
@@ -55,14 +55,14 @@ Baseline audited from `develop@f21f9f0` through `develop@0611b45`:
 
 | ID | Area | Verified Cause | Status | Target |
 | :--- | :--- | :--- | :--- | :--- |
-| **`P0-01`** | GUI ↔ Portable CLI contract | `gui/touch_surface_adapter.cpp` calls `display status` first (`0a562fa` added `display` to `sc_cli_main.c`), but `gui/main.cpp --smoke-exit` still exits `0` when initial backend refresh fails or returns invalid data. | In progress | `M01` |
-| **`P0-02`** | Cross-engine device status report | `sc_cli_main.c:build_device_json()` omits `"peer"` and `"reportedAt"`, causing `src/device.c:continuity_device_report_parse()` to reject portable/Windows reports with `status-document`. | Open | `M01` |
-| **`P0-03`** | Activity Handoff list schema | Under `synapse.continuity.handoffs/v1`, Linux emits `"handoffs"` (`peer_suite.c`) whereas portable CLI emits `"offers"` (`sc_cli_main.c:621`). | Open | `M01` |
-| **`P0-04`** | Default CMake `Release` build | With `SYNAPSE_USE_OPENSSL=ON`, GCC 16.2.1 + OpenSSL 4.1.1 fails under `-Werror=unused-function` on static helpers in `src/cross_platform/sc_crypto.c`. | Open | `M01` |
-| **`P0-05`** | Protected mode vs Input Sharing | `src/daemon.c:1633` disables `input_receiver.listener_enabled` whenever `--crypto required` is active instead of authenticating and encrypting input frames over `SYC4`. | Open | `M01`/`M04` |
-| **`P0-06`** | Daemon CLI startup options | Linux `src/daemon.c` (`--crypto required\|legacy`, `--bind` restricted to `127.0.0.1`, opt-in TCP) and portable `sc_daemon_main.c` (`--crypto required\|off`, implicit port `52419`, ignored unknown flags) diverge. | Open | `M01` |
-| **`P0-07`** | Blocking interoperability test | `tests/test-cross-platform-wire.py` performs unbounded `stdout.readline()` calls without timeouts or stderr failure propagation. | Open | `M01` |
-| **`P0-08`** | Outdated User Manual & docs | `docs/usermanual/index.adoc` still describes pre-Phase-4 unauthenticated plaintext-only operation (`develop@7b04dba`). | Open | `M01`/`M14` |
+| **`P0-01`** | GUI ↔ Portable CLI contract | `gui/touch_surface_adapter.cpp` calls `display status` first (`0a562fa`), and `gui/main.cpp --smoke-exit` now fails closed (`exit 5`) on broken or schema-incompatible backends. | `AUTOMATED TESTS PASSED` | `M01` |
+| **`P0-02`** | Cross-engine device status report | `sc_cli_main.c:build_device_json()` now emits `"peer"` and `"reportedAt"`; both Linux and Portable receivers validate envelope schema while keeping transport identity authoritative. | `AUTOMATED TESTS PASSED` | `M01` |
+| **`P0-03`** | Activity Handoff list schema | Unified `synapse.continuity.handoffs/v1` array key on `"handoffs"` across Linux, Portable, Qt6 QML, and Win32 GUI. | `AUTOMATED TESTS PASSED` | `M01` |
+| **`P0-04`** | Default CMake `Release` build | Guarded non-OpenSSL little-endian helpers under `#if !defined(SC_USE_OPENSSL)` in `sc_crypto.c`; verified `ON`/`OFF` under GCC 16.2.1 & Clang 23.1.7 with `-Werror`. | `AUTOMATED TESTS PASSED` | `M01` |
+| **`P0-05`** | Protected mode vs Input Sharing | Added `SYC4` authenticated `ChaCha20-Poly1305` stream bridge (`CONTINUITY_INPUT_STREAM_MIME`) in `crypto_channel.c` and enabled `input_receiver` under `--crypto required`. | `AUTOMATED TESTS PASSED` | `M01` |
+| **`P0-06`** | Daemon CLI startup options | Unified `--crypto required\|legacy\|off`, `--bind <ipv4\|ipv6>`, `--mdns on\|off`, and unknown-flag `exit 2` across Linux and Portable daemons. | `AUTOMATED TESTS PASSED` | `M01` |
+| **`P0-07`** | Blocking interoperability test | Replaced unbounded `readline()` in `tests/test-cross-platform-wire.py` with `selectors.DefaultSelector` deadlines and stderr diagnostics. | `AUTOMATED TESTS PASSED` | `M01` |
+| **`P0-08`** | Outdated User Manual & docs | Updated `docs/usermanual/index.adoc` security posture to `0.1.0-alpha.2` `SYC4` authenticated model. | `IMPLEMENTED` | `M01`/`M14` |
 
 ---
 

@@ -22,6 +22,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -499,9 +501,43 @@ static int input_share_session_loop(
     return 0;
 }
 
+static int connect_direct_tcp_endpoint(const char *host, uint16_t port, int *fd_out) {
+    if (!host || !host[0] || port == 0U || !fd_out) return -1;
+    struct sockaddr_in v4;
+    struct sockaddr_in6 v6;
+    memset(&v4, 0, sizeof(v4));
+    memset(&v6, 0, sizeof(v6));
+    int fd = -1;
+    if (inet_pton(AF_INET, host, &v4.sin_addr) == 1) {
+        v4.sin_family = AF_INET;
+        v4.sin_port = htons(port);
+        fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0 || connect(fd, (struct sockaddr *)&v4, sizeof(v4)) != 0) {
+            if (fd >= 0) close(fd);
+            return -1;
+        }
+        *fd_out = fd;
+        return 0;
+    }
+    if (inet_pton(AF_INET6, host, &v6.sin6_addr) == 1) {
+        v6.sin6_family = AF_INET6;
+        v6.sin6_port = htons(port);
+        fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0 || connect(fd, (struct sockaddr *)&v6, sizeof(v6)) != 0) {
+            if (fd >= 0) close(fd);
+            return -1;
+        }
+        *fd_out = fd;
+        return 0;
+    }
+    return -1;
+}
+
 static int input_share_run(const char *selected_peer_id,
                            continuity_input_capture_edge edge,
-                           uint32_t lease_ms, output_format format) {
+                           uint32_t lease_ms, output_format format,
+                           const char *explicit_host, uint16_t explicit_port,
+                           bool require_crypto) {
     if (!continuity_peer_id_valid(selected_peer_id)) {
         fputs("synapse-continuity: invalid selected peer ID\n", stderr);
         return 2;
@@ -524,7 +560,8 @@ static int input_share_run(const char *selected_peer_id,
     bool ready_announced = false;
     const char *reason = "setup-failed";
 
-    if (input_share_peer_preflight(selected_peer_id) != 0) {
+    if (!(explicit_host && explicit_host[0] && explicit_port > 0U) &&
+        input_share_peer_preflight(selected_peer_id) != 0) {
         fputs("synapse-continuity: selected peer is not currently discoverable or addressable\n", stderr);
         return 2;
     }
@@ -576,7 +613,15 @@ static int input_share_run(const char *selected_peer_id,
     }
 
     char connect_reason[64] = {0};
-    if (continuity_native_connect_to_peer(selected_peer_id, &peer_fd,
+    if (explicit_host && explicit_host[0] && explicit_port > 0U) {
+        if (connect_direct_tcp_endpoint(explicit_host, explicit_port, &peer_fd) != 0) {
+            snprintf(connect_reason, sizeof(connect_reason), "direct-connect-failed");
+            fprintf(stderr, "synapse-continuity: cannot connect to %s:%u (%s)\n",
+                    explicit_host, (unsigned)explicit_port, connect_reason);
+            reason = "peer-unreachable";
+            goto cleanup;
+        }
+    } else if (continuity_native_connect_to_peer(selected_peer_id, &peer_fd,
             NULL, 0, NULL, connect_reason, sizeof(connect_reason)) != 0) {
         fprintf(stderr, "synapse-continuity: cannot connect to selected peer (%s)\n",
                 connect_reason[0] ? connect_reason : "connect-failed");
@@ -599,7 +644,23 @@ static int input_share_run(const char *selected_peer_id,
     }
 
     char declared_peer_id[CONTINUITY_PEER_ID_LEN] = {0};
-    if (continuity_native_input_handshake_client(
+    if (require_crypto) {
+        char sdir[SYNAPSE_PATH_MAX] = {0};
+        char stream_reason[64] = {0};
+        int stream_fd = -1;
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            continuity_crypto_input_stream_open_fd(peer_fd, sdir, selected_peer_id,
+                                                   &stream_fd, declared_peer_id,
+                                                   sizeof(declared_peer_id),
+                                                   stream_reason, sizeof(stream_reason)) != 0) {
+            fprintf(stderr, "synapse-continuity: encrypted SYC4 input stream refused (%s)\n",
+                    stream_reason[0] ? stream_reason : "crypto-handshake-failed");
+            reason = "handshake-refused";
+            goto cleanup;
+        }
+        /* peer_fd is now owned by the detached SYC4 AEAD pump; replace with local stream_fd. */
+        peer_fd = stream_fd;
+    } else if (continuity_native_input_handshake_client(
             peer_fd, local_peer_id, selected_peer_id, declared_peer_id,
             sizeof(declared_peer_id)) != 0) {
         fprintf(stderr, "synapse-continuity: input/v1 handshake refused (%s)\n",
@@ -1177,13 +1238,26 @@ int main(int argc, char **argv) {
         if (strcmp(argv[2], "receive") == 0)
             return input_receive_run(selected_peer_id, lease_ms);
         const char *edge_text = route_arg(argc, argv, 3, "--edge");
+        const char *host_text = route_arg(argc, argv, 3, "--host");
+        const char *port_text = route_arg(argc, argv, 3, "--port");
+        bool require_crypto = arg_index(argc, argv, 3, "--crypto") >= 0;
+        uint16_t explicit_port = 0U;
+        if (port_text) {
+            long p = strtol(port_text, NULL, 10);
+            if (p <= 0 || p > 65535) {
+                fputs("synapse-continuity: --port must be 1 through 65535\n", stderr);
+                return 2;
+            }
+            explicit_port = (uint16_t)p;
+        }
         continuity_input_capture_edge edge;
         if (!edge_text || parse_input_edge(edge_text, &edge) != 0) {
             fputs("synapse-continuity: input share requires --edge left|right|top|bottom\n", stderr);
             return 2;
         }
         return input_share_run(selected_peer_id, edge, lease_ms,
-                               format_after(argc, argv, 3));
+                               format_after(argc, argv, 3),
+                               host_text, explicit_port, require_crypto);
     }
 
     if (strcmp(argv[1], "route") == 0) {

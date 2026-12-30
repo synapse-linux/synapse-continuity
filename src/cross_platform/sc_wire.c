@@ -725,7 +725,17 @@ bool sc_syc4_handle_incoming(const char *state_dir, sc_socket_t peer_sock,
     /* Route payload by declared Synapse MIME type */
     if (strcmp(mime, SC_MIME_DEVICE) == 0) {
         sc_json *rep = sc_json_parse((const char *)payload, declared);
-        if (rep) {
+        const char *rep_schema = rep ? sc_json_obj_str(rep, "schema", "") : "";
+        const char *rep_peer = rep ? sc_json_obj_str(rep, "peer", "") : "";
+        if (!rep || strcmp(rep_schema, "synapse.continuity.device/v1") != 0 ||
+            !sc_peer_id_valid(rep_peer)) {
+            sc_json_free(rep);
+            free(payload);
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, "status-document");
+            return false;
+        }
+        {
             sc_json *st = load_or_init_state(state_dir);
             sc_json *ps = sc_json_object_get_mut(st, "peerStatus");
             for (size_t i = 0; i < sc_json_array_len(ps); ++i) {
@@ -735,6 +745,7 @@ bool sc_syc4_handle_incoming(const char *state_dir, sc_socket_t peer_sock,
                     break;
                 }
             }
+            /* Transport identity is authoritative; declared body peer cannot spoof key. */
             sc_json_object_set(rep, "peer", sc_json_new_string(sess.remote_peer_id));
             sc_json_object_set(rep, "reportedAt", sc_json_new_int((int64_t)now));
             sc_json_object_set(rep, "originProven", sc_json_new_bool(verified));

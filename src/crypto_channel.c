@@ -19,6 +19,7 @@
 #include <openssl/evp.h>
 #include <openssl/kdf.h>
 #include <openssl/rand.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -715,16 +716,126 @@ static void set_socket_io_timeout(int fd, int seconds) {
     (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 }
 
-int continuity_crypto_peer_receive_meta(int peer_fd, const char *state_dir, bool require_trusted,
-                                        char *peer_id_out, size_t peer_cap,
-                                        char *mime_out, size_t mime_cap,
-                                        char *file_name_out, size_t fname_cap,
-                                        char *sha256_out, size_t sha_cap,
-                                        int *payload_fd, uint64_t *len_out,
-                                        char *fingerprint_out, size_t fp_cap,
-                                        bool *origin_proven_out,
-                                        char *trust_out, size_t trust_cap,
-                                        char *reason_out, size_t reason_cap) {
+typedef struct {
+    int local_fd;
+    int net_fd;
+    continuity_crypto_session sess;
+} crypto_stream_bridge;
+
+static int write_all_local(int fd, const uint8_t *buf, size_t len) {
+    size_t off = 0U;
+    while (off < len) {
+        ssize_t w = send(fd, buf + off, len - off, MSG_NOSIGNAL);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (w == 0) return -1;
+        off += (size_t)w;
+    }
+    return 0;
+}
+
+static void *crypto_stream_bridge_main(void *arg) {
+    crypto_stream_bridge *b = (crypto_stream_bridge *)arg;
+    set_socket_io_timeout(b->local_fd, 5);
+    set_socket_io_timeout(b->net_fd, 5);
+
+    uint8_t *buf = malloc(CONTINUITY_CRYPTO_MAX_RECORD);
+    if (buf) {
+        for (;;) {
+            struct pollfd pfds[2];
+            pfds[0].fd = b->local_fd;
+            pfds[0].events = POLLIN;
+            pfds[0].revents = 0;
+            pfds[1].fd = b->net_fd;
+            pfds[1].events = POLLIN;
+            pfds[1].revents = 0;
+
+            int pr = poll(pfds, 2, 1000);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (pfds[0].revents & POLLIN) {
+                ssize_t n = read(b->local_fd, buf, 16384U);
+                if (n <= 0) break;
+                if (continuity_crypto_send_record(&b->sess, b->net_fd, buf, (size_t)n) != 0)
+                    break;
+            } else if (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                break;
+            }
+            if (pfds[1].revents & POLLIN) {
+                size_t got = 0U;
+                if (continuity_crypto_recv_record(&b->sess, b->net_fd, buf,
+                                                  CONTINUITY_CRYPTO_MAX_RECORD, &got) != 0 ||
+                    got == 0U)
+                    break;
+                if (write_all_local(b->local_fd, buf, got) != 0)
+                    break;
+            } else if (pfds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                break;
+            }
+        }
+        free(buf);
+    }
+
+    (void)shutdown(b->local_fd, SHUT_RDWR);
+    (void)shutdown(b->net_fd, SHUT_RDWR);
+    close(b->local_fd);
+    close(b->net_fd);
+    continuity_crypto_session_wipe(&b->sess);
+    free(b);
+    return NULL;
+}
+
+static int spawn_crypto_stream_bridge(int net_fd, const continuity_crypto_session *sess,
+                                      int *app_fd_out) {
+    int sv[2] = {-1, -1};
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) return -1;
+
+    crypto_stream_bridge *b = calloc(1, sizeof(*b));
+    if (!b) {
+        close(sv[0]);
+        close(sv[1]);
+        return -1;
+    }
+    b->local_fd = sv[1];
+    b->net_fd = net_fd;
+    b->sess = *sess;
+
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t tid;
+    int prc = pthread_create(&tid, &attr, crypto_stream_bridge_main, b);
+    pthread_attr_destroy(&attr);
+    if (prc != 0) {
+        continuity_crypto_session_wipe(&b->sess);
+        free(b);
+        close(sv[0]);
+        close(sv[1]);
+        return -1;
+    }
+    *app_fd_out = sv[0];
+    return 0;
+}
+
+int continuity_crypto_peer_receive_meta_or_stream(
+    int peer_fd, const char *state_dir, bool require_trusted,
+    char *peer_id_out, size_t peer_cap,
+    char *mime_out, size_t mime_cap,
+    char *file_name_out, size_t fname_cap,
+    char *sha256_out, size_t sha_cap,
+    int *payload_fd, uint64_t *len_out,
+    char *fingerprint_out, size_t fp_cap,
+    bool *origin_proven_out,
+    char *trust_out, size_t trust_cap,
+    continuity_crypto_stream_accept_fn stream_accept_cb,
+    void *stream_userdata,
+    bool *stream_upgraded_out,
+    char *reason_out, size_t reason_cap) {
+    if (stream_upgraded_out) *stream_upgraded_out = false;
     if (file_name_out && fname_cap > 0U) file_name_out[0] = '\0';
     if (sha256_out && sha_cap > 0U) sha256_out[0] = '\0';
     if (peer_id_out && peer_cap) peer_id_out[0] = '\0';
@@ -791,11 +902,9 @@ int continuity_crypto_peer_receive_meta(int peer_fd, const char *state_dir, bool
         return -1;
     }
 
-    json_object *j_mime = NULL, *j_bytes = NULL;
+    json_object *j_mime = NULL, *j_bytes = NULL, *j_mode = NULL;
     if (!json_object_object_get_ex(meta, "mime", &j_mime) ||
-        !json_object_is_type(j_mime, json_type_string) ||
-        !json_object_object_get_ex(meta, "bytes", &j_bytes) ||
-        !json_object_is_type(j_bytes, json_type_int)) {
+        !json_object_is_type(j_mime, json_type_string)) {
         json_object_put(meta);
         set_reason(reason_out, reason_cap, "meta-fields");
         continuity_crypto_session_wipe(&sess);
@@ -803,6 +912,62 @@ int continuity_crypto_peer_receive_meta(int peer_fd, const char *state_dir, bool
         return -1;
     }
     const char *mime_str = json_object_get_string(j_mime);
+    if (strcmp(mime_str, CONTINUITY_INPUT_STREAM_MIME) == 0 &&
+        json_object_object_get_ex(meta, "mode", &j_mode) &&
+        json_object_is_type(j_mode, json_type_string) &&
+        strcmp(json_object_get_string(j_mode), "stream") == 0) {
+        json_object_put(meta);
+        if (sess.trust_verdict != CONTINUITY_TRUST_VERIFIED || !stream_accept_cb) {
+            const char nack[] = "{\"ok\":false,\"error\":\"input-stream-refused\"}";
+            (void)continuity_crypto_send_record(&sess, peer_fd, (const uint8_t *)nack, sizeof(nack) - 1U);
+            set_reason(reason_out, reason_cap, "input-stream-refused");
+            continuity_crypto_session_wipe(&sess);
+            continuity_trust_wipe_identity(&local_id);
+            return -1;
+        }
+        const char ack[] = "{\"ok\":true,\"mode\":\"stream\"}";
+        if (continuity_crypto_send_record(&sess, peer_fd, (const uint8_t *)ack, sizeof(ack) - 1U) != 0) {
+            set_reason(reason_out, reason_cap, "stream-ack-send");
+            continuity_crypto_session_wipe(&sess);
+            continuity_trust_wipe_identity(&local_id);
+            return -1;
+        }
+        int app_fd = -1;
+        if (spawn_crypto_stream_bridge(peer_fd, &sess, &app_fd) != 0) {
+            set_reason(reason_out, reason_cap, "stream-bridge-spawn");
+            continuity_crypto_session_wipe(&sess);
+            continuity_trust_wipe_identity(&local_id);
+            return -1;
+        }
+        /* Ownership of peer_fd & sess key material transferred to detached bridge thread. */
+        char verified_peer[64];
+        copy_bounded_str(verified_peer, sizeof(verified_peer), sess.remote_peer_id);
+        copy_bounded_str(peer_id_out, peer_cap, sess.remote_peer_id);
+        copy_bounded_str(mime_out, mime_cap, CONTINUITY_INPUT_STREAM_MIME);
+        copy_bounded_str(fingerprint_out, fp_cap, sess.remote_fingerprint);
+        if (origin_proven_out) *origin_proven_out = true;
+        copy_bounded_str(trust_out, trust_cap, "verified");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+
+        if (stream_accept_cb(app_fd, verified_peer, stream_userdata) != 0) {
+            close(app_fd);
+            set_reason(reason_out, reason_cap, "input-session-refused");
+            return -1;
+        }
+        if (stream_upgraded_out) *stream_upgraded_out = true;
+        set_reason(reason_out, reason_cap, "ok");
+        return 0;
+    }
+
+    if (!json_object_object_get_ex(meta, "bytes", &j_bytes) ||
+        !json_object_is_type(j_bytes, json_type_int)) {
+        json_object_put(meta);
+        set_reason(reason_out, reason_cap, "meta-fields");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
     int64_t declared_i64 = json_object_get_int64(j_bytes);
     if (!continuity_mime_valid(mime_str) || declared_i64 <= 0 ||
         (uint64_t)declared_i64 > CONTINUITY_NATIVE_MAX_TRANSFER) {
@@ -943,6 +1108,101 @@ int continuity_crypto_peer_receive_meta(int peer_fd, const char *state_dir, bool
 
     continuity_crypto_session_wipe(&sess);
     continuity_trust_wipe_identity(&local_id);
+    return 0;
+}
+
+int continuity_crypto_peer_receive_meta(int peer_fd, const char *state_dir, bool require_trusted,
+                                        char *peer_id_out, size_t peer_cap,
+                                        char *mime_out, size_t mime_cap,
+                                        char *file_name_out, size_t fname_cap,
+                                        char *sha256_out, size_t sha_cap,
+                                        int *payload_fd, uint64_t *len_out,
+                                        char *fingerprint_out, size_t fp_cap,
+                                        bool *origin_proven_out,
+                                        char *trust_out, size_t trust_cap,
+                                        char *reason_out, size_t reason_cap) {
+    return continuity_crypto_peer_receive_meta_or_stream(
+        peer_fd, state_dir, require_trusted,
+        peer_id_out, peer_cap, mime_out, mime_cap,
+        file_name_out, fname_cap, sha256_out, sha_cap,
+        payload_fd, len_out, fingerprint_out, fp_cap,
+        origin_proven_out, trust_out, trust_cap,
+        NULL, NULL, NULL, reason_out, reason_cap);
+}
+
+int continuity_crypto_input_stream_open_fd(int net_fd, const char *state_dir,
+                                           const char *expected_peer_id,
+                                           int *stream_fd_out,
+                                           char *verified_peer_out, size_t vpeer_cap,
+                                           char *reason_out, size_t reason_cap) {
+    if (stream_fd_out) *stream_fd_out = -1;
+    if (verified_peer_out && vpeer_cap) verified_peer_out[0] = '\0';
+    if (net_fd < 0 || !state_dir || !expected_peer_id || !stream_fd_out) {
+        set_reason(reason_out, reason_cap, "invalid-arguments");
+        return -1;
+    }
+    set_socket_io_timeout(net_fd, 5);
+
+    continuity_identity_key local_id;
+    continuity_trust_store store;
+    if (continuity_trust_load_or_create_identity(state_dir, &local_id) != 0 ||
+        continuity_trust_store_load(state_dir, &store) != 0) {
+        continuity_trust_wipe_identity(&local_id);
+        set_reason(reason_out, reason_cap, "identity-or-trust-load");
+        return -1;
+    }
+
+    continuity_crypto_session sess;
+    memset(&sess, 0, sizeof(sess));
+    if (continuity_crypto_handshake(net_fd, true, &local_id, &store, true,
+                                    &sess, reason_out, reason_cap) != 0) {
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+    if (sess.trust_verdict != CONTINUITY_TRUST_VERIFIED ||
+        strcmp(sess.remote_peer_id, expected_peer_id) != 0) {
+        set_reason(reason_out, reason_cap, "peer-identity-mismatch");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+
+    const char req[] = "{\"mime\":\"" CONTINUITY_INPUT_STREAM_MIME "\",\"mode\":\"stream\"}";
+    if (continuity_crypto_send_record(&sess, net_fd, (const uint8_t *)req, sizeof(req) - 1U) != 0) {
+        set_reason(reason_out, reason_cap, "stream-req-send");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+    uint8_t ack_buf[128];
+    size_t ack_len = 0U;
+    if (continuity_crypto_recv_record(&sess, net_fd, ack_buf, sizeof(ack_buf) - 1U, &ack_len) != 0) {
+        set_reason(reason_out, reason_cap, "stream-ack-recv");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+    ack_buf[ack_len] = '\0';
+    if (strstr((const char *)ack_buf, "\"ok\":true") == NULL) {
+        set_reason(reason_out, reason_cap, "stream-refused");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+
+    int app_fd = -1;
+    if (spawn_crypto_stream_bridge(net_fd, &sess, &app_fd) != 0) {
+        set_reason(reason_out, reason_cap, "stream-bridge-spawn");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return -1;
+    }
+    copy_bounded_str(verified_peer_out, vpeer_cap, sess.remote_peer_id);
+    continuity_crypto_session_wipe(&sess);
+    continuity_trust_wipe_identity(&local_id);
+    *stream_fd_out = app_fd;
+    set_reason(reason_out, reason_cap, "ok");
     return 0;
 }
 

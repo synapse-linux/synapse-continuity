@@ -682,22 +682,45 @@ int continuity_native_server_start_lan(int *listen_fd, uint16_t *port) {
 }
 
 int continuity_native_server_start_lan_port(int *listen_fd, uint16_t port) {
-    if (!listen_fd) return -1;
-    int l = socket(AF_INET, SOCK_STREAM, 0);
-    if (l < 0) return -1;
-    int one = 1;
-    (void)setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons(port);
-    if (bind(l, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(l, 2) != 0) {
-        close(l);
-        return -1;
+    return continuity_native_server_start_addr_port(listen_fd, "0.0.0.0", port);
+}
+
+int continuity_native_server_start_addr_port(int *listen_fd, const char *bind_ip, uint16_t port) {
+    if (!listen_fd || !bind_ip || !bind_ip[0]) return -1;
+    struct sockaddr_in v4;
+    struct sockaddr_in6 v6;
+    memset(&v4, 0, sizeof(v4));
+    memset(&v6, 0, sizeof(v6));
+    if (inet_pton(AF_INET, bind_ip, &v4.sin_addr) == 1) {
+        int l = socket(AF_INET, SOCK_STREAM, 0);
+        if (l < 0) return -1;
+        int one = 1;
+        (void)setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        v4.sin_family = AF_INET;
+        v4.sin_port = htons(port);
+        if (bind(l, (struct sockaddr *)&v4, sizeof(v4)) != 0 || listen(l, 8) != 0) {
+            close(l);
+            return -1;
+        }
+        *listen_fd = l;
+        return 0;
     }
-    *listen_fd = l;
-    return 0;
+    if (inet_pton(AF_INET6, bind_ip, &v6.sin6_addr) == 1) {
+        int l = socket(AF_INET6, SOCK_STREAM, 0);
+        if (l < 0) return -1;
+        int one = 1;
+        (void)setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        v6.sin6_family = AF_INET6;
+        v6.sin6_port = htons(port);
+        if (bind(l, (struct sockaddr *)&v6, sizeof(v6)) != 0 || listen(l, 8) != 0) {
+            close(l);
+            return -1;
+        }
+        *listen_fd = l;
+        return 0;
+    }
+    errno = EINVAL;
+    return -1;
 }
 
 static int native_peer_receive_internal(
