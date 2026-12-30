@@ -3,6 +3,25 @@
 
 ## 0.1.0-alpha.1 — unreleased
 
+- Complete self-contained desktop and multi-node capability suite
+  (`feature/continuity-desktop-suite`):
+  - Add MPRIS2 media inventory (`media players`), capability-verified local
+    playback and seek control (`media command` including `play-pause`), and
+    cross-node media snapshots (`media send`, `peers media`).
+  - Integrate native `libei` + XDG `InputCapture`/`RemoteDesktop` portal
+    keyboard and pointer sharing (`input share`, `input receive`, `SC1`
+    `input/v1` wire protocol, 500 ms heartbeat, 2 s neutralization, and 8 C
+    unit/portal test suites).
+  - Add direct sealed-`memfd` cross-node clipboard push (`clipboard send` with
+    zero temporary files), consented inbox-to-clipboard copy (`message copy`),
+    and sanitized `fileName` + end-to-end `SHA-256` transfer verification
+    (`file send`, `transfer pending`, `transfer save`).
+  - Implement TTL-bounded Registered Activity Handoff (`handoff send | list | accept | dismiss`)
+    and opt-in, rate-limited Peer Attention Ring (`ring arm | disarm | status | send | list | alert`)
+    across both native TCP and Phase 4B `--crypto required` channels.
+  - Advance all 8 `capabilities/v1` entries to `"partial"` pending physical
+    multi-host sign-off, and fix staged `MDNS_ROOT` header resolution in
+    `Makefile`.
 - Retry interrupted and short clipboard payload file/descriptor I/O. A failed
   copy to a compositor-provided descriptor reports `send-failed` rather than
   false success.

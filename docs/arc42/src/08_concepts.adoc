@@ -34,12 +34,17 @@
   validated by shared allowlists (`continuity_peer_id_valid`,
   `continuity_mime_valid`, token prefix/charset checks) and emitted through
   `libsynapse-core`'s `synapse_json_string()` to prevent JSON injection.
-* **Explicit Trust Honesty:** Remote payloads arrive over opt-in plaintext TCP
-  and are unconditionally stamped `trust: "unattested"` and
-  `originProven: false`. Automatic trusted routing is disabled, every remote
-  apply/save/dismiss requires explicit operator consent (`[y/N]` ->
-  `consent: "confirmed"`), and self-addressed handshakes are suppressed
-  (`reason=self-loop`) without claiming authenticated origin.
+* **Explicit Trust Honesty & Phase 4B Verification:** Legacy plaintext TCP
+  arrivals are stamped `trust: "unattested"` and `originProven: false`
+  (ADR-0005). When `synapse-continuityd --crypto required` is active (ADR-0006),
+  only mutually authenticated, non-revoked `Ed25519` peers pass the `X25519` +
+  `ChaCha20-Poly1305` handshake and receive `trust: "verified"` with
+  `originProven: true` across file/clipboard transfers, inbox messages, peer
+  device telemetry, peer media snapshots, Activity Handoff offers, and Peer
+  Attention Ring events. Every local mutation (`transfer accept`,
+  `transfer save`, `message copy`, `handoff accept`) still requires explicit
+  operator consent, and `ring` requires an armed local receiver (`ring arm`)
+  with a 10-second per-peer cooldown.
 
 === Persistence & Atomic State Management
 

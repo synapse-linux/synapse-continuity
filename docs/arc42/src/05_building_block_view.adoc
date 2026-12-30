@@ -76,6 +76,26 @@ image::../../c4/images/02-containers.svg[Container diagram separating synapse-co
 |Both
 
 |`notify.c`
-|User session D-Bus client calling `org.freedesktop.Notifications.Notify` (5 s timeout, 10 s expire, attributable error reasons).
+|User session D-Bus client calling `org.freedesktop.Notifications.Notify` (standard and critical-urgency alerts, 5 s timeout, attributable error reasons).
 |`synapse-continuity` **only**
+
+|`media.c`
+|Read-only MPRIS2 session D-Bus inventory (`media players`) and owner-verified, capability-checked local playback control (`media command`: `play`, `pause`, `play-pause`, `stop`, `next`, `previous`, `seek-relative`, `seek-to`).
+|`synapse-continuity` **only**
+
+|`input_portal.c`, `input_capture_portal.c`, `input_capture_ei.c`, `input_ei.c`, `input_session.c`, `input_wire.c`, `input_lease.c`
+|Native keyboard and pointer sharing (`input-sharing/v1`): XDG `RemoteDesktop` / `InputCapture` portal negotiation, `libei` capture and injection sinks, `SC1` `input/v1` framing, 500 ms heartbeat, and 2 s fail-closed key/button neutralization.
+|Portal & capture modules in `synapse-continuity` only; `input_ei.c`, `input_session.c`, `input_wire.c`, `input_lease.c` in both
+
+|`trust.c`, `crypto_channel.c`
+|Persistent `0600` `Ed25519` node identity, symmetric SAS verification, atomic `0600` trust/revocation store, and mutually authenticated `X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305` AEAD peer channel (`--crypto required`) with optional `fileName` and end-to-end `SHA-256` verification.
+|Both
+
+|`peer_suite.c`
+|Session-bus-free `0600` atomic stores and wire codecs for cross-node media snapshots (`application/x-synapse-media+v1`), TTL-bounded Registered Activity Handoff (`application/x-synapse-handoff+v1`), opt-in rate-limited Peer Attention Ring (`application/x-synapse-ring+v1`), and sanitized basename + `EVP_sha256` file helpers.
+|Both
+
+|`touch_display.c`, `touch_adapter.c`, `touch_dashboard.c`
+|Cross-platform auxiliary touch display policy (`TD0`), platform adapter planners (`TD1`), and anti-cheat-safe local companion dashboards (`TD2a`), paired with standalone Qt6 host `gui/`.
+|Both
 |===

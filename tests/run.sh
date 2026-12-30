@@ -4,6 +4,7 @@ set -euo pipefail
 
 binary=${1:?binary path required}
 daemon=${2:-}
+owner_test=${3:-}
 root=$(mktemp -d)
 socket_pid=
 daemon_pid=
@@ -67,9 +68,10 @@ env_base=(
 expect_fail() { if env "${env_base[@]}" "$@" >/dev/null 2>&1; then echo "expected failure: $*" >&2; exit 1; fi; }
 
 "$binary" --version | grep -Fqx 'synapse-continuity 0.1.0-alpha.1'
-"$binary" --help | grep -Fq 'Peer payloads are never placed in argv'
-"$binary" --help | grep -Fq 'retained'
-"$binary" --help | grep -Fq -- '--tcp-port'
+help_text=$("$binary" --help)
+printf '%s\n' "$help_text" | grep -Fq 'Peer payloads are never placed in argv'
+printf '%s\n' "$help_text" | grep -Fq 'retained'
+printf '%s\n' "$help_text" | grep -Fq -- '--tcp-port'
 "$binary" --self-test | python3 -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.selftest/v1" and j["framing"]=="pass" and j["memfd"]=="pass"'
 
 status=$(env "${env_base[@]}" "$binary" status --format json)
@@ -99,8 +101,7 @@ j=json.load(sys.stdin)
 assert j["schema"]=="synapse.continuity.capabilities/v1"
 ids={x["id"] for x in j["capabilities"]}
 assert ids=={"clipboard/v1","files-and-urls/v1","activity-handoff/v1","device-status/v1","notifications/v1","media-control/v1","find-ring/v1","input-sharing/v1"}
-assert next(x for x in j["capabilities"] if x["id"]=="device-status/v1")["state"]=="inventory-only"
-assert all(x["state"]=="planned" for x in j["capabilities"] if x["id"]!="device-status/v1")
+assert all(x["state"]=="partial" for x in j["capabilities"])
 '
 
 env "${env_base[@]}" "$binary" peers --format json | python3 -c 'import json,sys;j=json.load(sys.stdin);assert j["schema"]=="synapse.continuity.peers/v1" and j["peers"]==[] and j["discoveryEnabled"] is False'
@@ -169,6 +170,11 @@ expect_fail "$binary" status trailing
 expect_fail "$binary" clipboard send
 expect_fail "$binary" pair
 expect_fail "$binary" state --format yaml
+expect_fail "$binary" input receive --peer peer-bad
+expect_fail "$binary" input receive --peer peer-pc --lease-ms 999
+expect_fail "$binary" input share --peer peer-test
+expect_fail "$binary" input share --peer peer-test --edge center
+expect_fail "$binary" input share --peer peer-test --edge right --lease-ms 999
 
 # canonical state: read-only init + load, schema, revision, mode 0600
 state=$(env "${env_base[@]}" "$binary" state --format json)
@@ -236,6 +242,31 @@ j=json.load(sys.stdin)
 assert j["schema"]=="synapse.continuity.loopback/v1"
 assert j["accepted"]==2 and j["suppressed"]==2 and j["denied"]==2
 '
+    receiver_status=$(env "${env_base[@]}" "$binary" daemon input.receive.status '{}')
+    printf '%s' "$receiver_status" | python3 -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["schema"]=="synapse.continuity.input-receiver/v1"
+assert j["armed"] is False and j["ready"] is False and j["active"] is False
+assert j["owned"] is False
+assert j["selectedPeer"] is None and j["leaseMs"]==0
+'
+    receiver_stopped=$(env "${env_base[@]}" "$binary" daemon input.receive.stop '{}')
+    printf '%s' "$receiver_stopped" | python3 -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["schema"]=="synapse.continuity.input-receiver/v1" and j["armed"] is False
+assert j["owned"] is False
+'
+    arm_without_portal=$(env "${env_base[@]}" "$binary" daemon input.receive.arm '{"selectedPeer":"peer-pc","leaseMs":60000,"consent":"portal-approved"}')
+    printf '%s' "$arm_without_portal" | python3 -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["schema"]=="synapse.continuity.error/v1" and j["error"]=="portal-fd-required"
+'
+    if [[ -n $owner_test ]]; then
+        "$owner_test" "$sock"
+    fi
     # unknown command -> error frame (fail closed, surfaced as error JSON)
     dunknown=$(env "${env_base[@]}" "$binary" daemon nonsense)
     printf '%s' "$dunknown" | python3 -c '

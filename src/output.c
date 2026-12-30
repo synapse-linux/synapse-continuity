@@ -9,6 +9,11 @@ void continuity_usage(FILE *out) {
     fputs("Usage:\n"
           "  synapse-continuity status [--format text|json]\n"
           "  synapse-continuity providers [--format text|json]\n"
+          "  synapse-continuity media players [--format text|json]\n"
+          "  synapse-continuity media command <player-id> <play|pause|play-pause|stop|next|previous> [--format text|json]\n"
+          "  synapse-continuity media command <player-id> <seek-relative|seek-to> <seconds> [--format text|json]\n"
+          "  synapse-continuity media send <--peer <id>|<host> <port>> [--crypto] [--format text|json]\n"
+          "  synapse-continuity peers media [--format text|json]\n"
           "  synapse-continuity capabilities [--format text|json]\n"
           "  synapse-continuity peers [--format text|json]\n"
           "  synapse-continuity routes [--format text|json]\n"
@@ -17,7 +22,11 @@ void continuity_usage(FILE *out) {
           "  synapse-continuity clipboard [--format text|json]\n"
           "  synapse-continuity clipboard write --in <file> --mime <mime> [--via-broker]\n"
           "  synapse-continuity clipboard read --out <file> [--mime <mime>]\n"
+          "  synapse-continuity clipboard send <--peer <id>|<host> <port>> [--mime <mime>] [--crypto] [--format text|json]\n"
           "  synapse-continuity clipboard loopback [--format text|json]\n"
+          "  synapse-continuity file send <--peer <id>|<host> <port>> --file <path> [--mime <mime>] [--crypto] [--format text|json]\n"
+          "  synapse-continuity input receive --peer <id> [--lease-ms 1000..300000]\n"
+          "  synapse-continuity input share --peer <id> --edge <left|right|top|bottom> [--lease-ms 1000..300000]\n"
           "  synapse-continuity route <plan|apply|rollback|list|scenario>\n"
           "  synapse-continuity peers|advertise --port <n>  (advertise needs a real port)\n"
           "  synapse-continuity ntransport <loopback|tcploopback|peerloop>\n"
@@ -25,6 +34,7 @@ void continuity_usage(FILE *out) {
           "  synapse-continuity ntransport send <host> <port> <file> [--mime <mime>]\n"
           "  synapse-continuity ntransport send --peer <id> --file <path> [--mime <mime>]\n"
           "  synapse-continuity messages [--format text|json]\n"
+          "  synapse-continuity message copy <token> [--format text|json]\n"
           "  synapse-continuity message dismiss <token> [--format text|json]\n"
           "  synapse-continuity message notify <token> [--format text|json]\n"
           "  synapse-continuity ntransport send --peer <id> --message --in <file>|--stdin"
@@ -34,10 +44,20 @@ void continuity_usage(FILE *out) {
           "  synapse-continuity ntransport send --peer <id> --device\n"
           "  synapse-continuity transfer pending|accept <token> [--format text|json]\n"
           "  synapse-continuity transfer save <token> --out <file> [--format text|json]\n"
+          "  synapse-continuity handoff build --app <id> --uri <uri> [--title <label>] [--ttl 30..3600]\n"
+          "  synapse-continuity handoff send <--peer <id>|<host> <port>> --app <id> --uri <uri> [--title <label>] [--ttl 30..3600] [--crypto]\n"
+          "  synapse-continuity handoff list [--format text|json]\n"
+          "  synapse-continuity handoff accept <token> [--open] [--format text|json]\n"
+          "  synapse-continuity handoff dismiss <token> [--format text|json]\n"
+          "  synapse-continuity ring arm [--duration 60..86400] [--require-verified] [--format text|json]\n"
+          "  synapse-continuity ring disarm|status|list [--format text|json]\n"
+          "  synapse-continuity ring send <--peer <id>|<host> <port>> [--note <label>] [--crypto] [--format text|json]\n"
+          "  synapse-continuity ring alert <token> [--format text|json]\n"
           "  synapse-continuity daemon <command> [<params-json>]\n"
           "  synapse-continuityd [--socket <path>] [--tcp-port <n>] [--bind 127.0.0.1] [--mdns on|off]\n"
-          "\n"
-          "Peer payloads are never placed in argv, environment variables, logs or\n"
+          "\n",
+          out);
+    fputs("Peer payloads are never placed in argv, environment variables, logs or\n"
           "status JSON. clipboard write reports success only when the compositor\n"
           "actually pulled the payload (retained). The daemon native peer listener\n"
           "exists only when --tcp-port is given. No third-party provider is mutated.\n"
@@ -271,6 +291,173 @@ int continuity_print_providers(const continuity_inventory *inventory, output_for
         const provider_status *provider = &inventory->providers[index];
         printf("%s: %s (%s)\n", provider->id, provider->state, provider->reason);
     }
+    return 0;
+}
+
+static void text_safe_value(const char *value) {
+    if (!value) return;
+    for (const unsigned char *cursor = (const unsigned char *)value; *cursor; cursor++) {
+        if (*cursor < 0x20U || *cursor == 0x7fU) fputc('?', stdout);
+        else fputc(*cursor, stdout);
+    }
+}
+
+static void json_nullable_string_field(const char *key, const char *value) {
+    synapse_json_string(stdout, key);
+    fputc(':', stdout);
+    if (value && *value) synapse_json_string(stdout, value);
+    else fputs("null", stdout);
+}
+
+static void json_nullable_bool_field(const char *key, int value) {
+    synapse_json_string(stdout, key);
+    fputc(':', stdout);
+    if (value < 0) fputs("null", stdout);
+    else fputs(value ? "true" : "false", stdout);
+}
+
+static void text_nullable_bool(const char *key, int value) {
+    printf("%s=", key);
+    if (value < 0) fputs("unknown", stdout);
+    else fputs(value ? "true" : "false", stdout);
+}
+
+static void json_media_player(const continuity_media_player *player) {
+    fputc('{', stdout);
+    json_string_field("id", player->id);
+    fputc(',', stdout);
+    json_string_field("service", player->service);
+    fputc(',', stdout);
+    json_nullable_string_field("desktopEntry", player->desktop_entry);
+    fputc(',', stdout);
+    json_nullable_string_field("playbackStatus", player->playback_status);
+    fputc(',', stdout);
+    json_nullable_string_field("title", player->title);
+    fputs(",\"artists\":[", stdout);
+    for (size_t i = 0; i < player->artist_count; i++) {
+        if (i) fputc(',', stdout);
+        synapse_json_string(stdout, player->artists[i]);
+    }
+    fputs("],", stdout);
+    json_nullable_bool_field("canControl", player->can_control);
+    fputc(',', stdout);
+    json_nullable_bool_field("canPlay", player->can_play);
+    fputc(',', stdout);
+    json_nullable_bool_field("canPause", player->can_pause);
+    fputc(',', stdout);
+    json_nullable_bool_field("canGoNext", player->can_go_next);
+    fputc(',', stdout);
+    json_nullable_bool_field("canGoPrevious", player->can_go_previous);
+    fputc(',', stdout);
+    json_nullable_bool_field("canSeek", player->can_seek);
+    fputc(',', stdout);
+    json_bool_field("metadataTruncated", player->metadata_truncated);
+    fputc('}', stdout);
+}
+
+int continuity_print_media_inventory(const continuity_media_inventory *inventory, output_format format) {
+    if (!inventory) return -1;
+    if (format == OUTPUT_JSON) {
+        fputs("{\"schema\":\"synapse.continuity.media-players/v1\",", stdout);
+        json_bool_field("available", inventory->available);
+        fputc(',', stdout);
+        json_string_field("reason", inventory->reason);
+        fprintf(stdout, ",\"count\":%zu,", inventory->count);
+        json_bool_field("truncated", inventory->truncated);
+        fprintf(stdout, ",\"omitted\":%zu,\"skipped\":%zu,\"players\":[",
+                inventory->omitted, inventory->skipped);
+        for (size_t i = 0; i < inventory->count; i++) {
+            if (i) fputc(',', stdout);
+            json_media_player(&inventory->players[i]);
+        }
+        fputs("]}\n", stdout);
+        fflush(stdout);
+        return 0;
+    }
+
+    if (!inventory->available) {
+        printf("media players unavailable: %s\n", inventory->reason);
+        return 0;
+    }
+    if (inventory->count == 0) {
+        printf("media players: none (%s)\n", inventory->reason);
+    } else {
+        printf("media players: %zu\n", inventory->count);
+        for (size_t i = 0; i < inventory->count; i++) {
+            const continuity_media_player *player = &inventory->players[i];
+            fputs("  ", stdout);
+            text_safe_value(player->id);
+            fputs(" ", stdout);
+            text_safe_value(player->service);
+            if (player->desktop_entry[0]) {
+                fputs(" (", stdout);
+                text_safe_value(player->desktop_entry);
+                fputc(')', stdout);
+            }
+            fputc('\n', stdout);
+            if (player->playback_status[0]) {
+                fputs("    playback: ", stdout);
+                text_safe_value(player->playback_status);
+                fputc('\n', stdout);
+            }
+            if (player->title[0]) {
+                fputs("    title: ", stdout);
+                text_safe_value(player->title);
+                fputc('\n', stdout);
+            }
+            if (player->artist_count) {
+                fputs("    artists: ", stdout);
+                for (size_t artist = 0; artist < player->artist_count; artist++) {
+                    if (artist) fputs(", ", stdout);
+                    text_safe_value(player->artists[artist]);
+                }
+                fputc('\n', stdout);
+            }
+            fputs("    capabilities: ", stdout);
+            text_nullable_bool("CanControl", player->can_control);
+            fputc(' ', stdout);
+            text_nullable_bool("CanPlay", player->can_play);
+            fputc(' ', stdout);
+            text_nullable_bool("CanPause", player->can_pause);
+            fputc(' ', stdout);
+            text_nullable_bool("CanGoNext", player->can_go_next);
+            fputc(' ', stdout);
+            text_nullable_bool("CanGoPrevious", player->can_go_previous);
+            fputc(' ', stdout);
+            text_nullable_bool("CanSeek", player->can_seek);
+            fputc('\n', stdout);
+            if (player->metadata_truncated) puts("    metadata truncated: true");
+        }
+    }
+    if (inventory->skipped > 0) printf("players skipped: %zu\n", inventory->skipped);
+    if (inventory->truncated)
+        printf("inventory truncated: %zu MPRIS names omitted\n", inventory->omitted);
+    return 0;
+}
+
+int continuity_print_media_command(const continuity_media_command_result *result, output_format format) {
+    if (!result) return -1;
+    if (format == OUTPUT_JSON) {
+        fputs("{\"schema\":\"synapse.continuity.media-command/v1\",", stdout);
+        json_string_field("requestId", result->request_id);
+        fputc(',', stdout);
+        json_string_field("playerId", result->player_id);
+        fputc(',', stdout);
+        json_string_field("action", result->action);
+        fputc(',', stdout);
+        json_bool_field("accepted", result->accepted);
+        fputc(',', stdout);
+        json_string_field("reason", result->reason);
+        fputs("}\n", stdout);
+        fflush(stdout);
+        return 0;
+    }
+    printf("media command %s for %s: %s (%s; request %s)\n",
+           result->action[0] ? result->action : "invalid",
+           result->player_id[0] ? result->player_id : "unknown-player",
+           result->accepted ? "accepted" : "refused",
+           result->reason[0] ? result->reason : "request-invalid",
+           result->request_id[0] ? result->request_id : "unavailable");
     return 0;
 }
 
