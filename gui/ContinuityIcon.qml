@@ -214,6 +214,34 @@ Canvas {
             ctx.lineTo(16, 16.5);
             ctx.stroke();
             ctx.strokeRect(15, 9, 6, 10);
+        } else if (kind === "os-windows") {
+            ctx.strokeRect(4, 4, 7, 7);
+            ctx.strokeRect(13, 4, 7, 7);
+            ctx.strokeRect(4, 13, 7, 7);
+            ctx.strokeRect(13, 13, 7, 7);
+        } else if (kind === "os-macos") {
+            ctx.strokeRect(9, 9, 6, 6);
+            ctx.beginPath();
+            ctx.arc(7, 7, 2.5, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(17, 7, 2.5, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(7, 17, 2.5, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(17, 17, 2.5, 0, Math.PI * 2);
+            ctx.stroke();
+        } else if (kind === "os-linux") {
+            ctx.strokeRect(3, 4.5, 18, 15);
+            ctx.beginPath();
+            ctx.moveTo(7, 9.5);
+            ctx.lineTo(10.5, 12);
+            ctx.lineTo(7, 14.5);
+            ctx.moveTo(12.5, 14.5);
+            ctx.lineTo(17, 14.5);
+            ctx.stroke();
         } else {
             // file-generic
             ctx.beginPath();

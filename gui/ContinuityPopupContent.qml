@@ -1181,6 +1181,8 @@ Item {
                                         id: provCard
                                         required property var modelData
                                         visible: provCard.modelData.id !== "macos-builtins"
+                                            || Boolean(provCard.modelData.installed)
+                                            || Boolean(provCard.modelData.ready)
                                         Layout.fillWidth: true
                                         implicitHeight: visible ? 44 : 0
                                         radius: root.pal.radius
@@ -2097,6 +2099,12 @@ Item {
                                                     iconSize: 22
                                                     strokeColor: root.pal.accent
                                                 }
+                                            }
+
+                                            ContinuityIcon {
+                                                iconName: peerRowCard.modelData.osIcon || "os-linux"
+                                                iconSize: 18
+                                                strokeColor: root.pal.muted
                                             }
 
                                             ColumnLayout {

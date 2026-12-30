@@ -2,6 +2,7 @@
 #include "theme.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -139,6 +140,34 @@ bool ContinuityTheme::parsePayload(const QByteArray &payload, Palette *out, QStr
 bool ContinuityTheme::reload() {
     QFileInfo provider(m_providerPath);
     if (!provider.isAbsolute() || !provider.isFile() || !provider.isExecutable()) {
+        /* On Windows, macOS, and non-Synapse Linux distros where /usr/bin/synapse-theme
+         * is not installed, check for a portable user theme.json (synapse.theme.current/v3)
+         * before falling back to the built-in Tokyo Night palette. */
+        if (m_providerPath == QLatin1String("/usr/bin/synapse-theme") || m_providerPath.isEmpty()) {
+            const QStringList candidates = {
+                QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) +
+                    QStringLiteral("/theme.json"),
+                QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) +
+                    QStringLiteral("/synapse/theme.json"),
+            };
+            for (const QString &cand : candidates) {
+                QFile tf(cand);
+                if (tf.exists() && tf.size() > 0 && tf.size() <= kMaxThemeBytes &&
+                    tf.open(QIODevice::ReadOnly)) {
+                    Palette parsed;
+                    QString reason;
+                    if (parsePayload(tf.readAll(), &parsed, &reason)) {
+                        m_palette = parsed;
+                        m_providerValid = true;
+                        m_reasonId = QStringLiteral("portable-theme-file");
+                        ++m_revision;
+                        emit paletteChanged();
+                        emit statusChanged();
+                        return true;
+                    }
+                }
+            }
+        }
         setFailure(QStringLiteral("provider-unavailable"));
         return false;
     }

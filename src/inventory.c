@@ -3,7 +3,9 @@
 
 #include "continuity_internal.h"
 
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -134,6 +136,50 @@ static provider_status make_provider(const char *id,
     return provider;
 }
 
+static bool user_process_running(const char *comm_expected) {
+    DIR *proc = opendir("/proc");
+    if (!proc) return false;
+    uid_t my_uid = getuid();
+    bool found = false;
+    struct dirent *ent;
+    while ((ent = readdir(proc)) != NULL) {
+        if (ent->d_name[0] < '1' || ent->d_name[0] > '9') continue;
+        char dir_path[64];
+        int dn = snprintf(dir_path, sizeof(dir_path), "/proc/%s", ent->d_name);
+        if (dn <= 0 || (size_t)dn >= sizeof(dir_path)) continue;
+        struct stat st;
+        if (stat(dir_path, &st) != 0 || st.st_uid != my_uid) continue;
+        char comm_path[80];
+        int cn = snprintf(comm_path, sizeof(comm_path), "/proc/%s/comm", ent->d_name);
+        if (cn <= 0 || (size_t)cn >= sizeof(comm_path)) continue;
+        int fd = open(comm_path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        char comm[64];
+        ssize_t r = read(fd, comm, sizeof(comm) - 1U);
+        close(fd);
+        if (r <= 0) continue;
+        comm[r] = '\0';
+        while (r > 0 && (comm[r - 1] == '\n' || comm[r - 1] == '\r')) comm[--r] = '\0';
+        if (strcmp(comm, comm_expected) == 0) {
+            found = true;
+            break;
+        }
+    }
+    closedir(proc);
+    return found;
+}
+
+static bool x11_clipboard_ready(void) {
+    const char *x11 = getenv("DISPLAY");
+    if (!x11 || !*x11 || strnlen(x11, DISPLAY_NAME_LIMIT + 1U) > DISPLAY_NAME_LIMIT) return false;
+    for (const unsigned char *c = (const unsigned char *)x11; *c; ++c) {
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') ||
+              (*c >= '0' && *c <= '9') || *c == ':' || *c == '.' || *c == '_' || *c == '-'))
+            return false;
+    }
+    return executable_in_path("xclip") || executable_in_path("xsel");
+}
+
 void continuity_inventory_probe(continuity_inventory *inventory) {
     memset(inventory, 0, sizeof(*inventory));
 
@@ -149,17 +195,23 @@ void continuity_inventory_probe(continuity_inventory *inventory) {
 
     bool deskflow_executable = executable_in_path("deskflow-core") || executable_in_path("deskflow");
     bool deskflow_active = systemd_unit_active(user_bus, "deskflow-continuous.service") ||
-                           systemd_unit_active(user_bus, "deskflow.service");
+                           systemd_unit_active(user_bus, "deskflow-core-live.service") ||
+                           systemd_unit_active(user_bus, "deskflow.service") ||
+                           user_process_running("deskflow-core") ||
+                           user_process_running("deskflow");
     inventory->providers[inventory->provider_count++] = make_provider(
         "deskflow", true, deskflow_executable || deskflow_active, deskflow_active,
         deskflow_active ? "available" : (deskflow_executable ? "installed" : "unavailable"),
         deskflow_active ? "user-service-active" : (deskflow_executable ? "user-service-inactive" : "executable-absent"));
 
     bool wayland_ready = wayland_socket_ready();
+    bool x11_ready = !wayland_ready && x11_clipboard_ready();
+    bool clip_ready = wayland_ready || x11_ready;
     inventory->providers[inventory->provider_count++] = make_provider(
-        "clipboard-wayland", true, wayland_ready, wayland_ready,
-        wayland_ready ? "available" : "unavailable",
-        wayland_ready ? "session-socket-present" : "session-socket-absent");
+        "clipboard-wayland", true, clip_ready, clip_ready,
+        clip_ready ? "available" : "unavailable",
+        wayland_ready ? "session-socket-present"
+                      : (x11_ready ? "x11-clipboard-present" : "session-socket-absent"));
 
     inventory->providers[inventory->provider_count++] = make_provider(
         "macos-builtins", true, false, false, "not-configured", "adapter-not-implemented");

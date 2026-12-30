@@ -113,7 +113,7 @@ bool isSafeBoundedText(const QString &text, int maxLen) {
 }
 
 bool isAbsoluteCleanPath(const QString &path) {
-    if (path.isEmpty() || path.size() > 2048 || !path.startsWith(QLatin1Char('/'))) {
+    if (path.isEmpty() || path.size() > 2048 || !QDir::isAbsolutePath(path)) {
         return false;
     }
     for (const QChar c : path) {
@@ -257,7 +257,7 @@ QString SynapseTouchSurfaceAdapter::defaultSavePathForTransfer(const QString &tr
         dlDir = QDir::homePath();
     }
     if (dlDir.isEmpty() || !QDir(dlDir).exists()) {
-        dlDir = QStringLiteral("/tmp");
+        dlDir = QDir::tempPath();
     }
 
     QString fname;
@@ -324,6 +324,23 @@ bool SynapseTouchSurfaceAdapter::browseDirectory(const QString &dirPath) {
 bool SynapseTouchSurfaceAdapter::browseParentDirectory() {
     if (m_browserDir.isEmpty()) return browseDirectory(QDir::homePath());
     QDir dir(m_browserDir);
+#ifdef Q_OS_WIN
+    if (dir.isRoot()) {
+        m_browserEntries.clear();
+        const QFileInfoList drives = QDir::drives();
+        for (const QFileInfo &drv : drives) {
+            QVariantMap item;
+            item.insert(QStringLiteral("name"), drv.absoluteFilePath());
+            item.insert(QStringLiteral("path"), drv.absoluteFilePath());
+            item.insert(QStringLiteral("isDir"), true);
+            item.insert(QStringLiteral("iconKind"), QStringLiteral("folder"));
+            item.insert(QStringLiteral("sizeText"), QString());
+            m_browserEntries.append(item);
+        }
+        emit browserChanged();
+        return true;
+    }
+#endif
     dir.cdUp();
     return browseDirectory(dir.absolutePath());
 }
@@ -643,10 +660,21 @@ void SynapseTouchSurfaceAdapter::rebuildPeerDevices() {
             if (memKb > 0) ramGb = static_cast<int>((memKb + 524288) / (1024 * 1024));
         }
         const QString lower = name.toLower();
+        const QString osLower = rp.value(QStringLiteral("os")).toString().toLower();
+        QString osIcon = QStringLiteral("os-linux");
+        if (osLower.contains(QLatin1String("windows")) || lower.contains(QLatin1String("windows")) ||
+            lower.contains(QLatin1String("win11")) || lower.contains(QLatin1String("win10"))) {
+            osIcon = QStringLiteral("os-windows");
+        } else if (osLower.contains(QLatin1String("macos")) || osLower.contains(QLatin1String("darwin")) ||
+                   lower.contains(QLatin1String("macbook")) || lower.contains(QLatin1String("macos")) ||
+                   lower.contains(QLatin1String("imac"))) {
+            osIcon = QStringLiteral("os-macos");
+        }
         const bool explicitDesktop = lower.contains(QLatin1String("desktop")) ||
                                      lower.contains(QLatin1String("workstation")) ||
                                      lower.contains(QLatin1String("tower")) ||
-                                     lower.contains(QLatin1String("server"));
+                                     lower.contains(QLatin1String("server")) ||
+                                     lower.contains(QLatin1String("imac"));
         const bool isLaptop = !explicitDesktop &&
                               ((batt >= 0) || lower.contains(QLatin1String("z13")) ||
                                lower.contains(QLatin1String("laptop")) ||
@@ -655,6 +683,7 @@ void SynapseTouchSurfaceAdapter::rebuildPeerDevices() {
                                lower.contains(QLatin1String("portatile")));
         dev.insert(QStringLiteral("deviceIcon"),
                    isLaptop ? QStringLiteral("device-laptop") : QStringLiteral("device-desktop"));
+        dev.insert(QStringLiteral("osIcon"), osIcon);
         dev.insert(QStringLiteral("batteryPercent"), isLaptop ? batt : -1);
         dev.insert(QStringLiteral("acOnline"), ac);
         dev.insert(QStringLiteral("ramGb"), ramGb);

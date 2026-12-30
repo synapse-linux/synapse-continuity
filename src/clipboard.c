@@ -11,6 +11,7 @@
 #include <poll.h>
 #include <sys/syscall.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -444,6 +445,255 @@ static void disconnect_all(struct wl_display *wl, struct ext_data_control_manage
     if (wl) wl_display_disconnect(wl);
 }
 
+/* ---- Universal Linux Desktop Fallback (GNOME Wayland wl-clipboard & X11 xclip/xsel) ----
+ * Activated strictly when ext-data-control-v1 and wlr-data-control-unstable-v1 are absent on a
+ * genuine live desktop session. Uses direct fork+execv pipes to/from sealed memfds (zero shell,
+ * zero payload bytes in argv/env). */
+typedef enum {
+    EXT_CLIP_NONE = 0,
+    EXT_CLIP_WL_CLIPBOARD,
+    EXT_CLIP_X11_XCLIP,
+    EXT_CLIP_X11_XSEL
+} ext_clip_kind;
+
+static bool find_allowlisted_bin(const char *name, char *out, size_t cap) {
+    static const char *const dirs[] = {"/usr/bin", "/usr/local/bin", "/bin"};
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i) {
+        int n = snprintf(out, cap, "%s/%s", dirs[i], name);
+        if (n > 0 && (size_t)n < cap) {
+            struct stat st;
+            if (stat(out, &st) == 0 && S_ISREG(st.st_mode) && access(out, X_OK) == 0)
+                return true;
+        }
+    }
+    return false;
+}
+
+static bool valid_x11_display(void) {
+    const char *x11 = getenv("DISPLAY");
+    if (!x11 || !*x11 || strnlen(x11, DISPLAY_NAME_LIMIT) >= DISPLAY_NAME_LIMIT) return false;
+    for (const unsigned char *c = (const unsigned char *)x11; *c; ++c) {
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') ||
+              (*c >= '0' && *c <= '9') || *c == ':' || *c == '.' || *c == '_' || *c == '-'))
+            return false;
+    }
+    return true;
+}
+
+static ext_clip_kind detect_ext_clip(bool saw_live_wayland_seat, const char **proto_out) {
+    char p1[128], p2[128];
+    if (saw_live_wayland_seat &&
+        find_allowlisted_bin("wl-copy", p1, sizeof(p1)) &&
+        find_allowlisted_bin("wl-paste", p2, sizeof(p2))) {
+        if (proto_out) *proto_out = "wl-clipboard";
+        return EXT_CLIP_WL_CLIPBOARD;
+    }
+    const char *wl = getenv("WAYLAND_DISPLAY");
+    if ((!wl || !*wl) && valid_x11_display()) {
+        if (find_allowlisted_bin("xclip", p1, sizeof(p1))) {
+            if (proto_out) *proto_out = "x11-xclip";
+            return EXT_CLIP_X11_XCLIP;
+        }
+        if (find_allowlisted_bin("xsel", p1, sizeof(p1))) {
+            if (proto_out) *proto_out = "x11-xsel";
+            return EXT_CLIP_X11_XSEL;
+        }
+    }
+    return EXT_CLIP_NONE;
+}
+
+static bool live_wayland_without_datacontrol(void) {
+    const char *display = getenv("WAYLAND_DISPLAY");
+    if (!display || !*display || strnlen(display, DISPLAY_NAME_LIMIT) >= DISPLAY_NAME_LIMIT)
+        return false;
+    struct wl_display *wl = wl_display_connect(display);
+    if (!wl) return false;
+    global_scan scan = {0};
+    struct wl_registry *reg = wl_display_get_registry(wl);
+    if (!reg) {
+        wl_display_disconnect(wl);
+        return false;
+    }
+    wl_registry_add_listener(reg, &registry_listener, &scan);
+    (void)wl_display_flush(wl);
+    int fd = wl_display_get_fd(wl);
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    bounded_dispatch(wl, fd, (bool (*)(void *))scan_ext_ready, &scan, 1);
+    close_display(reg, wl);
+    return (scan.seat != 0 && scan.ext_manager == 0 && scan.wlr_manager == 0);
+}
+
+static int ext_clip_write(ext_clip_kind kind, const char *proto, const char *mime,
+                          int payload_fd, uint64_t payload_len, continuity_clipboard_status *out) {
+    char bin[128];
+    const char *argv[8];
+    int k = 0;
+    if (kind == EXT_CLIP_WL_CLIPBOARD) {
+        if (!find_allowlisted_bin("wl-copy", bin, sizeof(bin))) return -1;
+        argv[k++] = bin;
+        argv[k++] = "--type";
+        argv[k++] = mime;
+    } else if (kind == EXT_CLIP_X11_XCLIP) {
+        if (!find_allowlisted_bin("xclip", bin, sizeof(bin))) return -1;
+        argv[k++] = bin;
+        argv[k++] = "-selection";
+        argv[k++] = "clipboard";
+        argv[k++] = "-t";
+        argv[k++] = mime;
+        argv[k++] = "-i";
+    } else if (kind == EXT_CLIP_X11_XSEL) {
+        if (!find_allowlisted_bin("xsel", bin, sizeof(bin))) return -1;
+        argv[k++] = bin;
+        argv[k++] = "--clipboard";
+        argv[k++] = "--input";
+    } else {
+        return -1;
+    }
+    argv[k] = NULL;
+
+    if (lseek(payload_fd, 0, SEEK_SET) < 0) return -1;
+    int pfd[2];
+    if (pipe(pfd) != 0) return -1;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(pfd[1]);
+        if (dup2(pfd[0], STDIN_FILENO) < 0) _exit(127);
+        close(pfd[0]);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            (void)dup2(devnull, STDOUT_FILENO);
+            (void)dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        execv(bin, (char *const *)argv);
+        _exit(127);
+    }
+    close(pfd[0]);
+    uint8_t buf[4096];
+    uint64_t sent = 0;
+    bool ok = true;
+    while (sent < payload_len) {
+        ssize_t r = clipboard_read_retry(payload_fd, buf, sizeof(buf));
+        if (r <= 0) { ok = false; break; }
+        if (clipboard_write_all(pfd[1], buf, (size_t)r) != 0) { ok = false; break; }
+        sent += (uint64_t)r;
+    }
+    close(pfd[1]);
+    int wstatus = 0;
+    (void)waitpid(pid, &wstatus, 0);
+    if (!ok || sent != payload_len || !WIFEXITED(wstatus) || WEXITSTATUS(wstatus) != 0) {
+        out->ready = false;
+        out->retained = false;
+        snprintf(out->protocol, sizeof(out->protocol), "%s", proto);
+        snprintf(out->reason, sizeof(out->reason), "%s", "send-failed");
+        return -1;
+    }
+    out->ready = true;
+    out->retained = true;
+    snprintf(out->protocol, sizeof(out->protocol), "%s", proto);
+    snprintf(out->reason, sizeof(out->reason), "%s", "written");
+    return 0;
+}
+
+static int ext_clip_read(ext_clip_kind kind, const char *proto, const char *mime,
+                         int *payload_fd, uint64_t *len_out, char *mime_out, size_t mime_cap,
+                         continuity_clipboard_status *out) {
+    char bin[128];
+    const char *argv[8];
+    int k = 0;
+    if (kind == EXT_CLIP_WL_CLIPBOARD) {
+        if (!find_allowlisted_bin("wl-paste", bin, sizeof(bin))) return -1;
+        argv[k++] = bin;
+        argv[k++] = "--no-newline";
+    } else if (kind == EXT_CLIP_X11_XCLIP) {
+        if (!find_allowlisted_bin("xclip", bin, sizeof(bin))) return -1;
+        argv[k++] = bin;
+        argv[k++] = "-selection";
+        argv[k++] = "clipboard";
+        argv[k++] = "-o";
+    } else if (kind == EXT_CLIP_X11_XSEL) {
+        if (!find_allowlisted_bin("xsel", bin, sizeof(bin))) return -1;
+        argv[k++] = bin;
+        argv[k++] = "--clipboard";
+        argv[k++] = "--output";
+    } else {
+        return -1;
+    }
+    argv[k] = NULL;
+
+    int mfd = memfd_create_unsealed();
+    if (mfd < 0) return -1;
+    int pfd[2];
+    if (pipe(pfd) != 0) {
+        close(mfd);
+        return -1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        close(mfd);
+        return -1;
+    }
+    if (pid == 0) {
+        close(pfd[0]);
+        if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
+        close(pfd[1]);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            (void)dup2(devnull, STDIN_FILENO);
+            (void)dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        execv(bin, (char *const *)argv);
+        _exit(127);
+    }
+    close(pfd[1]);
+    uint8_t buf[4096];
+    uint64_t total = 0;
+    bool ok = true;
+    for (;;) {
+        ssize_t r = clipboard_read_retry(pfd[0], buf, sizeof(buf));
+        if (r < 0) { ok = false; break; }
+        if (r == 0) break;
+        if (total + (uint64_t)r > CLIPBOARD_MAX_PAYLOAD ||
+            clipboard_write_all(mfd, buf, (size_t)r) != 0) {
+            ok = false;
+            break;
+        }
+        total += (uint64_t)r;
+    }
+    close(pfd[0]);
+    int wstatus = 0;
+    (void)waitpid(pid, &wstatus, 0);
+    snprintf(out->protocol, sizeof(out->protocol), "%s", proto);
+    if (!ok || !WIFEXITED(wstatus) || WEXITSTATUS(wstatus) != 0 || total == 0U) {
+        close(mfd);
+        out->ready = false;
+        snprintf(out->reason, sizeof(out->reason), "%s", total == 0U ? "empty" : "no-selection");
+        return 0;
+    }
+    if (memfd_seal(mfd) != 0) {
+        close(mfd);
+        out->ready = false;
+        snprintf(out->reason, sizeof(out->reason), "%s", "seal-failed");
+        return 0;
+    }
+    snprintf(mime_out, mime_cap, "%s", (mime && *mime) ? mime : "text/plain;charset=utf-8");
+    *payload_fd = mfd;
+    *len_out = total;
+    out->ready = true;
+    snprintf(out->reason, sizeof(out->reason), "%s", "read");
+    return 0;
+}
+
 int continuity_clipboard_probe(continuity_clipboard_status *out) {
     if (!out) return -1;
     memset(out, 0, sizeof(*out));
@@ -451,6 +701,13 @@ int continuity_clipboard_probe(continuity_clipboard_status *out) {
 
     const char *display = getenv("WAYLAND_DISPLAY");
     if (!display || !*display || strnlen(display, DISPLAY_NAME_LIMIT) >= DISPLAY_NAME_LIMIT) {
+        const char *ext_proto = NULL;
+        if (detect_ext_clip(false, &ext_proto) != EXT_CLIP_NONE) {
+            out->ready = true;
+            snprintf(out->protocol, sizeof(out->protocol), "%s", ext_proto);
+            snprintf(out->reason, sizeof(out->reason), "%s", "x11-adapter-available");
+            return 0;
+        }
         out->ready = false;
         snprintf(out->reason, sizeof(out->reason), "%s", "no-display");
         return 0;
@@ -481,7 +738,15 @@ int continuity_clipboard_probe(continuity_clipboard_status *out) {
     bounded_dispatch(wl, fd, (bool (*)(void *))scan_ext_ready, &scan, 1);
 
     if (scan.ext_manager == 0 && scan.wlr_manager == 0) {
+        bool has_seat = (scan.seat != 0);
         close_display(registry, wl);
+        const char *ext_proto = NULL;
+        if (detect_ext_clip(has_seat, &ext_proto) != EXT_CLIP_NONE) {
+            out->ready = true;
+            snprintf(out->protocol, sizeof(out->protocol), "%s", ext_proto);
+            snprintf(out->reason, sizeof(out->reason), "%s", "wl-clipboard-available");
+            return 0;
+        }
         out->ready = false;
         snprintf(out->reason, sizeof(out->reason), "%s", "no-data-control-manager");
         return 0;
@@ -545,6 +810,11 @@ int continuity_clipboard_write(const char *mime, int payload_fd, uint64_t payloa
     struct ext_data_control_device_v1 *device = NULL;
     global_scan scan;
     if (connect_and_bind(&scan, &wl, &manager, &device) != 0) {
+        const char *ext_proto = NULL;
+        ext_clip_kind ek = detect_ext_clip(live_wayland_without_datacontrol(), &ext_proto);
+        if (ek != EXT_CLIP_NONE) {
+            return ext_clip_write(ek, ext_proto, mime, payload_fd, payload_len, out);
+        }
         out->ready = false;
         snprintf(out->reason, sizeof(out->reason), "%s", "no-compositor");
         return 0;
@@ -624,6 +894,11 @@ int continuity_clipboard_read(const char *mime, int *payload_fd, uint64_t *len_o
     struct ext_data_control_device_v1 *device = NULL;
     global_scan scan;
     if (connect_and_bind(&scan, &wl, &manager, &device) != 0) {
+        const char *ext_proto = NULL;
+        ext_clip_kind ek = detect_ext_clip(live_wayland_without_datacontrol(), &ext_proto);
+        if (ek != EXT_CLIP_NONE) {
+            return ext_clip_read(ek, ext_proto, mime, payload_fd, len_out, mime_out, mime_cap, out);
+        }
         out->ready = false;
         snprintf(out->reason, sizeof(out->reason), "%s", "no-compositor");
         return 0;

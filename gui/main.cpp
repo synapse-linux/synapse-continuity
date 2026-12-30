@@ -8,13 +8,16 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QDir>
 #include <QFileInfo>
 #include <QFont>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QScreen>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
@@ -46,22 +49,43 @@ static QScreen *findTargetScreen(const QString &screenName) {
     return nullptr;
 }
 
+static QString resolveDefaultExecutable(const char *envVar, const QString &baseName,
+                                         const QString &posixFallback) {
+    const QString fromEnv = qEnvironmentVariable(envVar);
+    if (!fromEnv.isEmpty()) return fromEnv;
+
+#ifdef Q_OS_WIN
+    const QString fileName = baseName + QStringLiteral(".exe");
+#else
+    const QString fileName = baseName;
+#endif
+    const QString sibling = QDir(QCoreApplication::applicationDirPath()).filePath(fileName);
+    if (QFileInfo::exists(sibling)) return QFileInfo(sibling).absoluteFilePath();
+
+    const QString inPath = QStandardPaths::findExecutable(baseName);
+    if (!inPath.isEmpty()) return inPath;
+
+    return posixFallback;
+}
+
 int main(int argc, char *argv[]) {
     QQuickStyle::setStyle(QStringLiteral("Basic"));
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("synapse-continuity-touch"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0-alpha.1"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0-alpha.2"));
     QCoreApplication::setOrganizationName(QStringLiteral("Synapse"));
 
-    QFont uiFont(app.font());
-    uiFont.setFamily(QStringLiteral("monospace"));
+    QFont uiFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    if (uiFont.family().isEmpty()) {
+        uiFont.setFamily(QStringLiteral("monospace"));
+    }
     uiFont.setStyleHint(QFont::Monospace, QFont::PreferMatch);
     uiFont.setFixedPitch(true);
     app.setFont(uiFont);
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
-        QStringLiteral("Qt6 Graphical Surface Host for Synapse Continuity"));
+        QStringLiteral("Qt6 Cross-Platform Graphical Surface Host for Synapse Continuity"));
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -69,14 +93,16 @@ int main(int argc, char *argv[]) {
         QStringLiteral("backend"),
         QStringLiteral("Absolute path to synapse-continuity CLI binary"),
         QStringLiteral("path"),
-        qEnvironmentVariable("SYNAPSE_CONTINUITY_BIN",
-                             QStringLiteral("/usr/bin/synapse-continuity")));
+        resolveDefaultExecutable("SYNAPSE_CONTINUITY_BIN",
+                                 QStringLiteral("synapse-continuity"),
+                                 QStringLiteral("/usr/bin/synapse-continuity")));
     QCommandLineOption themeProviderOpt(
         QStringLiteral("theme-provider"),
         QStringLiteral("Absolute path to synapse-theme CLI binary"),
         QStringLiteral("path"),
-        qEnvironmentVariable("SYNAPSE_THEME_BIN",
-                             QStringLiteral("/usr/bin/synapse-theme")));
+        resolveDefaultExecutable("SYNAPSE_THEME_BIN",
+                                 QStringLiteral("synapse-theme"),
+                                 QStringLiteral("/usr/bin/synapse-theme")));
     QCommandLineOption stateDirOpt(
         QStringLiteral("state-dir"),
         QStringLiteral("Optional state directory for isolated testing"),
