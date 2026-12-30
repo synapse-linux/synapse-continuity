@@ -257,17 +257,17 @@ static void update_localized_labels(HWND hwnd) {
         L"Synapse Continuity — Client Windows 10/11 (SYC4 Cifrato)"));
 
     static const struct { int id; const wchar_t *en; const wchar_t *it; } btns[] = {
-        {ID_NAV_SHARE,       L"1. Clipboard & Files",   L"1. Appunti e File"},
-        {ID_NAV_INPUT,       L"2. Keyboard & Pointer",  L"2. Tastiera e Mouse"},
-        {ID_NAV_HANDOFF,     L"3. Activity Handoff",    L"3. Passa Link / App"},
-        {ID_NAV_MEDIA,       L"4. Media Control",       L"4. Multimedia"},
-        {ID_NAV_RING,        L"5. Device Locator",      L"5. Trova Dispositivo"},
-        {ID_NAV_DEVICES,     L"6. Devices & Keys",      L"6. Dispositivi e Chiavi"},
-        {ID_BTN_REFRESH,     L"Refresh Status",         L"Aggiorna Stato"},
-        {ID_BTN_COPY_MY_KEY, L"Copy My ID + Key",       L"Copia Mio ID + Chiave"},
-        {ID_BTN_TOGGLE_LANG, L"Language: EN -> IT",     L"Lingua: IT -> EN"},
-        {ID_BTN_SEND_CLIP,   L"Send Clipboard",         L"Invia Appunti"},
-        {ID_BTN_SEND_FILE,   L"Choose & Send File…",    L"Scegli e Invia File…"},
+        {ID_NAV_SHARE,       L"1. Clipboard && Files",   L"1. Appunti e File"},
+        {ID_NAV_INPUT,       L"2. Keyboard && Pointer",  L"2. Tastiera e Mouse"},
+        {ID_NAV_HANDOFF,     L"3. Activity Handoff",     L"3. Passa Link / App"},
+        {ID_NAV_MEDIA,       L"4. Media Control",        L"4. Multimedia"},
+        {ID_NAV_RING,        L"5. Device Locator",       L"5. Trova Dispositivo"},
+        {ID_NAV_DEVICES,     L"6. Devices && Keys",      L"6. Dispositivi e Chiavi"},
+        {ID_BTN_REFRESH,     L"Refresh Status",          L"Aggiorna Stato"},
+        {ID_BTN_COPY_MY_KEY, L"Copy My ID + Key",        L"Copia Mio ID + Chiave"},
+        {ID_BTN_TOGGLE_LANG, L"Language: EN -> IT",      L"Lingua: IT -> EN"},
+        {ID_BTN_SEND_CLIP,   L"Send Clipboard",          L"Invia Appunti"},
+        {ID_BTN_SEND_FILE,   L"Choose && Send File…",    L"Scegli e Invia File…"},
         {ID_BTN_ACCEPT_CLIP, L"Copy Incoming",          L"Copia Ricevuto"},
         {ID_BTN_SAVE_FILE,   L"Save File…",             L"Salva File…"},
         {ID_BTN_SEND_URL,    L"Send Link",              L"Passa Link"},
@@ -328,8 +328,8 @@ static void refresh_state(void) {
 
     char id_line[320];
     snprintf(id_line, sizeof(id_line),
-             trc("This Windows Node: %s  |  Fingerprint: %.26s…  |  SYC4 TCP: 52419",
-                 "Questo PC Windows: %s  |  Impronta: %.26s…  |  SYC4 TCP: 52419"),
+             trc("Node: %s  |  FP: %.20s…  |  SYC4 TCP: 52419",
+                 "Nodo: %s  |  Impronta: %.20s…  |  SYC4 TCP: 52419"),
              g_my_peer_id[0] ? g_my_peer_id : trc("initializing", "inizializzazione"),
              g_my_fp[0] ? g_my_fp : "sha256:...");
     wchar_t wid[320];
@@ -532,26 +532,26 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         add_btn(hwnd, L"", ID_BTN_COPY_MY_KEY, 16, 338, 200, 34);
         add_btn(hwnd, L"", ID_BTN_TOGGLE_LANG, 16, 378, 200, 34);
 
-        g_lbl_header = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
+        g_lbl_header = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
                                        236, 18, 690, 28, hwnd, NULL, NULL, NULL);
         SendMessageW(g_lbl_header, WM_SETFONT, (WPARAM)g_font_title, TRUE);
 
-        g_lbl_identity = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
+        g_lbl_identity = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
                                          236, 50, 690, 22, hwnd, NULL, NULL, NULL);
         SendMessageW(g_lbl_identity, WM_SETFONT, (WPARAM)g_font_mono, TRUE);
 
-        g_lbl_host = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
-                                     236, 84, 250, 22, hwnd, NULL, NULL, NULL);
+        g_lbl_host = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+                                     236, 84, 272, 22, hwnd, NULL, NULL, NULL);
         SendMessageW(g_lbl_host, WM_SETFONT, (WPARAM)g_font_ui, TRUE);
 
         g_edit_host = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"192.168.5.10",
                                       WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                                      490, 80, 180, 26, hwnd, (HMENU)ID_EDIT_PEER_HOST, NULL, NULL);
+                                      512, 80, 170, 26, hwnd, (HMENU)ID_EDIT_PEER_HOST, NULL, NULL);
         SendMessageW(g_edit_host, WM_SETFONT, (WPARAM)g_font_mono, TRUE);
 
         g_edit_port = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"52419",
                                       WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                                      680, 80, 80, 26, hwnd, (HMENU)ID_EDIT_PEER_PORT, NULL, NULL);
+                                      690, 80, 80, 26, hwnd, (HMENU)ID_EDIT_PEER_PORT, NULL, NULL);
         SendMessageW(g_edit_port, WM_SETFONT, (WPARAM)g_font_mono, TRUE);
 
         add_btn(hwnd, L"", ID_BTN_SEND_CLIP,   236, 118, 160, 34);
@@ -570,8 +570,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         add_btn(hwnd, L"", ID_BTN_ARM_RING,      426, 204, 200, 32);
         add_btn(hwnd, L"", ID_BTN_SEND_RING,     636, 204, 270, 32);
 
-        g_lbl_pair = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
-                                     236, 248, 360, 20, hwnd, NULL, NULL, NULL);
+        g_lbl_pair = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+                                     236, 248, 420, 20, hwnd, NULL, NULL, NULL);
         SendMessageW(g_lbl_pair, WM_SETFONT, (WPARAM)g_font_ui, TRUE);
 
         g_edit_pair_id = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"peer-",
@@ -593,7 +593,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                        236, 312, 670, 235, hwnd, (HMENU)ID_LIST_ITEMS, NULL, NULL);
         SendMessageW(g_list_items, WM_SETFONT, (WPARAM)g_font_mono, TRUE);
 
-        g_lbl_status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
+        g_lbl_status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
                                        16, 560, 890, 24, hwnd, NULL, NULL, NULL);
         SendMessageW(g_lbl_status, WM_SETFONT, (WPARAM)g_font_ui, TRUE);
 
