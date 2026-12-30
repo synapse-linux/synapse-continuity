@@ -394,6 +394,124 @@ private slots:
         daemon.terminate();
         daemon.waitForFinished(5000);
     }
+
+    void testReactiveWatchAndDynamicCapabilityRegistryV2() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString stateDir = tmp.filePath(QStringLiteral("reactive-state"));
+        const QString peerDir = tmp.filePath(QStringLiteral("peer-state"));
+        const QString sockPath = tmp.filePath(QStringLiteral("reactive.sock"));
+
+        // Generate identity for a remote peer so we can test dynamic capability transition
+        QByteArray peerIdJson;
+        QVERIFY(runCli(peerDir, QStringLiteral("peer-gamma0000003"),
+                       {QStringLiteral("identity"), QStringLiteral("--format"), QStringLiteral("json")},
+                       &peerIdJson));
+        const QString peerPub = QJsonDocument::fromJson(peerIdJson).object().value(QStringLiteral("pubkeyHex")).toString();
+        QVERIFY(!peerPub.isEmpty());
+
+        SynapseTouchSurfaceAdapter adapter(m_cliBin, stateDir);
+        adapter.setSocketPath(sockPath);
+        adapter.setPeerIdOverride(QStringLiteral("peer-local0000001"));
+
+        // 1. Measure legacy 15-subprocess refresh vs 1-process aggregated snapshot
+        const int beforeLegacy = adapter.processesSpawnedTotal();
+        QVERIFY(adapter.refreshLegacyMultiProcess());
+        const int legacySpawned = adapter.processesSpawnedTotal() - beforeLegacy;
+        QCOMPARE(legacySpawned, 15);
+
+        const int beforeSnapshot = adapter.processesSpawnedTotal();
+        QVERIFY(adapter.refresh());
+        const int snapshotSpawned = adapter.processesSpawnedTotal() - beforeSnapshot;
+        QCOMPARE(snapshotSpawned, 1);
+        QVERIFY(adapter.loaded());
+        QVERIFY(!adapter.snapshotStale());
+        QCOMPARE(adapter.capabilityRegistry().size(), 24);
+
+        // Before pairing any peer, CONT-01 reports userAuthorized=false / no-trusted-peer
+        auto findCap = [&](const QString &capId) -> QVariantMap {
+            for (const QVariant &v : adapter.capabilityRegistry()) {
+                const QVariantMap m = v.toMap();
+                if (m.value(QStringLiteral("id")).toString() == capId) return m;
+            }
+            return {};
+        };
+        const QVariantMap cont01Before = findCap(QStringLiteral("CONT-01"));
+        QCOMPARE(cont01Before.value(QStringLiteral("implemented")).toBool(), true);
+        QCOMPARE(cont01Before.value(QStringLiteral("compiled")).toBool(), true);
+        QCOMPARE(cont01Before.value(QStringLiteral("userAuthorized")).toBool(), false);
+        QCOMPARE(cont01Before.value(QStringLiteral("unavailableReason")).toString(),
+                 QStringLiteral("no-trusted-peers"));
+
+        // Pair peer-gamma0000003 and verify CONT-01 dynamically transitions to userAuthorized=true
+        QVERIFY(runCli(stateDir, QStringLiteral("peer-local0000001"),
+                       {QStringLiteral("trust"), QStringLiteral("add"),
+                        QStringLiteral("--peer"), QStringLiteral("peer-gamma0000003"),
+                        QStringLiteral("--pubkey"), peerPub}, nullptr, sockPath));
+        QVERIFY(adapter.refresh());
+        const QVariantMap cont01After = findCap(QStringLiteral("CONT-01"));
+        QCOMPARE(cont01After.value(QStringLiteral("userAuthorized")).toBool(), true);
+        QCOMPARE(cont01After.value(QStringLiteral("temporarilyUnavailable")).toBool(), false);
+
+        // 2. Start persistent NDJSON watch: 0 extra processes during idle & external state push
+        adapter.setSelectedPeerId(QStringLiteral("peer-gamma0000003"));
+        adapter.setDraftHandoffUri(QStringLiteral("https://synapse-linux.github.io/preserve-draft"));
+        QVERIFY(adapter.startReactiveWatch(120));
+        const int afterWatchStart = adapter.processesSpawnedTotal();
+        QTest::qWait(450);
+        QVERIFY(adapter.watchConnected());
+        QCOMPARE(adapter.processesSpawnedTotal(), afterWatchStart);
+        QVERIFY(!adapter.ringArmed());
+
+        // Mutate state externally; watch coalesces and pushes snapshot without spawning processes
+        QVERIFY(runCli(stateDir, QStringLiteral("peer-local0000001"),
+                       {QStringLiteral("ring"), QStringLiteral("arm"),
+                        QStringLiteral("--seconds"), QStringLiteral("300")}, nullptr, sockPath));
+        QTRY_VERIFY_WITH_TIMEOUT(adapter.ringArmed(), 2500);
+        QCOMPARE(adapter.processesSpawnedTotal(), afterWatchStart);
+        QCOMPARE(adapter.selectedPeerId(), QStringLiteral("peer-gamma0000003"));
+        QCOMPARE(adapter.draftHandoffUri(), QStringLiteral("https://synapse-linux.github.io/preserve-draft"));
+
+        adapter.stopReactiveWatch();
+        QVERIFY(!adapter.watchConnected());
+
+        // 3a. Initial failure before any snapshot loads: loaded=false, diagnostic error set
+        SynapseTouchSurfaceAdapter failing(QStringLiteral("/nonexistent/synapse-continuity"), stateDir);
+        QVERIFY(!failing.refresh());
+        QVERIFY(!failing.loaded());
+        QCOMPARE(failing.lastError(), QStringLiteral("backend-binary-unavailable"));
+
+        // 3b. Transient backend failure after valid load: snapshotStale=true while preserving last-known-good state
+        const QString flakyScript = tmp.filePath(QStringLiteral("flaky-backend.sh"));
+        const QString flagFile = tmp.filePath(QStringLiteral("fail-next.flag"));
+        {
+            QFile sf(flakyScript);
+            QVERIFY(sf.open(QIODevice::WriteOnly));
+            sf.write(QStringLiteral("#!/bin/sh\nif [ -f \"%1\" ]; then exit 2; fi\nexec \"%2\" \"$@\"\n")
+                         .arg(flagFile, m_cliBin)
+                         .toUtf8());
+            sf.close();
+            QVERIFY(QFile::setPermissions(flakyScript,
+                                          QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        }
+        SynapseTouchSurfaceAdapter resilient(flakyScript, stateDir);
+        resilient.setSocketPath(sockPath);
+        resilient.setPeerIdOverride(QStringLiteral("peer-local0000001"));
+        QVERIFY(resilient.refresh());
+        QVERIFY(resilient.loaded());
+        QVERIFY(!resilient.snapshotStale());
+        QVERIFY(resilient.ringArmed());
+        {
+            QFile ff(flagFile);
+            QVERIFY(ff.open(QIODevice::WriteOnly));
+            ff.write("1\n");
+        }
+        QVERIFY(!resilient.refresh());
+        QVERIFY(resilient.loaded());
+        QVERIFY(resilient.snapshotStale());
+        QVERIFY(resilient.snapshotAgeMs() >= 0);
+        QVERIFY(resilient.ringArmed());
+    }
 };
 
 QTEST_MAIN(TestTouchSurfaceAdapter)

@@ -16,7 +16,7 @@
 namespace {
 
 constexpr int kBackendTimeoutMs = 5000;
-constexpr qint64 kMaxJsonBytes = 256 * 1024;
+constexpr qint64 kMaxJsonBytes = 1024 * 1024;
 constexpr qint64 kMaxTransferBytes = 8 * 1024 * 1024;
 
 bool isValidPowerState(const QString &s) {
@@ -458,7 +458,8 @@ void SynapseTouchSurfaceAdapter::setConfirmationDetail(const QString &detail) {
 }
 
 bool SynapseTouchSurfaceAdapter::runBackendJson(const QStringList &args, QVariantMap *outObj,
-                                                const QByteArray &stdinBytes) {
+                                                const QByteArray &stdinBytes,
+                                                QByteArray *stderrOut) {
     if (!outObj) return false;
     outObj->clear();
 
@@ -481,6 +482,8 @@ bool SynapseTouchSurfaceAdapter::runBackendJson(const QStringList &args, QVarian
         env.insert(QStringLiteral("SYNAPSE_CONTINUITY_PEER_ID"), m_peerIdOverride);
     }
     proc.setProcessEnvironment(env);
+    ++m_processesSpawnedTotal;
+    emit telemetryChanged();
     proc.start(m_backendBinary, args,
                stdinBytes.isEmpty() ? QIODevice::ReadOnly : QIODevice::ReadWrite);
     if (!proc.waitForStarted(kBackendTimeoutMs)) {
@@ -499,6 +502,8 @@ bool SynapseTouchSurfaceAdapter::runBackendJson(const QStringList &args, QVarian
     }
 
     const QByteArray raw = proc.readAllStandardOutput();
+    const QByteArray errRaw = proc.readAllStandardError();
+    if (stderrOut) *stderrOut = errRaw;
     if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
         setError(QStringLiteral("backend-rejected"));
         return false;
@@ -941,18 +946,324 @@ bool SynapseTouchSurfaceAdapter::refreshSuite() {
     return true;
 }
 
-bool SynapseTouchSurfaceAdapter::refresh() {
+bool SynapseTouchSurfaceAdapter::applyAggregatedSnapshot(const QVariantMap &snap) {
+    if (snap.value(QStringLiteral("schema")).toString() !=
+        QLatin1String("synapse.continuity.snapshot/v1")) {
+        return false;
+    }
+
+    const QVariantMap dispDoc = snap.value(QStringLiteral("display")).toMap();
+    if (dispDoc.value(QStringLiteral("schema")).toString() !=
+        QLatin1String("synapse.continuity.touch-display/v1")) {
+        return false;
+    }
+    applyDisplayStatus(dispDoc);
+
+    const QVariantMap catDoc = snap.value(QStringLiteral("dashboards")).toMap();
+    if (!catDoc.isEmpty()) {
+        m_manualPin = catDoc.value(QStringLiteral("manualPin")).toBool();
+        m_profiles = catDoc.value(QStringLiteral("profiles")).toList();
+    }
+    const QVariantMap resDoc = snap.value(QStringLiteral("dashboardResolve")).toMap();
+    if (!resDoc.isEmpty()) {
+        m_resolveReason = resDoc.value(QStringLiteral("reason")).toString();
+        const bool matched = resDoc.value(QStringLiteral("matched")).toBool();
+        m_activeProfileId = matched ? resDoc.value(QStringLiteral("profileId")).toString() : QString();
+        loadActiveProfileWidgets(m_activeProfileId);
+    }
+    emit dashboardChanged();
+
+    const QVariantMap idDoc = snap.value(QStringLiteral("identity")).toMap();
+    if (!idDoc.isEmpty()) {
+        m_localPeerId = idDoc.value(QStringLiteral("peerId")).toString();
+        m_localFingerprint = idDoc.value(QStringLiteral("fingerprint")).toString();
+    }
+
+    QVariantMap devDoc = snap.value(QStringLiteral("device")).toMap();
+    if (!devDoc.isEmpty()) {
+        const qint64 memKb = devDoc.value(QStringLiteral("memTotalKb")).toLongLong();
+        if (memKb > 0) {
+            devDoc.insert(QStringLiteral("ramGb"),
+                          static_cast<int>((memKb + 524288) / (1024 * 1024)));
+        }
+        const QVariant bv = devDoc.value(QStringLiteral("batteryPercent"));
+        const bool isLaptop = (!bv.isNull() && bv.isValid() && bv.toInt() >= 0);
+        devDoc.insert(QStringLiteral("deviceIcon"),
+                      isLaptop ? QStringLiteral("device-laptop") : QStringLiteral("device-desktop"));
+        m_localDevice = devDoc;
+    }
+
+    const QVariantMap provDoc = snap.value(QStringLiteral("providers")).toMap();
+    if (!provDoc.isEmpty()) {
+        m_providers = provDoc.value(QStringLiteral("providers")).toList();
+    }
+
+    const QVariantMap trustDoc = snap.value(QStringLiteral("trust")).toMap();
+    m_trustedPeers = trustDoc.value(QStringLiteral("peers")).toList();
+
+    m_remotePeers.clear();
+    m_verifiedPeerCount = 0;
+    const QVariantMap peersDoc = snap.value(QStringLiteral("peersStatus")).toMap();
+    for (const QVariant &v : peersDoc.value(QStringLiteral("reports")).toList()) {
+        const QVariantMap p = v.toMap();
+        m_remotePeers.append(p);
+        if (p.value(QStringLiteral("originProven")).toBool() &&
+            p.value(QStringLiteral("trust")).toString() == QLatin1String("verified")) {
+            ++m_verifiedPeerCount;
+        }
+    }
+
+    rebuildPeerDevices();
+    /* Preserve existing user selection across updates; only auto-select when empty! */
+    if (m_selectedPeerId.isEmpty() && !m_peerDevices.isEmpty()) {
+        m_selectedPeerId = m_peerDevices.first().toMap().value(QStringLiteral("peerId")).toString();
+        emit selectionChanged();
+    }
+
+    m_pendingTransfers.clear();
+    const QVariantMap trxDoc = snap.value(QStringLiteral("transfers")).toMap();
+    for (const QVariant &v : trxDoc.value(QStringLiteral("transfers")).toList()) {
+        QVariantMap t = v.toMap();
+        t.insert(QStringLiteral("peerName"),
+                 peerDisplayName(t.value(QStringLiteral("peer")).toString()));
+        t.insert(QStringLiteral("sizeText"),
+                 formatBytes(t.value(QStringLiteral("bytes")).toLongLong()));
+        t.insert(QStringLiteral("iconKind"),
+                 fileIconKind(t.value(QStringLiteral("fileName")).toString(),
+                              t.value(QStringLiteral("mime")).toString(), false));
+        m_pendingTransfers.append(t);
+    }
+
+    m_inboxMessages.clear();
+    const QVariantMap msgDoc = snap.value(QStringLiteral("messages")).toMap();
+    for (const QVariant &v : msgDoc.value(QStringLiteral("messages")).toList()) {
+        QVariantMap m = v.toMap();
+        m.insert(QStringLiteral("peerName"),
+                 peerDisplayName(m.value(QStringLiteral("peer")).toString()));
+        m_inboxMessages.append(m);
+    }
+    emit fleetChanged();
+
+    m_handoffOffers.clear();
+    const QVariantMap handoffDoc = snap.value(QStringLiteral("handoffs")).toMap();
+    for (const QVariant &v : handoffDoc.value(QStringLiteral("handoffs")).toList()) {
+        QVariantMap h = v.toMap();
+        h.insert(QStringLiteral("peerName"),
+                 peerDisplayName(h.value(QStringLiteral("peer")).toString()));
+        m_handoffOffers.append(h);
+    }
+
+    m_peerMediaReports.clear();
+    const QVariantMap pmediaDoc = snap.value(QStringLiteral("peerMedia")).toMap();
+    for (const QVariant &v : pmediaDoc.value(QStringLiteral("reports")).toList()) {
+        QVariantMap r = v.toMap();
+        r.insert(QStringLiteral("peerName"),
+                 peerDisplayName(r.value(QStringLiteral("peer")).toString()));
+        const QVariantList players = r.value(QStringLiteral("players")).toList();
+        if (!players.isEmpty()) {
+            const QVariantMap fp = players.first().toMap();
+            r.insert(QStringLiteral("primaryTitle"),
+                     fp.value(QStringLiteral("title")).toString());
+            r.insert(QStringLiteral("primaryArtist"),
+                     fp.value(QStringLiteral("artist")).toString());
+            r.insert(QStringLiteral("primaryStatus"),
+                     fp.value(QStringLiteral("playbackStatus")).toString());
+        }
+        m_peerMediaReports.append(r);
+    }
+
+    const QVariantMap ringStatDoc = snap.value(QStringLiteral("ringStatus")).toMap();
+    if (!ringStatDoc.isEmpty()) {
+        m_ringArmed = ringStatDoc.value(QStringLiteral("armed")).toBool();
+        m_ringRequireVerified = ringStatDoc.value(QStringLiteral("requireVerified")).toBool();
+        m_ringExpiresAt = ringStatDoc.value(QStringLiteral("expiresAt"),
+                          ringStatDoc.value(QStringLiteral("armedUntil"))).toLongLong();
+    }
+
+    m_ringEvents.clear();
+    const QVariantMap ringListDoc = snap.value(QStringLiteral("rings")).toMap();
+    for (const QVariant &v : ringListDoc.value(QStringLiteral("events")).toList()) {
+        QVariantMap ev = v.toMap();
+        ev.insert(QStringLiteral("peerName"),
+                  peerDisplayName(ev.value(QStringLiteral("peer")).toString()));
+        m_ringEvents.append(ev);
+    }
+
+    const QVariantMap localMediaDoc = snap.value(QStringLiteral("localMedia")).toMap();
+    if (!localMediaDoc.isEmpty()) {
+        m_localMediaPlayers = localMediaDoc.value(QStringLiteral("players")).toList();
+    }
+    emit suiteChanged();
+
+    const QVariantMap capDoc = snap.value(QStringLiteral("capabilityRegistry")).toMap();
+    if (capDoc.value(QStringLiteral("schema")).toString() ==
+        QLatin1String("synapse.continuity.capabilities/v2")) {
+        m_capabilityRegistry = capDoc.value(QStringLiteral("capabilities")).toList();
+        m_capabilitySummary = capDoc.value(QStringLiteral("summary")).toMap();
+        emit capabilitiesChanged();
+    }
+
+    m_lastSnapshotEpochMs = snap.value(QStringLiteral("generatedAtMs")).toLongLong();
+    m_snapshotClock.restart();
+    m_snapshotStale = false;
+    setError(QString());
+    emit telemetryChanged();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::refreshLegacyMultiProcess() {
     QVariantMap statusDoc;
     if (!runBackendJson({QStringLiteral("display"), QStringLiteral("status"),
                          QStringLiteral("--format"), QStringLiteral("json")},
                         &statusDoc)) {
+        if (m_loaded) {
+            m_snapshotStale = true;
+            emit telemetryChanged();
+        }
+        return false;
+    }
+    if (statusDoc.value(QStringLiteral("schema")).toString() !=
+        QLatin1String("synapse.continuity.touch-display/v1")) {
+        setError(QStringLiteral("backend-schema-incompatible"));
         return false;
     }
     applyDisplayStatus(statusDoc);
     refreshDashboards(m_lastProcess, m_lastWindowTitle);
     refreshFleet();
     refreshSuite();
+    m_snapshotClock.restart();
+    m_snapshotStale = false;
+    emit telemetryChanged();
     return true;
+}
+
+bool SynapseTouchSurfaceAdapter::refresh() {
+    if (m_watchProc && m_watchProc->state() == QProcess::Running) {
+        m_watchProc->write("refresh\n");
+        if (m_watchProc->waitForReadyRead(1500)) {
+            onWatchReadyRead();
+            return m_loaded;
+        }
+    }
+
+    QStringList snapArgs = {QStringLiteral("snapshot"), QStringLiteral("--format"),
+                            QStringLiteral("json")};
+    if (!m_lastProcess.isEmpty()) {
+        snapArgs << QStringLiteral("--process") << m_lastProcess;
+    }
+    if (!m_lastWindowTitle.isEmpty()) {
+        snapArgs << QStringLiteral("--title") << m_lastWindowTitle;
+    }
+    if (!m_selectedPeerId.isEmpty()) {
+        snapArgs << QStringLiteral("--peer") << m_selectedPeerId;
+    }
+
+    QVariantMap snapDoc;
+    QByteArray errBytes;
+    if (runBackendJson(snapArgs, &snapDoc, QByteArray(), &errBytes)) {
+        if (applyAggregatedSnapshot(snapDoc)) {
+            return true;
+        }
+        setError(QStringLiteral("backend-schema-incompatible"));
+        if (m_loaded) {
+            m_snapshotStale = true;
+            emit telemetryChanged();
+        }
+        return false;
+    }
+
+    if (errBytes.contains("unknown read-only command") ||
+        errBytes.contains("unknown-command")) {
+        return refreshLegacyMultiProcess();
+    }
+    if (m_loaded) {
+        m_snapshotStale = true;
+        emit telemetryChanged();
+    }
+    return false;
+}
+
+void SynapseTouchSurfaceAdapter::onWatchReadyRead() {
+    if (!m_watchProc) return;
+    m_watchBuffer.append(m_watchProc->readAllStandardOutput());
+    int nl = -1;
+    while ((nl = m_watchBuffer.indexOf('\n')) >= 0) {
+        const QByteArray line = m_watchBuffer.left(nl).trimmed();
+        m_watchBuffer.remove(0, nl + 1);
+        if (line.isEmpty() || !line.startsWith('{')) continue;
+        QJsonParseError jerr;
+        const QJsonDocument doc = QJsonDocument::fromJson(line, &jerr);
+        if (jerr.error != QJsonParseError::NoError || !doc.isObject()) continue;
+        const QVariantMap obj = doc.object().toVariantMap();
+        const QString schema = obj.value(QStringLiteral("schema")).toString();
+        if (schema == QLatin1String("synapse.continuity.snapshot/v1")) {
+            applyAggregatedSnapshot(obj);
+        } else if (schema == QLatin1String("synapse.continuity.watch-heartbeat/v1")) {
+            m_snapshotStale = false;
+            emit telemetryChanged();
+        }
+    }
+}
+
+bool SynapseTouchSurfaceAdapter::startReactiveWatch(int intervalMs) {
+    stopReactiveWatch();
+    QFileInfo binInfo(m_backendBinary);
+    if (!binInfo.isAbsolute() || !binInfo.isFile() || !binInfo.isExecutable()) {
+        setError(QStringLiteral("backend-binary-unavailable"));
+        return false;
+    }
+    const int boundedIv = qBound(150, intervalMs, 5000);
+    m_watchProc = new QProcess(this);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+    if (!m_stateDir.isEmpty()) env.insert(QStringLiteral("SYNAPSE_CONTINUITY_STATE_DIR"), m_stateDir);
+    if (!m_socketPath.isEmpty()) env.insert(QStringLiteral("SYNAPSE_CONTINUITY_SOCKET"), m_socketPath);
+    if (!m_peerIdOverride.isEmpty()) env.insert(QStringLiteral("SYNAPSE_CONTINUITY_PEER_ID"), m_peerIdOverride);
+    m_watchProc->setProcessEnvironment(env);
+
+    connect(m_watchProc, &QProcess::readyReadStandardOutput,
+            this, &SynapseTouchSurfaceAdapter::onWatchReadyRead);
+    connect(m_watchProc, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
+        if (m_loaded) m_snapshotStale = true;
+        emit telemetryChanged();
+    });
+
+    QStringList args = {QStringLiteral("watch"),
+                        QStringLiteral("--interval-ms"), QString::number(boundedIv),
+                        QStringLiteral("--format"), QStringLiteral("json")};
+    if (!m_lastProcess.isEmpty()) args << QStringLiteral("--process") << m_lastProcess;
+    if (!m_lastWindowTitle.isEmpty()) args << QStringLiteral("--title") << m_lastWindowTitle;
+    if (!m_selectedPeerId.isEmpty()) args << QStringLiteral("--peer") << m_selectedPeerId;
+
+    ++m_processesSpawnedTotal;
+    m_watchBuffer.clear();
+    m_watchProc->start(m_backendBinary, args, QIODevice::ReadWrite);
+    if (!m_watchProc->waitForStarted(2000)) {
+        stopReactiveWatch();
+        return false;
+    }
+    emit telemetryChanged();
+    return true;
+}
+
+void SynapseTouchSurfaceAdapter::stopReactiveWatch() {
+    if (!m_watchProc) return;
+    disconnect(m_watchProc, nullptr, this, nullptr);
+    if (m_watchProc->state() != QProcess::NotRunning) {
+        m_watchProc->write("quit\n");
+        m_watchProc->closeWriteChannel();
+        if (!m_watchProc->waitForFinished(800)) {
+            m_watchProc->terminate();
+            if (!m_watchProc->waitForFinished(500)) {
+                m_watchProc->kill();
+                m_watchProc->waitForFinished(200);
+            }
+        }
+    }
+    m_watchProc->deleteLater();
+    m_watchProc = nullptr;
+    m_watchBuffer.clear();
+    emit telemetryChanged();
 }
 
 bool SynapseTouchSurfaceAdapter::setPowerState(const QString &state, int brightness) {

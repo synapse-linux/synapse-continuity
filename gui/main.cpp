@@ -255,13 +255,19 @@ int main(int argc, char *argv[]) {
     bool okPoll = false;
     int pollMs = parser.value(pollOpt).toInt(&okPoll);
     if (okPoll && pollMs > 0) {
-        if (pollMs < 500) pollMs = 500;
-        if (pollMs > 60000) pollMs = 60000;
-        auto *timer = new QTimer(&app);
-        timer->setInterval(pollMs);
-        QObject::connect(timer, &QTimer::timeout, &adapter, &SynapseTouchSurfaceAdapter::refresh);
-        timer->start();
+        /* M03: Prefer persistent non-blocking NDJSON watch stream (0 child processes/min idle);
+         * fall back to single-snapshot QTimer only if persistent watcher fails to start. */
+        if (!adapter.startReactiveWatch(qBound(250, pollMs, 5000))) {
+            if (pollMs < 500) pollMs = 500;
+            if (pollMs > 60000) pollMs = 60000;
+            auto *timer = new QTimer(&app);
+            timer->setInterval(pollMs);
+            QObject::connect(timer, &QTimer::timeout, &adapter, &SynapseTouchSurfaceAdapter::refresh);
+            timer->start();
+        }
     }
+    QObject::connect(&app, &QCoreApplication::aboutToQuit,
+                     &adapter, &SynapseTouchSurfaceAdapter::stopReactiveWatch);
 
     return app.exec();
 }

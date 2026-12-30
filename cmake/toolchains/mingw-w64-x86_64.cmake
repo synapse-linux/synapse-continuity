@@ -11,6 +11,7 @@ if(NOT DEFINED MINGW_SYSROOT)
         set(MINGW_SYSROOT "/usr/x86_64-w64-mingw32")
     endif()
 endif()
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES MINGW_SYSROOT)
 
 find_program(_SC_MINGW_GCC NAMES x86_64-w64-mingw32-gcc)
 if(_SC_MINGW_GCC)

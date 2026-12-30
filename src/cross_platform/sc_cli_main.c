@@ -3,6 +3,7 @@
 // for Windows 10/11, macOS, and Universal Linux. Consumed identically by the Qt6 QML
 // graphical surfaces and the standalone Win32 native GUI.
 
+#include "capability_registry.h"
 #include "sc_crypto.h"
 #include "sc_json.h"
 #include "sc_platform.h"
@@ -12,6 +13,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#if defined(_WIN32)
+#include <io.h>
+#include <windows.h>
+#else
+#include <poll.h>
+#include <signal.h>
+#include <time.h>
+#include <unistd.h>
+#endif
 
 static int print_err(bool as_json, const char *err_code) {
     if (as_json) {
@@ -174,9 +185,314 @@ static void print_json_and_free(sc_json *doc) {
     }
 }
 
+static int sc_cli_dispatch(int argc, char **argv);
+
+static uint64_t sc_now_epoch_ms(void) {
+#if defined(_WIN32)
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t ticks = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
+    const uint64_t EPOCH_DIFF = 116444736000000000ULL;
+    return ticks > EPOCH_DIFF ? (ticks - EPOCH_DIFF) / 10000ULL : sc_now_epoch() * 1000ULL;
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0 && ts.tv_sec > 0) {
+        return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+    }
+    return sc_now_epoch() * 1000ULL;
+#endif
+}
+
+static void sc_sleep_ms(unsigned ms) {
+#if defined(_WIN32)
+    Sleep(ms);
+#else
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ms / 1000U);
+    ts.tv_nsec = (long)(ms % 1000U) * 1000000L;
+    nanosleep(&ts, NULL);
+#endif
+}
+
+static int sc_emit_capabilities_v2(const char *state_dir, const char *selected_peer, bool as_text) {
+    sc_identity id;
+    bool has_id = sc_load_or_create_identity(state_dir, &id);
+    sc_secure_zero(&id, sizeof(id));
+
+    char proto[32] = {0}, reason[48] = {0};
+    bool clip_ok = sc_clipboard_probe(proto, sizeof(proto), reason, sizeof(reason));
+
+    sc_provider_info provs[4];
+    size_t pn = sc_probe_providers(provs);
+    bool input_ok = false;
+    for (size_t i = 0; i < pn; ++i) {
+        if (strcmp(provs[i].id, "deskflow") == 0 && provs[i].installed) input_ok = true;
+    }
+
+    size_t trusted_count = 0U;
+    bool sel_trusted = false;
+    sc_json *tr = load_store(state_dir, "trusted-peers.json", "synapse.continuity.trust-store/v1");
+    const sc_json *peers = tr ? sc_json_object_get(tr, "peers") : NULL;
+    for (size_t i = 0; i < sc_json_array_len(peers); ++i) {
+        const sc_json *p = sc_json_array_at(peers, i);
+        if (!sc_json_obj_bool(p, "revoked", false)) {
+            ++trusted_count;
+            if (selected_peer && selected_peer[0] &&
+                strcmp(sc_json_obj_str(p, "peerId", ""), selected_peer) == 0) {
+                sel_trusted = true;
+            }
+        }
+    }
+    sc_json_free(tr);
+
+    char sel_os[64] = {0};
+    if (selected_peer && selected_peer[0]) {
+        sc_json *st = load_store(state_dir, "state.json", "synapse.continuity.state/v1");
+        const sc_json *ps = st ? sc_json_object_get(st, "peerStatus") : NULL;
+        for (size_t i = 0; i < sc_json_array_len(ps); ++i) {
+            const sc_json *r = sc_json_array_at(ps, i);
+            if (strcmp(sc_json_obj_str(r, "peer", ""), selected_peer) == 0) {
+                snprintf(sel_os, sizeof(sel_os), "%s", sc_json_obj_str(r, "os", ""));
+                break;
+            }
+        }
+        sc_json_free(st);
+    }
+
+    sc_json *rs = load_store(state_dir, "find-ring.json", "synapse.continuity.ring-store/v1");
+    bool ring_armed = rs && sc_json_obj_bool(rs, "armed", false) &&
+                      (uint64_t)sc_json_obj_int(rs, "armedUntil", 0) > sc_now_epoch();
+    sc_json_free(rs);
+
+    sc_json *td = load_store(state_dir, "touch-display.json", "synapse.continuity.touch-display/v1");
+    bool touch_cfg = td && sc_json_obj_bool(td, "configured", false);
+    sc_json_free(td);
+
+#if defined(_WIN32)
+    const char *plat = "windows";
+#elif defined(__APPLE__)
+    const char *plat = "macos";
+#else
+    const char *plat = "linux-other";
+#endif
+
+    continuity_capability_probe probe = {
+        .platform_id = plat,
+        .has_crypto_identity = has_id,
+        .trusted_peer_count = trusted_count,
+        .clipboard_ready = clip_ok,
+        .input_ready = input_ok,
+        .media_ready = true,
+        .touch_display_configured = touch_cfg,
+        .ring_armed = ring_armed,
+        .input_session_active = false,
+        .touch_lease_active = false,
+        .clipboard_sync_active = false,
+        .selected_peer_id = selected_peer,
+        .selected_peer_trusted = sel_trusted,
+        .selected_peer_os = sel_os,
+    };
+    continuity_capability_entry entries[CONTINUITY_REGISTRY_COUNT];
+    size_t cnt = continuity_capability_registry_evaluate(&probe, entries);
+    if (as_text) {
+        return continuity_capability_registry_write_text(stdout, &probe, entries, cnt) == 0 ? 0 : 1;
+    }
+    return continuity_capability_registry_write_json(stdout, &probe, entries, cnt) == 0 ? 0 : 1;
+}
+
+static char *sc_capture_subcmd_json(const char *state_dir, int sub_argc, char **sub_argv) {
+    char cap_path[SC_PATH_MAX];
+    snprintf(cap_path, sizeof(cap_path), "%s/.snap-cap-%u.tmp", state_dir, (unsigned)sc_process_id());
+    fflush(stdout);
+    FILE *fp = fopen(cap_path, "w+b");
+    if (!fp) return NULL;
+#if defined(_WIN32)
+    int out_no = _fileno(stdout);
+    int saved = _dup(out_no);
+    if (saved < 0 || _dup2(_fileno(fp), out_no) < 0) {
+        if (saved >= 0) _close(saved);
+        fclose(fp);
+        (void)remove(cap_path);
+        return NULL;
+    }
+    int rc = sc_cli_dispatch(sub_argc, sub_argv);
+    fflush(stdout);
+    (void)_dup2(saved, out_no);
+    _close(saved);
+#else
+    int out_no = fileno(stdout);
+    int saved = dup(out_no);
+    if (saved < 0 || dup2(fileno(fp), out_no) < 0) {
+        if (saved >= 0) close(saved);
+        fclose(fp);
+        (void)remove(cap_path);
+        return NULL;
+    }
+    int rc = sc_cli_dispatch(sub_argc, sub_argv);
+    fflush(stdout);
+    (void)dup2(saved, out_no);
+    close(saved);
+#endif
+    if (rc != 0 || fseek(fp, 0L, SEEK_END) != 0) {
+        fclose(fp);
+        (void)remove(cap_path);
+        return NULL;
+    }
+    long sz = ftell(fp);
+    if (sz <= 0 || sz > 256 * 1024 || fseek(fp, 0L, SEEK_SET) != 0) {
+        fclose(fp);
+        (void)remove(cap_path);
+        return NULL;
+    }
+    char *buf = (char *)malloc((size_t)sz + 1U);
+    if (!buf) {
+        fclose(fp);
+        (void)remove(cap_path);
+        return NULL;
+    }
+    size_t got = fread(buf, 1U, (size_t)sz, fp);
+    fclose(fp);
+    (void)remove(cap_path);
+    while (got > 0U && (buf[got - 1U] == '\n' || buf[got - 1U] == '\r' || buf[got - 1U] == ' ')) {
+        --got;
+    }
+    buf[got] = '\0';
+    if (got < 2U || buf[0] != '{') {
+        free(buf);
+        return NULL;
+    }
+    return buf;
+}
+
+static void sc_emit_snap_kv(const char *state_dir, const char *key,
+                            int sub_argc, char **sub_argv, bool comma) {
+    if (comma) putchar(',');
+    sc_json_fprint_escaped(stdout, key);
+    putchar(':');
+    char *raw = sc_capture_subcmd_json(state_dir, sub_argc, sub_argv);
+    if (raw) {
+        fputs(raw, stdout);
+        free(raw);
+    } else {
+        fputs("null", stdout);
+    }
+}
+
+static void sc_emit_snapshot(const char *state_dir, uint64_t seq,
+                             const char *proc_name, const char *win_title,
+                             const char *sel_peer) {
+    (void)sc_mkdir_private_p(state_dir);
+    printf("{\"schema\":\"synapse.continuity.snapshot/v1\",\"seq\":%" PRIu64
+           ",\"generatedAtMs\":%" PRIu64 ",",
+           seq, sc_now_epoch_ms());
+
+    char *a_disp[] = {"synapse-continuity", "display", "status", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "display", 5, a_disp, false);
+
+    char *a_dash[] = {"synapse-continuity", "display", "dashboard", "list", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "dashboards", 6, a_dash, true);
+
+    char *a_res[10];
+    int n_res = 0;
+    a_res[n_res++] = "synapse-continuity";
+    a_res[n_res++] = "display";
+    a_res[n_res++] = "dashboard";
+    a_res[n_res++] = "resolve";
+    if (proc_name && proc_name[0]) { a_res[n_res++] = "--process"; a_res[n_res++] = (char *)proc_name; }
+    if (win_title && win_title[0]) { a_res[n_res++] = "--title"; a_res[n_res++] = (char *)win_title; }
+    a_res[n_res++] = "--format";
+    a_res[n_res++] = "json";
+    sc_emit_snap_kv(state_dir, "dashboardResolve", n_res, a_res, true);
+
+    char *a_id[] = {"synapse-continuity", "identity", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "identity", 4, a_id, true);
+
+    char *a_dev[] = {"synapse-continuity", "device", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "device", 4, a_dev, true);
+
+    char *a_prov[] = {"synapse-continuity", "providers", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "providers", 4, a_prov, true);
+
+    char *a_tr[] = {"synapse-continuity", "trust", "list", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "trust", 5, a_tr, true);
+
+    char *a_ps[] = {"synapse-continuity", "peers", "status", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "peersStatus", 5, a_ps, true);
+
+    char *a_pend[] = {"synapse-continuity", "transfer", "pending", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "transfers", 5, a_pend, true);
+
+    char *a_msg[] = {"synapse-continuity", "messages", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "messages", 4, a_msg, true);
+
+    char *a_ho[] = {"synapse-continuity", "handoff", "list", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "handoffs", 5, a_ho, true);
+
+    char *a_pm[] = {"synapse-continuity", "peers", "media", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "peerMedia", 5, a_pm, true);
+
+    char *a_rs[] = {"synapse-continuity", "ring", "status", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "ringStatus", 5, a_rs, true);
+
+    char *a_rl[] = {"synapse-continuity", "ring", "list", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "rings", 5, a_rl, true);
+
+    char *a_lm[] = {"synapse-continuity", "media", "players", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "localMedia", 5, a_lm, true);
+
+    char *a_cap[8];
+    int n_cap = 0;
+    a_cap[n_cap++] = "synapse-continuity";
+    a_cap[n_cap++] = "capabilities";
+    a_cap[n_cap++] = "registry";
+    if (sel_peer && sel_peer[0]) { a_cap[n_cap++] = "--peer"; a_cap[n_cap++] = (char *)sel_peer; }
+    a_cap[n_cap++] = "--format";
+    a_cap[n_cap++] = "json";
+    sc_emit_snap_kv(state_dir, "capabilityRegistry", n_cap, a_cap, true);
+
+    fputs("}\n", stdout);
+    fflush(stdout);
+}
+
+static uint64_t sc_hash_state_files(const char *state_dir) {
+    static const char *const files[] = {
+        "state.json",
+        "trusted-peers.json",
+        "activity-handoffs.json",
+        "find-ring.json",
+        "peer-media.json",
+        "touch-display.json",
+        "endpoints.json",
+    };
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+        char p[SC_PATH_MAX];
+        snprintf(p, sizeof(p), "%s/%s", state_dir, files[i]);
+        struct stat st;
+        uint64_t v1 = 0ULL, v2 = 0ULL;
+        if (stat(p, &st) == 0) {
+            v1 = (uint64_t)st.st_size;
+            v2 = (uint64_t)st.st_mtime;
+        }
+        h ^= v1 + (i + 1U); h *= 1099511628211ULL;
+        h ^= v2; h *= 1099511628211ULL;
+    }
+    return h;
+}
+
 int main(int argc, char **argv) {
+    if (!sc_net_init()) {
+        fprintf(stderr, "synapse-continuity: network-init-failed\n");
+        return 1;
+    }
+    int rc = sc_cli_dispatch(argc, argv);
+    sc_net_cleanup();
+    return rc;
+}
+
+static int sc_cli_dispatch(int argc, char **argv) {
     if (argc < 2 || strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
-        puts("Usage: synapse-continuity <identity|device|providers|trust|peers|transfer|messages|clipboard|file|handoff|ring|media|display|touch|selftest> [--format text|json]");
+        puts("Usage: synapse-continuity <identity|device|providers|capabilities|snapshot|watch|trust|peers|transfer|messages|clipboard|file|handoff|ring|media|display|touch|selftest> [--format text|json]");
         return 0;
     }
     if (strcmp(argv[1], "--version") == 0) {
@@ -189,14 +505,73 @@ int main(int argc, char **argv) {
     if (!sc_default_state_dir(state_dir, sizeof(state_dir))) {
         return print_err(as_json, "state-dir-unavailable");
     }
-    if (!sc_net_init()) {
-        return print_err(as_json, "network-init-failed");
-    }
 
     const char *cmd = argv[1];
     int rc = 0;
 
-    if (strcmp(cmd, "selftest") == 0) {
+    if (strcmp(cmd, "capabilities") == 0) {
+        bool use_v2 = (argc >= 3 && (strcmp(argv[2], "registry") == 0 || strcmp(argv[2], "--v2") == 0)) ||
+                      has_flag(argc, argv, "--v2") || opt_val(argc, argv, "--peer", NULL) != NULL;
+        if (use_v2) {
+            bool as_txt = strcmp(opt_val(argc, argv, "--format", "json"), "text") == 0;
+            return sc_emit_capabilities_v2(state_dir, opt_val(argc, argv, "--peer", NULL), as_txt);
+        }
+        puts("{\"schema\":\"synapse.continuity.capabilities/v1\",\"capabilities\":["
+             "{\"id\":\"clipboard/v1\",\"state\":\"partial\"},"
+             "{\"id\":\"files-and-urls/v1\",\"state\":\"partial\"},"
+             "{\"id\":\"activity-handoff/v1\",\"state\":\"partial\"},"
+             "{\"id\":\"device-status/v1\",\"state\":\"partial\"},"
+             "{\"id\":\"notifications/v1\",\"state\":\"partial\"},"
+             "{\"id\":\"media-control/v1\",\"state\":\"partial\"},"
+             "{\"id\":\"find-ring/v1\",\"state\":\"partial\"},"
+             "{\"id\":\"input-sharing/v1\",\"state\":\"partial\"}]}");
+        return 0;
+    } else if (strcmp(cmd, "snapshot") == 0) {
+        sc_emit_snapshot(state_dir, 1ULL, opt_val(argc, argv, "--process", NULL),
+                         opt_val(argc, argv, "--title", NULL), opt_val(argc, argv, "--peer", NULL));
+        return 0;
+    } else if (strcmp(cmd, "watch") == 0) {
+        const char *proc_name = opt_val(argc, argv, "--process", NULL);
+        const char *win_title = opt_val(argc, argv, "--title", NULL);
+        const char *sel_peer = opt_val(argc, argv, "--peer", NULL);
+        long iv_ms = strtol(opt_val(argc, argv, "--interval-ms", "400"), NULL, 10);
+        long hb_ms = strtol(opt_val(argc, argv, "--heartbeat-ms", "5000"), NULL, 10);
+        long max_ev = strtol(opt_val(argc, argv, "--max-events", "0"), NULL, 10);
+        if (iv_ms < 100L) iv_ms = 100L;
+        if (hb_ms < 500L) hb_ms = 500L;
+
+        uint64_t seq = 1ULL;
+        uint64_t prev_h = sc_hash_state_files(state_dir);
+        sc_emit_snapshot(state_dir, seq, proc_name, win_title, sel_peer);
+        long emitted = 1L;
+        uint64_t last_hb = sc_now_epoch_ms();
+
+        while (max_ev <= 0L || emitted < max_ev) {
+            sc_sleep_ms((unsigned)iv_ms);
+            uint64_t cur_h = sc_hash_state_files(state_dir);
+            if (cur_h != prev_h) {
+                sc_sleep_ms(80U);
+                cur_h = sc_hash_state_files(state_dir);
+                prev_h = cur_h;
+                ++seq;
+                sc_emit_snapshot(state_dir, seq, proc_name, win_title, sel_peer);
+                ++emitted;
+                last_hb = sc_now_epoch_ms();
+                continue;
+            }
+            uint64_t now_m = sc_now_epoch_ms();
+            if (now_m >= last_hb + (uint64_t)hb_ms) {
+                ++seq;
+                printf("{\"schema\":\"synapse.continuity.watch-heartbeat/v1\",\"seq\":%" PRIu64
+                       ",\"timestampMs\":%" PRIu64 "}\n",
+                       seq, now_m);
+                fflush(stdout);
+                ++emitted;
+                last_hb = now_m;
+            }
+        }
+        return 0;
+    } else if (strcmp(cmd, "selftest") == 0) {
         bool ok = sc_crypto_selftest();
         printf("{\"schema\":\"synapse.continuity.selftest/v1\",\"cryptoOk\":%s}\n",
                ok ? "true" : "false");
@@ -915,6 +1290,5 @@ int main(int argc, char **argv) {
         rc = print_err(as_json, "unknown-command");
     }
 
-    sc_net_cleanup();
     return rc;
 }

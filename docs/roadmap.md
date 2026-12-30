@@ -4,9 +4,9 @@
 ## Current work / Resume here
 
 - **Active branch:** `feature/continuity-reengineering-and-handoff` (branched from `develop@0611b45`)
-- **Completed milestones:** `M00` (State reconstruction, 19+5 capability matrix, open-source ecosystem audit, canonical roadmap integration), `M01` (All `P0-01`..`P0-08` backend, device report, handoff schema, CMake OpenSSL `-Werror`, `--crypto required` input stream, daemon CLI flags, non-blocking wire tests, and manual posture fixes verified)
-- **Active milestone:** `M02` (Shared C17 Dynamic Capability Registry) & `M03` (Reactive Persistent IPC / Aggregated Snapshot GUI)
-- **Next milestones in sequence:** `M02` (Unified C17 contracts & dynamic capability registry) → `M03` (Reactive persistent IPC / aggregated snapshot GUI) → `M04` (Graphical pairing & encrypted input transport) → `M05` (Streaming large-file & directory share) → `M06` (Universal multi-MIME clipboard sync) → **`M07` (Cross-platform Application Activity Handoff v2 + Public SDK — primary strategic differentiator)** → `M08`–`M14`
+- **Completed milestones:** `M00` (State reconstruction, 19+5 capability matrix, open-source ecosystem audit, canonical roadmap integration), `M01` (All `P0-01`..`P0-08` backend, device report, handoff schema, CMake OpenSSL `-Werror`, `--crypto required` input stream, daemon CLI flags, non-blocking wire tests, and manual posture fixes verified), `M02` (Shared C17 Dynamic Capability Registry `synapse.continuity.capabilities/v2` across Linux, Portable C17, Qt6 QML, and Win32), `M03` (Reactive GUI via 1-process `snapshot` + persistent 0-fork/min NDJSON `watch` verified & benchmarked: 15 -> 1 processes/refresh [6.43x Linux / 4.85x Portable speedup], 360 -> 0 processes/min idle, 183 ms push latency, 85.5 ms GUI startup)
+- **Active milestone:** `M04` (Graphical Pairing QR/URI + SAS, Per-Capability Grants & Encrypted Transport Hardening)
+- **Next milestones in sequence:** `M04` (Graphical pairing & capability grants) → `M05` (Streaming large-file & directory share) → `M06` (Universal multi-MIME clipboard sync) → **`M07` (Cross-platform Application Activity Handoff v2 + Public SDK — primary strategic differentiator)** → `M08`–`M14`
 - **Structured single source of truth:** [`../data/continuity-capability-matrix.json`](../data/continuity-capability-matrix.json) (`synapse.continuity.capability-matrix/v2`)
 
 ---
@@ -102,10 +102,10 @@ links are maintained in [`../data/continuity-capability-matrix.json`](../data/co
 
 ## 4. Ordered Execution Milestones (`M00` – `M14`)
 
-- **`M00` — State Reconstruction, 19+5 Matrix & Open-Source Audit** (`DONE`)
-- **`M01` — P0 Backend, Schema, Compiler, Input & Daemon Option Reconciliation** (`P0-01`..`P0-08`)
-- **`M02` — Shared C17 Contract Core & Dynamic Capability Registry (`capabilities/v2`)**
-- **`M03` — Reactive Persistent IPC / Aggregated Non-Blocking Snapshot GUI** (eliminating 15-subprocess polling bursts; measured before/after)
+- **`M00` — State Reconstruction, 19+5 Matrix & Open-Source Audit** (`DONE` — `a85d7a3`)
+- **`M01` — P0 Backend, Schema, Compiler, Input & Daemon Option Reconciliation** (`DONE` — `2a167a9`, `tests/test-p0-regressions.py` 4/4 PASS)
+- **`M02` — Shared C17 Contract Core & Dynamic Capability Registry (`capabilities/v2`)** (`DONE` — `src/capability_registry.h/.c`, 24 dynamic capabilities evaluated identically across Linux & Portable C17)
+- **`M03` — Reactive Persistent IPC / Aggregated Non-Blocking Snapshot GUI** (`DONE` — `tests/benchmark-gui-reactivity.py`: `15 -> 1` processes per refresh [`35.01 ms -> 5.45 ms`, **6.43x** Linux; `19.30 ms -> 3.98 ms`, **4.85x** Portable], `360 -> 0` child processes/minute idle via NDJSON `watch` [`183.1 ms` push latency, `9.1 MiB` / `6.4 MiB` RSS, `85.51 ms` Qt6 GUI startup])
 - **`M04` — Graphical Pairing (QR/URI + SAS), Per-Capability Grants & Encrypted Input Transport**
 - **`M05` — Streaming Large-File & Directory Transfer (`file-stream/v2`)** (chunked constant-memory streaming > 8 MiB, resume, progress/ETA, free-space guard, duplicate policy, drag-and-drop, file-manager `Share with Device` action)
 - **`M06` — Universal Opt-In Multi-MIME Clipboard (`clipboard-sync/v2`)** (text, URL, PNG image, HTML, file references, sensitive-hint exclusion, loop/hash deduplication, configurable direction, temporary pause)

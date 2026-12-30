@@ -21,6 +21,7 @@ option(SYNAPSE_BUILD_QT_GUI "Build Qt6 QML graphical surface host when Qt6 is av
 option(SYNAPSE_BUILD_TESTS "Enable CTest crypto and SYC4 selftest suite" ON)
 
 set(SC_COMMON_SOURCES
+    src/capability_registry.c
     src/cross_platform/sc_crypto.c
     src/cross_platform/sc_json.c
     src/cross_platform/sc_platform.c
@@ -50,6 +51,7 @@ endif()
 
 add_library(synapse_continuity_portable STATIC ${SC_COMMON_SOURCES})
 target_include_directories(synapse_continuity_portable PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/cross_platform"
 )
 target_compile_definitions(synapse_continuity_portable PUBLIC ${SC_CRYPTO_DEFS})

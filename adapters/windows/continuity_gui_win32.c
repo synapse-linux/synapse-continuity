@@ -314,16 +314,16 @@ static void update_localized_labels(HWND hwnd) {
 }
 
 static void refresh_state(void) {
-    char *id_out = run_cli_capture(L"identity --format json");
-    if (id_out) {
-        sc_json *doc = sc_json_parse(id_out, strlen(id_out));
-        if (doc) {
-            snprintf(g_my_peer_id, sizeof(g_my_peer_id), "%s", sc_json_obj_str(doc, "peerId", ""));
-            snprintf(g_my_pub_hex, sizeof(g_my_pub_hex), "%s", sc_json_obj_str(doc, "pubkeyHex", ""));
-            snprintf(g_my_fp, sizeof(g_my_fp), "%s", sc_json_obj_str(doc, "fingerprint", ""));
-            sc_json_free(doc);
-        }
-        free(id_out);
+    /* M03: Single aggregated snapshot call instead of 4 sequential CreateProcessW invocations */
+    char *snap_raw = run_cli_capture(L"snapshot --format json");
+    sc_json *snap = snap_raw ? sc_json_parse(snap_raw, strlen(snap_raw)) : NULL;
+    free(snap_raw);
+
+    const sc_json *id_doc = snap ? sc_json_object_get(snap, "identity") : NULL;
+    if (id_doc) {
+        snprintf(g_my_peer_id, sizeof(g_my_peer_id), "%s", sc_json_obj_str(id_doc, "peerId", ""));
+        snprintf(g_my_pub_hex, sizeof(g_my_pub_hex), "%s", sc_json_obj_str(id_doc, "pubkeyHex", ""));
+        snprintf(g_my_fp, sizeof(g_my_fp), "%s", sc_json_obj_str(id_doc, "fingerprint", ""));
     }
 
     char id_line[320];
@@ -336,87 +336,76 @@ static void refresh_state(void) {
     utf8_to_wide(id_line, wid, 320);
     if (g_lbl_identity) SetWindowTextW(g_lbl_identity, wid);
 
-    if (!g_list_items) return;
+    if (!g_list_items) {
+        sc_json_free(snap);
+        return;
+    }
     SendMessageW(g_list_items, LB_RESETCONTENT, 0, 0);
     g_first_trx_id[0] = '\0';
     g_first_trx_name[0] = '\0';
     g_first_handoff_id[0] = '\0';
 
     int added_rows = 0;
-    char *trx_out = run_cli_capture(L"transfer pending --format json");
-    if (trx_out) {
-        sc_json *doc = sc_json_parse(trx_out, strlen(trx_out));
-        const sc_json *arr = doc ? sc_json_object_get(doc, "transfers") : NULL;
-        for (size_t i = 0; i < sc_json_array_len(arr); ++i) {
-            const sc_json *t = sc_json_array_at(arr, i);
-            const char *tid = sc_json_obj_str(t, "id", "");
-            const char *fn = sc_json_obj_str(t, "fileName", "");
-            const char *peer = sc_json_obj_str(t, "peer", "");
-            int64_t bytes = sc_json_obj_int(t, "bytes", 0);
-            if (i == 0U) {
-                snprintf(g_first_trx_id, sizeof(g_first_trx_id), "%s", tid);
-                snprintf(g_first_trx_name, sizeof(g_first_trx_name), "%s",
-                         fn[0] ? fn : trc("clipboard.txt", "appunti.txt"));
-            }
-            char row[320];
-            snprintf(row, sizeof(row),
-                     trc("[INCOMING] %s (%lld B) from %s [SHA-256 verified]",
-                         "[IN ARRIVO] %s (%lld B) da %s [verificato SHA-256]"),
-                     fn[0] ? fn : trc("Clipboard payload", "Appunti ricevuti"),
-                     (long long)bytes, peer);
-            wchar_t wrow[320];
-            utf8_to_wide(row, wrow, 320);
-            SendMessageW(g_list_items, LB_ADDSTRING, 0, (LPARAM)wrow);
-            ++added_rows;
+    const sc_json *trx_doc = snap ? sc_json_object_get(snap, "transfers") : NULL;
+    const sc_json *trx_arr = trx_doc ? sc_json_object_get(trx_doc, "transfers") : NULL;
+    for (size_t i = 0; i < sc_json_array_len(trx_arr); ++i) {
+        const sc_json *t = sc_json_array_at(trx_arr, i);
+        const char *tid = sc_json_obj_str(t, "id", "");
+        const char *fn = sc_json_obj_str(t, "fileName", "");
+        const char *peer = sc_json_obj_str(t, "peer", "");
+        int64_t bytes = sc_json_obj_int(t, "bytes", 0);
+        if (i == 0U) {
+            snprintf(g_first_trx_id, sizeof(g_first_trx_id), "%s", tid);
+            snprintf(g_first_trx_name, sizeof(g_first_trx_name), "%s",
+                     fn[0] ? fn : trc("clipboard.txt", "appunti.txt"));
         }
-        sc_json_free(doc);
-        free(trx_out);
+        char row[320];
+        snprintf(row, sizeof(row),
+                 trc("[INCOMING] %s (%lld B) from %s [SHA-256 verified]",
+                     "[IN ARRIVO] %s (%lld B) da %s [verificato SHA-256]"),
+                 fn[0] ? fn : trc("Clipboard payload", "Appunti ricevuti"),
+                 (long long)bytes, peer);
+        wchar_t wrow[320];
+        utf8_to_wide(row, wrow, 320);
+        SendMessageW(g_list_items, LB_ADDSTRING, 0, (LPARAM)wrow);
+        ++added_rows;
     }
 
-    char *ho_out = run_cli_capture(L"handoff list --format json");
-    if (ho_out) {
-        sc_json *doc = sc_json_parse(ho_out, strlen(ho_out));
-        const sc_json *arr = doc ? sc_json_object_get(doc, "handoffs") : NULL;
-        for (size_t i = 0; i < sc_json_array_len(arr); ++i) {
-            const sc_json *h = sc_json_array_at(arr, i);
-            const char *hid = sc_json_obj_str(h, "id", "");
-            const char *uri = sc_json_obj_str(h, "uri", "");
-            const char *peer = sc_json_obj_str(h, "peer", "");
-            if (i == 0U) snprintf(g_first_handoff_id, sizeof(g_first_handoff_id), "%s", hid);
-            char row[320];
-            snprintf(row, sizeof(row),
-                     trc("[HANDOFF LINK] %s from %s", "[LINK IN ARRIVO] %s da %s"),
-                     uri, peer);
-            wchar_t wrow[320];
-            utf8_to_wide(row, wrow, 320);
-            SendMessageW(g_list_items, LB_ADDSTRING, 0, (LPARAM)wrow);
-            ++added_rows;
-        }
-        sc_json_free(doc);
-        free(ho_out);
+    const sc_json *ho_doc = snap ? sc_json_object_get(snap, "handoffs") : NULL;
+    const sc_json *ho_arr = ho_doc ? sc_json_object_get(ho_doc, "handoffs") : NULL;
+    for (size_t i = 0; i < sc_json_array_len(ho_arr); ++i) {
+        const sc_json *h = sc_json_array_at(ho_arr, i);
+        const char *hid = sc_json_obj_str(h, "id", "");
+        const char *uri = sc_json_obj_str(h, "uri", "");
+        const char *peer = sc_json_obj_str(h, "peer", "");
+        if (i == 0U) snprintf(g_first_handoff_id, sizeof(g_first_handoff_id), "%s", hid);
+        char row[320];
+        snprintf(row, sizeof(row),
+                 trc("[HANDOFF LINK] %s from %s", "[LINK IN ARRIVO] %s da %s"),
+                 uri, peer);
+        wchar_t wrow[320];
+        utf8_to_wide(row, wrow, 320);
+        SendMessageW(g_list_items, LB_ADDSTRING, 0, (LPARAM)wrow);
+        ++added_rows;
     }
 
-    char *tr_out = run_cli_capture(L"trust list --format json");
-    if (tr_out) {
-        sc_json *doc = sc_json_parse(tr_out, strlen(tr_out));
-        const sc_json *arr = doc ? sc_json_object_get(doc, "peers") : NULL;
-        for (size_t i = 0; i < sc_json_array_len(arr); ++i) {
-            const sc_json *p = sc_json_array_at(arr, i);
-            char row[320];
-            snprintf(row, sizeof(row),
-                     trc("[TRUSTED PEER] %s (%s) — status: %s",
-                         "[PC ASSOCIATO] %s (%s) — stato: %s"),
-                     sc_json_obj_str(p, "label", "Synapse Peer"),
-                     sc_json_obj_str(p, "peerId", ""),
-                     sc_json_obj_str(p, "status", "trusted"));
-            wchar_t wrow[320];
-            utf8_to_wide(row, wrow, 320);
-            SendMessageW(g_list_items, LB_ADDSTRING, 0, (LPARAM)wrow);
-            ++added_rows;
-        }
-        sc_json_free(doc);
-        free(tr_out);
+    const sc_json *tr_doc = snap ? sc_json_object_get(snap, "trust") : NULL;
+    const sc_json *tr_arr = tr_doc ? sc_json_object_get(tr_doc, "peers") : NULL;
+    for (size_t i = 0; i < sc_json_array_len(tr_arr); ++i) {
+        const sc_json *p = sc_json_array_at(tr_arr, i);
+        char row[320];
+        snprintf(row, sizeof(row),
+                 trc("[TRUSTED PEER] %s (%s) — status: %s",
+                     "[PC ASSOCIATO] %s (%s) — stato: %s"),
+                 sc_json_obj_str(p, "label", "Synapse Peer"),
+                 sc_json_obj_str(p, "peerId", ""),
+                 sc_json_obj_str(p, "status", "trusted"));
+        wchar_t wrow[320];
+        utf8_to_wide(row, wrow, 320);
+        SendMessageW(g_list_items, LB_ADDSTRING, 0, (LPARAM)wrow);
+        ++added_rows;
     }
+    sc_json_free(snap);
 
     if (added_rows == 0) {
         const wchar_t *empty_msg = trw(

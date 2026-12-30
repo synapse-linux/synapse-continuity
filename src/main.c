@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 
 #include "continuity_internal.h"
+#include "capability_registry.h"
 #include "input_capture_ei.h"
 #include "input_capture_portal.h"
 #include "input_lease.h"
@@ -30,6 +31,293 @@
 #include <time.h>
 #include <signal.h>
 #include <poll.h>
+#include <sys/syscall.h>
+#ifdef __linux__
+#include <linux/memfd.h>
+#endif
+
+static int cli_dispatch_command(int argc, char **argv);
+
+static uint64_t now_epoch_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0 && ts.tv_sec > 0) {
+        return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+    }
+    return (uint64_t)time(NULL) * 1000ULL;
+}
+
+static int run_capabilities_v2_cli(const char *selected_peer, output_format format) {
+    continuity_inventory inv;
+    continuity_inventory_probe(&inv);
+
+    bool clip_ready = false, input_ready = false;
+    for (size_t i = 0; i < inv.provider_count; ++i) {
+        if (strcmp(inv.providers[i].id, "clipboard-wayland") == 0 && inv.providers[i].ready)
+            clip_ready = true;
+        if (strcmp(inv.providers[i].id, "deskflow") == 0 && inv.providers[i].installed)
+            input_ready = true;
+    }
+#ifdef __linux__
+    /* Native libei + XDG portal support is compiled into this binary */
+    input_ready = true;
+#endif
+    bool media_ready = (getenv("DBUS_SESSION_BUS_ADDRESS") != NULL);
+
+    char sdir[SYNAPSE_PATH_MAX] = {0};
+    bool has_id = false;
+    size_t trusted_count = 0U;
+    bool sel_trusted = false;
+    char sel_os[64] = {0};
+    bool touch_cfg = false;
+    bool touch_lease = false;
+    bool ring_armed = false;
+
+    if (continuity_trust_state_dir(sdir, sizeof(sdir)) == 0) {
+        continuity_identity_key idk;
+        if (continuity_trust_load_or_create_identity(sdir, &idk) == 0) {
+            has_id = true;
+            continuity_trust_wipe_identity(&idk);
+        }
+        continuity_trust_store store;
+        if (continuity_trust_store_load(sdir, &store) == 0) {
+            for (size_t i = 0; i < store.count; ++i) {
+                if (!store.peers[i].revoked) {
+                    ++trusted_count;
+                    if (selected_peer && selected_peer[0] &&
+                        strcmp(store.peers[i].peer_id, selected_peer) == 0) {
+                        sel_trusted = true;
+                    }
+                }
+            }
+        }
+        continuity_touch_display tds;
+        if (continuity_touch_display_load(sdir, &tds) == 0) {
+            touch_cfg = tds.configured;
+            touch_lease = (tds.lease_expires_at > (uint64_t)time(NULL)) &&
+                          (tds.pointer_enabled || tds.keyboard_enabled);
+        }
+        ring_armed = continuity_ring_is_armed(sdir, (uint64_t)time(NULL));
+    }
+    char spath[SYNAPSE_PATH_MAX] = {0};
+    if (selected_peer && selected_peer[0] && continuity_state_path(spath, sizeof(spath)) == 0) {
+        continuity_state st;
+        if (continuity_state_load_or_init(&st, spath) == 0) {
+            for (size_t i = 0; i < st.peer_status_count; ++i) {
+                if (strcmp(st.peer_status[i].peer, selected_peer) == 0) {
+                    snprintf(sel_os, sizeof(sel_os), "%s", st.peer_status[i].os);
+                    break;
+                }
+            }
+        }
+    }
+
+    continuity_capability_probe probe = {
+        .platform_id = "linux-synapse",
+        .has_crypto_identity = has_id,
+        .trusted_peer_count = trusted_count,
+        .clipboard_ready = clip_ready,
+        .input_ready = input_ready,
+        .media_ready = media_ready,
+        .touch_display_configured = touch_cfg,
+        .ring_armed = ring_armed,
+        .input_session_active = false,
+        .touch_lease_active = touch_lease,
+        .clipboard_sync_active = false,
+        .selected_peer_id = selected_peer,
+        .selected_peer_trusted = sel_trusted,
+        .selected_peer_os = sel_os,
+    };
+    continuity_capability_entry entries[CONTINUITY_REGISTRY_COUNT];
+    size_t n = continuity_capability_registry_evaluate(&probe, entries);
+    if (format == OUTPUT_TEXT) {
+        return continuity_capability_registry_write_text(stdout, &probe, entries, n) == 0 ? 0 : 2;
+    }
+    return continuity_capability_registry_write_json(stdout, &probe, entries, n) == 0 ? 0 : 2;
+}
+
+static char *capture_inproc_json(int cap_fd, int sub_argc, char **sub_argv) {
+    fflush(stdout);
+    int saved_out = dup(STDOUT_FILENO);
+    int saved_err = dup(STDERR_FILENO);
+    if (saved_out < 0) {
+        if (saved_err >= 0) close(saved_err);
+        return NULL;
+    }
+    int devnull = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    if (ftruncate(cap_fd, 0) < 0 || lseek(cap_fd, 0, SEEK_SET) < 0) {
+        if (devnull >= 0) close(devnull);
+        close(saved_out);
+        if (saved_err >= 0) close(saved_err);
+        return NULL;
+    }
+
+    if (dup2(cap_fd, STDOUT_FILENO) < 0) {
+        if (devnull >= 0) close(devnull);
+        close(saved_out);
+        if (saved_err >= 0) close(saved_err);
+        return NULL;
+    }
+    if (devnull >= 0 && saved_err >= 0) {
+        (void)dup2(devnull, STDERR_FILENO);
+    }
+
+    int rc = cli_dispatch_command(sub_argc, sub_argv);
+    fflush(stdout);
+    fflush(stderr);
+
+    (void)dup2(saved_out, STDOUT_FILENO);
+    close(saved_out);
+    if (saved_err >= 0) {
+        (void)dup2(saved_err, STDERR_FILENO);
+        close(saved_err);
+    }
+    if (devnull >= 0) close(devnull);
+
+    if (rc != 0) return NULL;
+    off_t sz = lseek(cap_fd, 0, SEEK_END);
+    if (sz <= 0 || sz > 256 * 1024) return NULL;
+    (void)lseek(cap_fd, 0, SEEK_SET);
+    char *buf = malloc((size_t)sz + 1U);
+    if (!buf) return NULL;
+    ssize_t got = read(cap_fd, buf, (size_t)sz);
+    if (got <= 0) {
+        free(buf);
+        return NULL;
+    }
+    while (got > 0 && (buf[got - 1] == '\n' || buf[got - 1] == '\r' || buf[got - 1] == ' ')) {
+        --got;
+    }
+    buf[got] = '\0';
+    if (got < 2 || buf[0] != '{') {
+        free(buf);
+        return NULL;
+    }
+    return buf;
+}
+
+static void emit_snapshot_field(FILE *out, int cap_fd, const char *key,
+                                int sub_argc, char **sub_argv, bool comma_before) {
+    if (comma_before) fputc(',', out);
+    synapse_json_string(out, key);
+    fputc(':', out);
+    char *raw = capture_inproc_json(cap_fd, sub_argc, sub_argv);
+    if (raw) {
+        fputs(raw, out);
+        free(raw);
+    } else {
+        fputs("null", out);
+    }
+}
+
+static int emit_aggregated_snapshot_json(uint64_t seq, const char *proc_name,
+                                         const char *win_title, const char *sel_peer) {
+    int cap_fd = (int)syscall(SYS_memfd_create, "synapse-snap-cap", MFD_CLOEXEC);
+    if (cap_fd < 0) return 2;
+
+    printf("{\"schema\":\"synapse.continuity.snapshot/v1\",\"seq\":%llu,\"generatedAtMs\":%llu,",
+           (unsigned long long)seq, (unsigned long long)now_epoch_ms());
+
+    char *a_disp[] = {"synapse-continuity", "display", "status", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "display", 5, a_disp, false);
+
+    char *a_dash[] = {"synapse-continuity", "display", "dashboard", "list", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "dashboards", 6, a_dash, true);
+
+    char *a_res[11];
+    int n_res = 0;
+    a_res[n_res++] = "synapse-continuity";
+    a_res[n_res++] = "display";
+    a_res[n_res++] = "dashboard";
+    a_res[n_res++] = "resolve";
+    if (proc_name && proc_name[0]) { a_res[n_res++] = "--process"; a_res[n_res++] = (char *)proc_name; }
+    if (win_title && win_title[0]) { a_res[n_res++] = "--title"; a_res[n_res++] = (char *)win_title; }
+    a_res[n_res++] = "--format";
+    a_res[n_res++] = "json";
+    a_res[n_res] = NULL;
+    emit_snapshot_field(stdout, cap_fd, "dashboardResolve", n_res, a_res, true);
+
+    char *a_id[] = {"synapse-continuity", "identity", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "identity", 4, a_id, true);
+
+    char *a_dev[] = {"synapse-continuity", "device", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "device", 4, a_dev, true);
+
+    char *a_prov[] = {"synapse-continuity", "providers", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "providers", 4, a_prov, true);
+
+    char *a_tr[] = {"synapse-continuity", "trust", "list", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "trust", 5, a_tr, true);
+
+    char *a_ps[] = {"synapse-continuity", "peers", "status", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "peersStatus", 5, a_ps, true);
+
+    char *a_pend[] = {"synapse-continuity", "transfer", "pending", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "transfers", 5, a_pend, true);
+
+    char *a_msg[] = {"synapse-continuity", "messages", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "messages", 4, a_msg, true);
+
+    char *a_ho[] = {"synapse-continuity", "handoff", "list", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "handoffs", 5, a_ho, true);
+
+    char *a_pm[] = {"synapse-continuity", "peers", "media", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "peerMedia", 5, a_pm, true);
+
+    char *a_rs[] = {"synapse-continuity", "ring", "status", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "ringStatus", 5, a_rs, true);
+
+    char *a_rl[] = {"synapse-continuity", "ring", "list", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "rings", 5, a_rl, true);
+
+    char *a_lm[] = {"synapse-continuity", "media", "players", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "localMedia", 5, a_lm, true);
+
+    char *a_cap[8];
+    int n_cap = 0;
+    a_cap[n_cap++] = "synapse-continuity";
+    a_cap[n_cap++] = "capabilities";
+    a_cap[n_cap++] = "registry";
+    if (sel_peer && sel_peer[0]) { a_cap[n_cap++] = "--peer"; a_cap[n_cap++] = (char *)sel_peer; }
+    a_cap[n_cap++] = "--format";
+    a_cap[n_cap++] = "json";
+    a_cap[n_cap] = NULL;
+    emit_snapshot_field(stdout, cap_fd, "capabilityRegistry", n_cap, a_cap, true);
+
+    fputs("}\n", stdout);
+    fflush(stdout);
+    close(cap_fd);
+    return 0;
+}
+
+static uint64_t hash_state_dir_files(void) {
+    static const char *const files[] = {
+        "state.json",
+        "trusted-peers.json",
+        "activity-handoffs.json",
+        "find-ring.json",
+        "peer-media.json",
+        "touch-display.json",
+        "endpoints.json",
+    };
+    char sdir[SYNAPSE_PATH_MAX] = {0};
+    if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0) return 0ULL;
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+        char p[SYNAPSE_PATH_MAX];
+        if (snprintf(p, sizeof(p), "%s/%s", sdir, files[i]) >= (int)sizeof(p)) continue;
+        struct stat st;
+        uint64_t v1 = 0ULL, v2 = 0ULL, v3 = 0ULL;
+        if (stat(p, &st) == 0) {
+            v1 = (uint64_t)st.st_size;
+            v2 = (uint64_t)st.st_mtim.tv_sec;
+            v3 = (uint64_t)st.st_mtim.tv_nsec;
+        }
+        h ^= v1 + (i + 1U); h *= 1099511628211ULL;
+        h ^= v2; h *= 1099511628211ULL;
+        h ^= v3; h *= 1099511628211ULL;
+    }
+    return h;
+}
 
 #define CLI_MIME_DEFAULT "text/plain;charset=utf-8"
 
@@ -1156,6 +1444,16 @@ static bool parse_bool_strict(const char *s, bool *out) {
 }
 
 int main(int argc, char **argv) {
+    return cli_dispatch_command(argc, argv);
+}
+
+static volatile sig_atomic_t g_watch_stop = 0;
+static void watch_sig_handler(int sig) {
+    (void)sig;
+    g_watch_stop = 1;
+}
+
+static int cli_dispatch_command(int argc, char **argv) {
     uint32_t mdns_major = synapse_mdns_api_major();
     if (mdns_major != SYNAPSE_MDNS_API_MAJOR) {
         fprintf(stderr, "synapse-continuity: unsupported libsynapse-mdns API major=%u (expected=1)\n",
@@ -1357,6 +1655,90 @@ int main(int argc, char **argv) {
         (void)seconds;
         return continuity_print_native_advertise(&report, format_after(argc, argv, 2));
     }
+    if (argc >= 2 && strcmp(argv[1], "capabilities") == 0 &&
+        ((argc >= 3 && (strcmp(argv[2], "registry") == 0 || strcmp(argv[2], "--v2") == 0)) ||
+         arg_index(argc, argv, 2, "--v2") >= 0 || arg_index(argc, argv, 2, "--peer") >= 0)) {
+        const char *sel_peer = route_arg(argc, argv, 2, "--peer");
+        return run_capabilities_v2_cli(sel_peer, format_after(argc, argv, 2));
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "snapshot") == 0) {
+        const char *proc_name = route_arg(argc, argv, 2, "--process");
+        const char *win_title = route_arg(argc, argv, 2, "--title");
+        const char *sel_peer = route_arg(argc, argv, 2, "--peer");
+        return emit_aggregated_snapshot_json(1ULL, proc_name, win_title, sel_peer);
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "watch") == 0) {
+        const char *proc_name = route_arg(argc, argv, 2, "--process");
+        const char *win_title = route_arg(argc, argv, 2, "--title");
+        const char *sel_peer = route_arg(argc, argv, 2, "--peer");
+        const char *iv_str = route_arg(argc, argv, 2, "--interval-ms");
+        const char *hb_str = route_arg(argc, argv, 2, "--heartbeat-ms");
+        const char *max_ev_str = route_arg(argc, argv, 2, "--max-events");
+        long iv_ms = iv_str ? strtol(iv_str, NULL, 10) : 400L;
+        long hb_ms = hb_str ? strtol(hb_str, NULL, 10) : 5000L;
+        long max_ev = max_ev_str ? strtol(max_ev_str, NULL, 10) : 0L;
+        if (iv_ms < 100L) iv_ms = 100L;
+        if (iv_ms > 10000L) iv_ms = 10000L;
+        if (hb_ms < 500L) hb_ms = 500L;
+
+        g_watch_stop = 0;
+        struct sigaction sa = {0};
+        sa.sa_handler = watch_sig_handler;
+        (void)sigaction(SIGINT, &sa, NULL);
+        (void)sigaction(SIGTERM, &sa, NULL);
+
+        uint64_t seq = 1ULL;
+        uint64_t prev_hash = hash_state_dir_files();
+        (void)emit_aggregated_snapshot_json(seq, proc_name, win_title, sel_peer);
+        long emitted = 1L;
+        uint64_t last_hb_ms = now_epoch_ms();
+
+        while (!g_watch_stop && (max_ev <= 0L || emitted < max_ev)) {
+            struct pollfd pfd = {.fd = STDIN_FILENO, .events = POLLIN, .revents = 0};
+            int pr = poll(&pfd, 1, (int)iv_ms);
+            if (g_watch_stop) break;
+            bool force_refresh = false;
+            if (pr > 0 && (pfd.revents & (POLLIN | POLLHUP))) {
+                char cmd_buf[256] = {0};
+                ssize_t nr = read(STDIN_FILENO, cmd_buf, sizeof(cmd_buf) - 1U);
+                if (nr <= 0) {
+                    if (pfd.revents & POLLHUP) break;
+                } else if (strstr(cmd_buf, "quit") != NULL) {
+                    break;
+                } else if (strstr(cmd_buf, "refresh") != NULL) {
+                    force_refresh = true;
+                }
+            }
+            uint64_t cur_hash = hash_state_dir_files();
+            if (force_refresh || cur_hash != prev_hash) {
+                if (!force_refresh) {
+                    /* Coalesce rapid multi-file atomic writes (80 ms debounce) */
+                    struct timespec debounce = {.tv_sec = 0, .tv_nsec = 80000000L};
+                    nanosleep(&debounce, NULL);
+                    cur_hash = hash_state_dir_files();
+                }
+                prev_hash = cur_hash;
+                ++seq;
+                (void)emit_aggregated_snapshot_json(seq, proc_name, win_title, sel_peer);
+                ++emitted;
+                last_hb_ms = now_epoch_ms();
+                continue;
+            }
+            uint64_t now_m = now_epoch_ms();
+            if (now_m >= last_hb_ms + (uint64_t)hb_ms) {
+                ++seq;
+                printf("{\"schema\":\"synapse.continuity.watch-heartbeat/v1\",\"seq\":%llu,\"timestampMs\":%llu}\n",
+                       (unsigned long long)seq, (unsigned long long)now_m);
+                fflush(stdout);
+                ++emitted;
+                last_hb_ms = now_m;
+            }
+        }
+        return 0;
+    }
+
     if (strcmp(argv[1], "messages") == 0 && argc >= 2) {
         char state_path[SYNAPSE_PATH_MAX];
         if (continuity_state_path(state_path, sizeof(state_path)) != 0) {

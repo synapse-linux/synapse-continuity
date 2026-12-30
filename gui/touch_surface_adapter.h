@@ -2,9 +2,11 @@
 #ifndef SYNAPSE_CONTINUITY_TOUCH_SURFACE_ADAPTER_H
 #define SYNAPSE_CONTINUITY_TOUCH_SURFACE_ADAPTER_H
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QProcess>
 #include <QString>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -111,9 +113,16 @@ class SynapseTouchSurfaceAdapter : public QObject {
     Q_PROPERTY(QString confirmationDetail READ confirmationDetail WRITE setConfirmationDetail NOTIFY confirmationChanged)
     Q_PROPERTY(QString confirmationFileName READ confirmationFileName NOTIFY confirmationChanged)
 
-    // Diagnostics (bounded machine codes mapped to translated UI strings in QML)
+    // Diagnostics & M02/M03 Reactive Telemetry / Dynamic Capability Registry
     Q_PROPERTY(QString lastError READ lastError NOTIFY errorChanged)
     Q_PROPERTY(QString lastStatus READ lastStatus NOTIFY statusChanged)
+    Q_PROPERTY(QVariantList capabilityRegistry READ capabilityRegistry NOTIFY capabilitiesChanged)
+    Q_PROPERTY(QVariantMap capabilitySummary READ capabilitySummary NOTIFY capabilitiesChanged)
+    Q_PROPERTY(qint64 lastSnapshotEpochMs READ lastSnapshotEpochMs NOTIFY telemetryChanged)
+    Q_PROPERTY(qint64 snapshotAgeMs READ snapshotAgeMs NOTIFY telemetryChanged)
+    Q_PROPERTY(bool snapshotStale READ snapshotStale NOTIFY telemetryChanged)
+    Q_PROPERTY(bool watchConnected READ watchConnected NOTIFY telemetryChanged)
+    Q_PROPERTY(int processesSpawnedTotal READ processesSpawnedTotal NOTIFY telemetryChanged)
 
 public:
     explicit SynapseTouchSurfaceAdapter(const QString &backendBinary,
@@ -228,6 +237,17 @@ public:
 
     QString lastError() const { return m_lastError; }
     QString lastStatus() const { return m_lastStatus; }
+    QVariantList capabilityRegistry() const { return m_capabilityRegistry; }
+    QVariantMap capabilitySummary() const { return m_capabilitySummary; }
+    qint64 lastSnapshotEpochMs() const { return m_lastSnapshotEpochMs; }
+    qint64 snapshotAgeMs() const {
+        return m_snapshotClock.isValid() ? m_snapshotClock.elapsed() : -1;
+    }
+    bool snapshotStale() const { return m_snapshotStale; }
+    bool watchConnected() const {
+        return m_watchProc && m_watchProc->state() == QProcess::Running;
+    }
+    int processesSpawnedTotal() const { return m_processesSpawnedTotal; }
 
     // Plugin lifecycle boundaries
     Q_INVOKABLE bool requestHide() const { return !m_confirmationPending; }
@@ -254,8 +274,11 @@ public:
     Q_INVOKABLE bool browseDirectory(const QString &dirPath = QString());
     Q_INVOKABLE bool browseParentDirectory();
 
-    // Refresh & TD0/TD2a display operations
+    // Refresh, Reactive Persistent Watch (M03) & TD0/TD2a display operations
     Q_INVOKABLE bool refresh();
+    Q_INVOKABLE bool refreshLegacyMultiProcess();
+    Q_INVOKABLE bool startReactiveWatch(int intervalMs = 400);
+    Q_INVOKABLE void stopReactiveWatch();
     Q_INVOKABLE bool refreshSuite();
     Q_INVOKABLE bool setPowerState(const QString &state, int brightness = -1);
     Q_INVOKABLE bool touchWake();
@@ -317,12 +340,17 @@ signals:
     void draftsChanged();
     void browserChanged();
     void confirmationChanged();
+    void capabilitiesChanged();
+    void telemetryChanged();
     void errorChanged();
     void statusChanged();
 
 private:
     bool runBackendJson(const QStringList &args, QVariantMap *outObj,
-                        const QByteArray &stdinBytes = QByteArray());
+                        const QByteArray &stdinBytes = QByteArray(),
+                        QByteArray *stderrOut = nullptr);
+    bool applyAggregatedSnapshot(const QVariantMap &snap);
+    void onWatchReadyRead();
     void applyDisplayStatus(const QVariantMap &doc);
     bool refreshDashboards(const QString &processName, const QString &windowTitle);
     bool loadActiveProfileWidgets(const QString &profileId);
@@ -417,6 +445,14 @@ private:
 
     QString m_lastError;
     QString m_lastStatus;
+    QVariantList m_capabilityRegistry;
+    QVariantMap m_capabilitySummary;
+    qint64 m_lastSnapshotEpochMs = 0;
+    QElapsedTimer m_snapshotClock;
+    bool m_snapshotStale = false;
+    int m_processesSpawnedTotal = 0;
+    QProcess *m_watchProc = nullptr;
+    QByteArray m_watchBuffer;
 };
 
 #endif

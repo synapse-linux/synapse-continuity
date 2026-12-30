@@ -130,6 +130,7 @@ bool continuity_ring_token_valid(const char *token);
 int continuity_ring_arm(const char *state_dir, uint32_t duration_seconds,
                         bool require_verified, uint64_t now_epoch);
 int continuity_ring_disarm(const char *state_dir);
+bool continuity_ring_is_armed(const char *state_dir, uint64_t now_epoch);
 int continuity_ring_print_status(const char *state_dir, uint64_t now_epoch, output_format format);
 int continuity_ring_request_write(const char *note, uint64_t requested_at, char *out, size_t cap);
 int continuity_ring_record(const char *state_dir, const char *peer_id,
