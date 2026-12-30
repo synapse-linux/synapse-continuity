@@ -12,10 +12,12 @@ Button {
     property bool danger: false
     property bool selected: false
     property int badgeCount: 0
+    property string iconName: ""
+    property bool alignLeft: false
 
     implicitHeight: 36
-    leftPadding: 14
-    rightPadding: 14
+    leftPadding: 12
+    rightPadding: 12
     topPadding: 7
     bottomPadding: 7
     hoverEnabled: true
@@ -24,22 +26,34 @@ Button {
     font.pixelSize: 12
     font.bold: control.emphasized || control.selected
 
+    readonly property color fgColor: {
+        if (!control.theme) return "#e6edf3";
+        if (!control.enabled) return control.theme.muted;
+        if (control.emphasized) return control.theme.onAccent;
+        if (control.danger) return control.theme.urgent;
+        if (control.selected) return control.theme.accent;
+        return control.theme.text;
+    }
+
     contentItem: RowLayout {
-        spacing: 6
+        spacing: 8
+
+        ContinuityIcon {
+            visible: control.iconName.length > 0
+            iconName: control.iconName
+            iconSize: 18
+            strokeColor: control.fgColor
+            Layout.alignment: Qt.AlignVCenter
+        }
 
         Text {
             Layout.fillWidth: true
             text: control.text
             font: control.font
-            color: {
-                if (!control.theme) return "#e6edf3";
-                if (!control.enabled) return control.theme.muted;
-                if (control.emphasized) return control.theme.onAccent;
-                if (control.danger) return control.theme.urgent;
-                if (control.selected) return control.theme.accent;
-                return control.theme.text;
-            }
-            horizontalAlignment: Text.AlignHCenter
+            color: control.fgColor
+            horizontalAlignment: (control.alignLeft || control.iconName.length > 0)
+                ? Text.AlignLeft
+                : Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
         }

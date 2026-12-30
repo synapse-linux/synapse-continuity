@@ -12,10 +12,10 @@ ApplicationWindow {
     property var localization: null
     property var theme: null
 
-    width: 820
-    height: 700
-    minimumWidth: 620
-    minimumHeight: 540
+    width: 960
+    height: 720
+    minimumWidth: 740
+    minimumHeight: 560
     visible: true
     title: qsTrId("continuity.window.panelTitle")
     color: panelWindow.theme ? panelWindow.theme.background : "#1a1b26"

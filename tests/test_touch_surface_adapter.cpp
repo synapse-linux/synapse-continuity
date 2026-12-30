@@ -139,6 +139,15 @@ private slots:
         QCOMPARE(live.id(), QStringLiteral("catppuccin-mocha"));
         QCOMPARE(live.displayName(), QStringLiteral("Catppuccin Mocha"));
         QCOMPARE(live.accent(), QColor(QStringLiteral("#cba6f7")));
+
+        SynapseTouchSurfaceAdapter helper(m_cliBin);
+        QCOMPARE(helper.fileIconKind(QString(), QStringLiteral("text/plain"), false), QStringLiteral("clipboard"));
+        QCOMPARE(helper.fileIconKind(QStringLiteral("Docs"), QString(), true), QStringLiteral("folder"));
+        QCOMPARE(helper.fileIconKind(QStringLiteral("report.pdf"), QStringLiteral("application/pdf")), QStringLiteral("file-pdf"));
+        QCOMPARE(helper.fileIconKind(QStringLiteral("photo.webp"), QStringLiteral("image/webp")), QStringLiteral("file-image"));
+        QCOMPARE(helper.fileIconKind(QStringLiteral("backup.tar.zst"), QStringLiteral("application/zstd")), QStringLiteral("file-archive"));
+        QCOMPARE(helper.fileIconKind(QStringLiteral("main.cpp"), QStringLiteral("text/plain")), QStringLiteral("file-code"));
+        QCOMPARE(helper.fileIconKind(QStringLiteral("notes.md"), QStringLiteral("text/markdown")), QStringLiteral("file-doc"));
     }
 
     void testTouchPolicyPowerAndInputLease() {

@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <RCC>
   <qresource prefix="/gui">
+    <file>ContinuityIcon.qml</file>
     <file>ContinuityButton.qml</file>
     <file>ContinuityTextField.qml</file>
     <file>TouchHostWindow.qml</file>

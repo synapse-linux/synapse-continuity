@@ -3,6 +3,7 @@
 #define SYNAPSE_CONTINUITY_TOUCH_SURFACE_ADAPTER_H
 
 #include <QObject>
+#include <QProcess>
 #include <QString>
 #include <QVariantList>
 #include <QVariantMap>
@@ -45,8 +46,11 @@ class SynapseTouchSurfaceAdapter : public QObject {
     Q_PROPERTY(QVariantList profiles READ profiles NOTIFY dashboardChanged)
     Q_PROPERTY(QVariantList activeWidgets READ activeWidgets NOTIFY dashboardChanged)
 
-    // Multi-node Peer / Trust / Quick Share / Inbox state
+    // Multi-node Peer / Trust / Quick Share / Inbox / Local Device / Providers state
     Q_PROPERTY(QString localPeerId READ localPeerId NOTIFY fleetChanged)
+    Q_PROPERTY(QString localFingerprint READ localFingerprint NOTIFY fleetChanged)
+    Q_PROPERTY(QVariantMap localDevice READ localDevice NOTIFY fleetChanged)
+    Q_PROPERTY(QVariantList providers READ providers NOTIFY fleetChanged)
     Q_PROPERTY(QVariantList peerDevices READ peerDevices NOTIFY fleetChanged)
     Q_PROPERTY(QVariantList discoveredPeers READ discoveredPeers NOTIFY fleetChanged)
     Q_PROPERTY(QVariantList trustedPeers READ trustedPeers NOTIFY fleetChanged)
@@ -74,6 +78,11 @@ class SynapseTouchSurfaceAdapter : public QObject {
     Q_PROPERTY(QVariantList ringEvents READ ringEvents NOTIFY suiteChanged)
     Q_PROPERTY(int ringEventCount READ ringEventCount NOTIFY suiteChanged)
 
+    // Native Keyboard & Pointer Sharing (input-sharing/v1)
+    Q_PROPERTY(QString selectedInputEdge READ selectedInputEdge WRITE setSelectedInputEdge NOTIFY inputChanged)
+    Q_PROPERTY(bool inputSessionActive READ inputSessionActive NOTIFY inputChanged)
+    Q_PROPERTY(QString inputSessionMode READ inputSessionMode NOTIFY inputChanged)
+
     // Operational selection & drafts owned by C++ bridge (preserved across hide/reload/theme/locale)
     Q_PROPERTY(QString selectedPeerId READ selectedPeerId WRITE setSelectedPeerId NOTIFY selectionChanged)
     Q_PROPERTY(QString selectedPeerName READ selectedPeerName NOTIFY selectionChanged)
@@ -84,6 +93,9 @@ class SynapseTouchSurfaceAdapter : public QObject {
     Q_PROPERTY(QString draftHandoffUri READ draftHandoffUri WRITE setDraftHandoffUri NOTIFY draftsChanged)
     Q_PROPERTY(QString draftHandoffTitle READ draftHandoffTitle WRITE setDraftHandoffTitle NOTIFY draftsChanged)
     Q_PROPERTY(QString draftRingNote READ draftRingNote WRITE setDraftRingNote NOTIFY draftsChanged)
+    Q_PROPERTY(QString draftPairPeerId READ draftPairPeerId WRITE setDraftPairPeerId NOTIFY draftsChanged)
+    Q_PROPERTY(QString draftPairPubkey READ draftPairPubkey WRITE setDraftPairPubkey NOTIFY draftsChanged)
+    Q_PROPERTY(QString draftPairLabel READ draftPairLabel WRITE setDraftPairLabel NOTIFY draftsChanged)
 
     // Read-only themed in-window file chooser state
     Q_PROPERTY(QString browserDir READ browserDir NOTIFY browserChanged)
@@ -144,6 +156,9 @@ public:
     QVariantList activeWidgets() const { return m_activeWidgets; }
 
     QString localPeerId() const { return m_localPeerId; }
+    QString localFingerprint() const { return m_localFingerprint; }
+    QVariantMap localDevice() const { return m_localDevice; }
+    QVariantList providers() const { return m_providers; }
     QVariantList peerDevices() const { return m_peerDevices; }
     QVariantList discoveredPeers() const { return m_discoveredPeers; }
     QVariantList trustedPeers() const { return m_trustedPeers; }
@@ -184,8 +199,19 @@ public:
     void setDraftHandoffUri(const QString &uri);
     QString draftHandoffTitle() const { return m_draftHandoffTitle; }
     void setDraftHandoffTitle(const QString &title);
+    QString selectedInputEdge() const { return m_selectedInputEdge; }
+    void setSelectedInputEdge(const QString &edge);
+    bool inputSessionActive() const { return m_inputProc && m_inputProc->state() != QProcess::NotRunning; }
+    QString inputSessionMode() const { return m_inputSessionMode; }
+
     QString draftRingNote() const { return m_draftRingNote; }
     void setDraftRingNote(const QString &note);
+    QString draftPairPeerId() const { return m_draftPairPeerId; }
+    void setDraftPairPeerId(const QString &v);
+    QString draftPairPubkey() const { return m_draftPairPubkey; }
+    void setDraftPairPubkey(const QString &v);
+    QString draftPairLabel() const { return m_draftPairLabel; }
+    void setDraftPairLabel(const QString &v);
 
     QString browserDir() const { return m_browserDir; }
     QVariantList browserEntries() const { return m_browserEntries; }
@@ -210,8 +236,19 @@ public:
     // Presentation helpers
     Q_INVOKABLE QString peerDisplayName(const QString &peerId) const;
     Q_INVOKABLE QString formatBytes(qint64 bytes) const;
+    Q_INVOKABLE QString fileIconKind(const QString &fileName, const QString &mime, bool isDir = false) const;
     Q_INVOKABLE QString defaultSavePathForTransfer(const QString &transferId) const;
     Q_INVOKABLE void clearFeedback();
+
+    // Keyboard & Pointer Sharing (input-sharing/v1)
+    Q_INVOKABLE bool startInputShare(const QString &peerId, const QString &edge);
+    Q_INVOKABLE bool startInputReceive(const QString &peerId);
+    Q_INVOKABLE void stopInputSession();
+
+    // Device Trust Pairing & Revocation (Ed25519 + SAS)
+    Q_INVOKABLE bool pairTrustedPeer(const QString &peerId, const QString &pubkeyHex,
+                                     const QString &label);
+    Q_INVOKABLE bool revokeTrustedPeer(const QString &peerId);
 
     // Themed in-window file browser
     Q_INVOKABLE bool browseDirectory(const QString &dirPath = QString());
@@ -275,6 +312,7 @@ signals:
     void dashboardChanged();
     void fleetChanged();
     void suiteChanged();
+    void inputChanged();
     void selectionChanged();
     void draftsChanged();
     void browserChanged();
@@ -329,6 +367,9 @@ private:
     QVariantList m_activeWidgets;
 
     QString m_localPeerId;
+    QString m_localFingerprint;
+    QVariantMap m_localDevice;
+    QVariantList m_providers;
     QVariantList m_peerDevices;
     QVariantList m_discoveredPeers;
     QVariantList m_trustedPeers;
@@ -354,6 +395,13 @@ private:
     QString m_draftHandoffUri;
     QString m_draftHandoffTitle;
     QString m_draftRingNote;
+    QString m_draftPairPeerId;
+    QString m_draftPairPubkey;
+    QString m_draftPairLabel;
+
+    QString m_selectedInputEdge = QStringLiteral("right");
+    QString m_inputSessionMode;
+    QProcess *m_inputProc = nullptr;
 
     QString m_browserDir;
     QVariantList m_browserEntries;

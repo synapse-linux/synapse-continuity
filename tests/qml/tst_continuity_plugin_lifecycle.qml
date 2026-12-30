@@ -16,8 +16,17 @@ Item {
         property string selectedSuiteTab: "share"
         property string selectedPeerId: "peer-beta00000002"
         property bool cryptoRequired: true
-        property var peerDevices: [{"peerId": "peer-beta00000002", "name": "Workstation Studio", "subtitle": "Synapse Linux x86_64", "verified": true}]
+        property string localPeerId: "peer-alpha0000001"
+        property string localFingerprint: "0123456789abcdef"
+        property var localDevice: ({"os": "Synapse Linux", "kernel": "7.3.9", "ramGb": 128, "batteryPercent": 100, "deviceIcon": "device-laptop"})
+        property var providers: [{"id": "deskflow", "installed": true, "ready": true}]
+        property var peerDevices: [{"peerId": "peer-beta00000002", "name": "Workstation Studio", "subtitle": "Synapse Linux x86_64", "verified": true, "deviceIcon": "device-desktop", "batteryPercent": -1, "ramGb": 64}]
         property var trustedPeers: [{"peerId": "peer-beta00000002", "status": "trusted", "label": "Workstation Studio"}]
+        property string selectedInputEdge: "right"
+        property bool inputSessionActive: false
+        property string draftPairPeerId: ""
+        property string draftPairPubkey: ""
+        property string draftPairLabel: ""
         property var remotePeers: []
         property var pendingTransfers: []
         property int pendingTransferCount: 0

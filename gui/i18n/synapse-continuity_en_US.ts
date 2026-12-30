@@ -91,6 +91,42 @@
       <source>No touch panel layout active</source>
       <translation>No touch panel layout active</translation>
     </message>
+    <message id="continuity.devices.batteryInfo">
+      <source>Battery %1%</source>
+      <translation>Battery %1%</translation>
+    </message>
+    <message id="continuity.devices.pairAction">
+      <source>Pair Device</source>
+      <translation>Pair Device</translation>
+    </message>
+    <message id="continuity.devices.pairHeading">
+      <source>Pair a New Synapse Computer</source>
+      <translation>Pair a New Synapse Computer</translation>
+    </message>
+    <message id="continuity.devices.pairHint">
+      <source>Enter the Peer ID and 64-character Ed25519 public key displayed on the other computer's Devices &amp; Battery page.</source>
+      <translation>Enter the Peer ID and 64-character Ed25519 public key displayed on the other computer's Devices &amp; Battery page.</translation>
+    </message>
+    <message id="continuity.devices.pairIdPlaceholder">
+      <source>Peer ID (e.g. peer-0123456789abcdef)</source>
+      <translation>Peer ID (e.g. peer-0123456789abcdef)</translation>
+    </message>
+    <message id="continuity.devices.pairKeyPlaceholder">
+      <source>Ed25519 public key (64 hex characters)</source>
+      <translation>Ed25519 public key (64 hex characters)</translation>
+    </message>
+    <message id="continuity.devices.pairNamePlaceholder">
+      <source>Friendly name (e.g. Studio Laptop)</source>
+      <translation>Friendly name (e.g. Studio Laptop)</translation>
+    </message>
+    <message id="continuity.devices.revokeAction">
+      <source>Revoke</source>
+      <translation>Revoke</translation>
+    </message>
+    <message id="continuity.devices.thisPcHeading">
+      <source>This Computer</source>
+      <translation>This Computer</translation>
+    </message>
     <message id="continuity.feedback.clipboardSent">
       <source>Clipboard sent to the selected device.</source>
       <translation>Clipboard sent to the selected device.</translation>
@@ -115,6 +151,10 @@
       <source>Enter a valid https://, http://, or synapse:// address.</source>
       <translation>Enter a valid https://, http://, or synapse:// address.</translation>
     </message>
+    <message id="continuity.feedback.errPair">
+      <source>Enter a valid peer-... ID and a 64-character hexadecimal Ed25519 public key.</source>
+      <translation>Enter a valid peer-... ID and a 64-character hexadecimal Ed25519 public key.</translation>
+    </message>
     <message id="continuity.feedback.fileSaved">
       <source>File verified (SHA-256) and saved to disk.</source>
       <translation>File verified (SHA-256) and saved to disk.</translation>
@@ -131,6 +171,14 @@
       <source>Link sent to the selected device.</source>
       <translation>Link sent to the selected device.</translation>
     </message>
+    <message id="continuity.feedback.inputStarted">
+      <source>Keyboard and mouse sharing session started via Wayland portal.</source>
+      <translation>Keyboard and mouse sharing session started via Wayland portal.</translation>
+    </message>
+    <message id="continuity.feedback.inputStopped">
+      <source>Keyboard and mouse sharing session stopped.</source>
+      <translation>Keyboard and mouse sharing session stopped.</translation>
+    </message>
     <message id="continuity.feedback.itemRemoved">
       <source>Item removed.</source>
       <translation>Item removed.</translation>
@@ -138,6 +186,14 @@
     <message id="continuity.feedback.mediaSent">
       <source>Playback status shared with the selected device.</source>
       <translation>Playback status shared with the selected device.</translation>
+    </message>
+    <message id="continuity.feedback.peerPaired">
+      <source>Trusted computer paired and added to your verified Continuity devices.</source>
+      <translation>Trusted computer paired and added to your verified Continuity devices.</translation>
+    </message>
+    <message id="continuity.feedback.peerRevoked">
+      <source>Device trust revoked.</source>
+      <translation>Device trust revoked.</translation>
     </message>
     <message id="continuity.feedback.ringArmed">
       <source>This computer can now receive find alerts from your verified devices for 15 minutes.</source>
@@ -214,6 +270,66 @@
     <message id="continuity.header.touchDefault">
       <source>Synapse Auxiliary Touch Screen</source>
       <translation>Synapse Auxiliary Touch Screen</translation>
+    </message>
+    <message id="continuity.input.edgeBottom">
+      <source>Bottom Edge</source>
+      <translation>Bottom Edge</translation>
+    </message>
+    <message id="continuity.input.edgeLabel">
+      <source>Adjacent screen position:</source>
+      <translation>Adjacent screen position:</translation>
+    </message>
+    <message id="continuity.input.edgeLeft">
+      <source>Left Edge</source>
+      <translation>Left Edge</translation>
+    </message>
+    <message id="continuity.input.edgeRight">
+      <source>Right Edge</source>
+      <translation>Right Edge</translation>
+    </message>
+    <message id="continuity.input.edgeTop">
+      <source>Top Edge</source>
+      <translation>Top Edge</translation>
+    </message>
+    <message id="continuity.input.heading">
+      <source>Share Keyboard &amp; Mouse Across Screens</source>
+      <translation>Share Keyboard &amp; Mouse Across Screens</translation>
+    </message>
+    <message id="continuity.input.hint">
+      <source>Move your pointer past the chosen screen edge to control the selected Synapse computer using native Wayland XDG portals (libei), with automatic key release if the link drops.</source>
+      <translation>Move your pointer past the chosen screen edge to control the selected Synapse computer using native Wayland XDG portals (libei), with automatic key release if the link drops.</translation>
+    </message>
+    <message id="continuity.input.providerAbsent">
+      <source>Not installed</source>
+      <translation>Not installed</translation>
+    </message>
+    <message id="continuity.input.providerInstalled">
+      <source>Installed</source>
+      <translation>Installed</translation>
+    </message>
+    <message id="continuity.input.providerReady">
+      <source>Active in session</source>
+      <translation>Active in session</translation>
+    </message>
+    <message id="continuity.input.providerWayland">
+      <source>Wayland Native Session</source>
+      <translation>Wayland Native Session</translation>
+    </message>
+    <message id="continuity.input.providersHeading">
+      <source>Detected Session &amp; Bridge Providers</source>
+      <translation>Detected Session &amp; Bridge Providers</translation>
+    </message>
+    <message id="continuity.input.receiveAction">
+      <source>Allow Control Here</source>
+      <translation>Allow Control Here</translation>
+    </message>
+    <message id="continuity.input.shareAction">
+      <source>Control Selected PC</source>
+      <translation>Control Selected PC</translation>
+    </message>
+    <message id="continuity.input.stopAction">
+      <source>Stop Sharing</source>
+      <translation>Stop Sharing</translation>
     </message>
     <message id="continuity.media.idleRemote">
       <source>No active media playback</source>
@@ -351,10 +467,6 @@
       <source>Send a File</source>
       <translation>Send a File</translation>
     </message>
-    <message id="continuity.share.folderPrefix">
-      <source>[Folder]</source>
-      <translation>[Folder]</translation>
-    </message>
     <message id="continuity.share.messagesHeading">
       <source>Received Notes &amp; Links (%1)</source>
       <translation>Received Notes &amp; Links (%1)</translation>
@@ -399,6 +511,10 @@
       <source>Devices (%1)</source>
       <translation>Devices (%1)</translation>
     </message>
+    <message id="continuity.tab.devices">
+      <source>Devices &amp; Battery</source>
+      <translation>Devices &amp; Battery</translation>
+    </message>
     <message id="continuity.tab.handoff">
       <source>Send Link / App</source>
       <translation>Send Link / App</translation>
@@ -406,6 +522,10 @@
     <message id="continuity.tab.hostDeck">
       <source>Touch Panels</source>
       <translation>Touch Panels</translation>
+    </message>
+    <message id="continuity.tab.inputShare">
+      <source>Keyboard &amp; Mouse</source>
+      <translation>Keyboard &amp; Mouse</translation>
     </message>
     <message id="continuity.tab.media">
       <source>Media</source>
