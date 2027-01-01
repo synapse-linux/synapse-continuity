@@ -25,7 +25,7 @@ rather than being buried only in the Appendices.
 
 |Appendix C
 |link:../../json-contracts.md[JSON Contracts Reference (`docs/json-contracts.md`)]
-|Detailed field-by-field reference for all `synapse.continuity.*/v1` schemas, error codes, `synapse.continuity.message/v1` broker commands, descriptor rules, and loop suppression semantics.
+|Detailed field-by-field reference for all `synapse.continuity.*/v1` and `/v2` schemas (`0.1.0-alpha.2`), error codes, `synapse.continuity.message/v1` broker commands, descriptor rules, and loop suppression semantics.
 
 |Appendix D
 |link:../../mdns-internal.md[mDNS Library Boundary (`docs/mdns-internal.md`)]
@@ -33,7 +33,7 @@ rather than being buried only in the Appendices.
 
 |Appendix E
 |link:../../../CHANGELOG.md[Changelog (`CHANGELOG.md`)]
-|Chronological record of unreleased `0.1.0-alpha.1` slices, bug fixes, test additions, and lab-rig observations up to `develop@7b04dba`.
+|Chronological record of `0.1.0-alpha.1` and `0.1.0-alpha.2` milestones (`M00`–`M14`), bug fixes, test additions, and lab-rig observations.
 
 |Appendix F
 |link:../../../AGENTS.md[Repository Agent & Engineering Contract (`AGENTS.md`)]
@@ -54,4 +54,12 @@ rather than being buried only in the Appendices.
 |Appendix J
 |link:../../touch-display-hardware-checklist.md[Touch Display Hardware Checklist (`docs/touch-display-hardware-checklist.md`)]
 |Physical hardware qualification checklist for external touch auxiliary display units (`TD0–TD2`).
+
+|Appendix K
+|link:../../roadmap.md[Canonical Continuity Roadmap (`docs/roadmap.md`)]
+|Single canonical milestone tracker (`M00`–`M14`), baseline defect ledger (`P0-01`–`P0-08`), and capability maturity matrix (`CONT-01`–`CONT-19`, `SYN-01`–`SYN-05`).
+
+|Appendix L
+|link:../../open-source-ecosystem-audit.md[Open-Source Ecosystem & License Audit (`docs/open-source-ecosystem-audit.md`)]
+|Technical and licensing assessment of upstream interoperability components (Deskflow, KDE Connect, PipeWire, `libei`, XDG Portals, and streaming protocols).
 |===

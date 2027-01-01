@@ -1,6 +1,49 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Changelog
 
+## 0.1.0-alpha.2 — unreleased
+
+- **M00–M03 (`capabilities/v2`, reactive `snapshot`/`watch` IPC, P0 fixes):**
+  - Reconciled all baseline P0 defects (`P0-01`–`P0-08`), unified daemon CLI
+    startup flags (`--crypto required|legacy|off`, `--bind`, `--mdns`), enabled
+    authenticated `SYC4` input sharing under `--crypto required`, and fixed
+    timeout/diagnostics handling in cross-platform wire tests.
+  - Added shared C17 dynamic capability registry (`capabilities/v2`, 24 entries)
+    and reactive `snapshot`/`watch` NDJSON IPC reducing GUI refresh cost from
+    15 subprocesses to 1 and idle polling to 0 forks/minute.
+- **M04 (`synapse://pair/v1` QR pairing & granular capability grants):**
+  - Added pure-C17 ISO/IEC 18004 QR encoder (`pairing_grants.{h,c}`), tamper-
+    checked pairing URIs, and 8 per-peer capability grants (`files`,
+    `clipboard`, `clipboard-sync`, `handoff`, `input`, `media`, `ring`,
+    `ai-agent`) with fail-closed defaults for high-risk scopes.
+- **M05–M06 (`file-stream/v2` & `clipboard-sync/v2` + multimedia quick picker):**
+  - Implemented 64 KiB constant-memory streaming file & recursive directory
+    transfers (`file_stream_v2.{h,c}`) with `.part` resume, free-space guard,
+    Qt6 `DropArea`, and `--share-file` integration.
+  - Implemented opt-in multi-MIME clipboard sync (`clipboard_sync_v2.{h,c}`)
+    with sensitive-content exclusion, SHA-256 anti-loop ring, persistent
+    multimedia history, and split-pane Qt6 quick picker (`--surface clipboard`,
+    `ClipboardPickerWindow.qml`, 192 typed i18n IDs across 64 pinned locales).
+- **M07–M08 (`activity-handoff/v2` SDK & `input-topology/v2`):**
+  - Added zero-dependency C17 Handoff SDK (`include/synapse/continuity_handoff_sdk.h`),
+    versioned document/code/media anchors, and explicit revision conflict guard.
+  - Added 2D relative screen topology (`input_topology_v2.{h,c}`), DPI-aware
+    edge crossing resolution, and configurable emergency local return chord
+    (`Ctrl+Alt+Shift+Escape`).
+- **M09 (Native Windows 10/11 zero-DLL shell integration & media parity):**
+  - Added Fluent Design Win32 GUI (`continuity_gui_win32.c`), System Tray with
+    incoming transfer/handoff notifications, user-scope (zero-UAC) Explorer
+    context menu & `synapse://` URL handler (registered by Setup and removed by
+    Uninstaller), direct `ms-settings:` deep links, and zero-DLL Windows media
+    session probe & `SendInput` (`VK_MEDIA_*`) transport controls.
+- **M11–M14 (Architecture ADRs, consent-gated AI API & documentation sync):**
+  - Added ADR-0015 (wireless extended display `CONT-05` vs attached touch deck
+    `SYN-04`), ADR-0016 (two-tier `CONT-06` media control vs PipeWire A/V
+    stream), and ADR-0017 + `agent_automation_v1.{h,c}` (`SYN-05` optional
+    ecosystem discovery & fail-closed M04 `ai-agent` staging API).
+  - Reconciled `arc42`, ADR index (`0001`–`0017`), `docs/json-contracts.md`,
+    `docs/usermanual/index.adoc`, `README.md`, and `data/continuity-capability-matrix.json`.
+
 ## 0.1.0-alpha.1 — unreleased
 
 - Integrate first-party Synapse graphical plugin surface and 64-locale GUI

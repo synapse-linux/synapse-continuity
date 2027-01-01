@@ -66,12 +66,10 @@ neutral container.
 === Dual-Architecture Note (`aarch64` / NVIDIA DGX Spark)
 
 Synapse Continuity targets both `x86-64-baseline` (`x86_64`) and portable
-`armv8-a` (`aarch64`, including NVIDIA DGX Spark). At `develop@7b04dba`,
-`Makefile` hardcodes `-march=x86-64 -mtune=generic` and the x86 `isa-check`
-note inspection. Until the `Makefile` architecture parameterization lands (see
-arc42 §11), build on `aarch64` hosts in a target environment using `armv8-a`
-compiler flags instead of x86 `-march` flags, and verify ELF architecture and
-hardening (`RELRO`, `PIE`, `_FORTIFY_SOURCE=3`) on the resulting binaries.
+`armv8-a` (`aarch64`, including NVIDIA DGX Spark). The `Makefile` auto-detects
+the compiler target via `$(CC) -dumpmachine`, applying `-march=x86-64 -mtune=generic`
+on `x86_64` and `-march=armv8-a -mtune=generic` on `aarch64`, and `make isa-check`
+verifies the resulting ELF architecture and baseline flags on both targets.
 
 == 2. Starting the Broker (`synapse-continuityd`)
 
@@ -383,3 +381,52 @@ build/synapse-continuity daemon transfer.list '{}'
 |`ISA gate failed ... x86 ISA needed=x86-64-v3`
 |Host C runtime/libraries raised the ELF ISA requirement above `x86-64-baseline`. Rebuild on the target image or in a neutral baseline container.
 |===
+
+== 10. `0.1.0-alpha.2` Cross-Platform Workflows (`M04`–`M13`)
+
+=== Graphical Pairing (`synapse://pair/v1`) & Granular Grants (`M04`)
+
+[source,bash]
+----
+# Generate a tamper-checked pairing URI and QR code on Device A
+synapse-continuity trust invite --format json
+
+# Accept the pairing link on Device B (verify matching 6-digit SAS code!)
+synapse-continuity trust accept-uri --uri "synapse://pair/v1?..." --format json
+
+# Inspect or adjust per-peer capability scopes (input, clipboard-sync, ai-agent default to denied)
+synapse-continuity grants list --format json
+synapse-continuity grants set --peer peer-0123456789abcdef --scope clipboard-sync --allow --ttl 3600
+synapse-continuity grants revoke --peer peer-0123456789abcdef
+----
+
+=== Streaming Large Files, Multimedia Clipboard Picker & Activity Handoff (`M05`–`M07`)
+
+* **Streaming Files & Directories (`M05`):** `file stream-send` and
+  `file stream-send-dir` stream arbitrary files and directory trees in 64 KiB
+  chunks with constant memory, `.part` disconnect resume, free-space guard, and
+  end-to-end SHA-256 verification.
+* **Multimedia Clipboard Quick Picker (`M06-UI`):** Launch the split-pane
+  history overlay with `synapse-continuity-touch --surface clipboard` (default
+  Hyprland shortcut `SUPER + CTRL + V`) to search, filter (`Tab`), preview PNG
+  images / `#HEX` colors / code snippets, pin (`Ctrl+P`), or restore (`Enter`).
+* **Application Activity Handoff (`M07`):** `handoff publish` and
+  `handoff resume` carry resource URI, document revision, page, cursor
+  line/column, selection, and playback position; mismatched revisions fail
+  closed unless `--on-conflict open-side-by-side` is explicitly confirmed.
+
+=== 2D Screen Topology (`M08`), Windows 10/11 Integration (`M09`) & AI Staging (`M13`)
+
+* **2D Input Arrangement (`M08`):** `input topology place --peer <id> --edge right --width 2560 --height 1440 --dpi 1.25`
+  configures relative monitor edges and the emergency local return chord
+  (`Ctrl+Alt+Shift+Escape`).
+* **Windows 10/11 Native Client (`M09`):** `synapse-continuity-gui.exe` runs
+  with zero external DLLs, minimizes to the System Tray with incoming transfer
+  and handoff notifications, registers user-scope (zero-UAC) File Explorer
+  context-menu sharing (`--register-shell` / `--share-file`) and `synapse://`
+  URI pairing (`--pair-uri`), provides direct `ms-settings:` deep links, and
+  exposes native Windows media transport controls (`media players|command|send`).
+* **Consent-Gated Local AI / Automation API (`M13`):** `agent integrations`
+  probes optional Synapse companions (`suiteRequired: false`); `agent stage-handoff`
+  requires an explicit M04 `ai-agent` grant and always waits for human
+  `agent approve <id>` or `agent reject <id>` confirmation (`clipboardReadable: false`).

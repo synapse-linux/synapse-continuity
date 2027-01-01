@@ -4,9 +4,9 @@
 ## Current work / Resume here
 
 - **Active branch:** `feature/continuity-reengineering-and-handoff` (branched from `develop@0611b45`)
-- **Completed milestones:** `M00` (`a85d7a3`), `M01` (`2a167a9`), `M02`+`M03` (`e7ce7a3`), `M04` (`79de440`), **`M07` (`5bdf05f`, Activity Handoff v2 + public C17 SDK)**, **`M05` (`d9d5ec5` + `04c71b6`, ADR-0012 + Qt6 DropArea & `--share-file`)**, **`M06` (ADR-0013: Universal opt-in multi-MIME clipboard sync v2)**, **`M06-UI` (`0a1e607`, split-pane multimedia quick picker + live Wayland capture)**, **`M08` (ADR-0014: Universal keyboard & pointer 2D topology `input-topology/v2`)**, matrix v2 sync (`32ce1f4`), native **Windows 10/11 Fluent Design** Win32 GUI (`174a5c6`)
+- **Completed milestones:** `M00` (`a85d7a3`), `M01` (`2a167a9`), `M02`+`M03` (`e7ce7a3`), `M04` (`79de440`), `M05` (`d9d5ec5`, `04c71b6`), `M06` + `M06-UI` (`f59a6d8`, `0a1e607`, `fafffaa`, `8a588e9`), `M07` (`5bdf05f`), `M08` (`63a0918`), `M09` Windows (`3bdc565`), `M11`+`M12` ADRs (`5f4638b`), `M13` (`068c101`), `M14` (docs reconciliation, full CPU-only regression & public website matrix sync)
 - **Deferred by owner:** Android companion (`M10`) and macOS packaging/qualification (`M09` macOS) — active track focused on **Linux ↔ Windows 10/11**
-- **Next milestones in sequence:** `M09` (Linux ↔ Windows) → `M11`–`M14`
+- **Next physical gate:** Two-machine LAN physical qualification (`PHYSICAL TEST PENDING` items) between Synapse Linux (`GZ302EAC`) and Windows 10/11 host, plus owner-approved merge/push/release when ready.
 - **Structured single source of truth:** [`../data/continuity-capability-matrix.json`](../data/continuity-capability-matrix.json) (`synapse.continuity.capability-matrix/v2`)
 
 ---
@@ -62,7 +62,7 @@ Baseline audited from `develop@f21f9f0` through `develop@0611b45`:
 | **`P0-05`** | Protected mode vs Input Sharing | Added `SYC4` authenticated `ChaCha20-Poly1305` stream bridge (`CONTINUITY_INPUT_STREAM_MIME`) in `crypto_channel.c` and enabled `input_receiver` under `--crypto required`. | `AUTOMATED TESTS PASSED` | `M01` |
 | **`P0-06`** | Daemon CLI startup options | Unified `--crypto required\|legacy\|off`, `--bind <ipv4\|ipv6>`, `--mdns on\|off`, and unknown-flag `exit 2` across Linux and Portable daemons. | `AUTOMATED TESTS PASSED` | `M01` |
 | **`P0-07`** | Blocking interoperability test | Replaced unbounded `readline()` in `tests/test-cross-platform-wire.py` with `selectors.DefaultSelector` deadlines and stderr diagnostics. | `AUTOMATED TESTS PASSED` | `M01` |
-| **`P0-08`** | Outdated User Manual & docs | Updated `docs/usermanual/index.adoc` security posture to `0.1.0-alpha.2` `SYC4` authenticated model. | `IMPLEMENTED` | `M01`/`M14` |
+| **`P0-08`** | Outdated User Manual & docs | Reconciled `docs/usermanual/index.adoc`, `docs/arc42/`, `docs/architecture.md`, `docs/json-contracts.md`, `README.md`, and `CHANGELOG.md` to `0.1.0-alpha.2` (`M00`–`M14`). | `AUTOMATED TESTS PASSED` | `M01`/`M14` |
 
 ---
 
@@ -96,7 +96,7 @@ links are maintained in [`../data/continuity-capability-matrix.json`](../data/co
 | **`SYN-02`** | Opt-In Time-Bounded Device Locator Ring | `IMPLEMENTED` | `AUTOMATED TESTS PASSED` | `M02` |
 | **`SYN-03`** | Open Application Activity Handoff SDK & Conflict Resolver | `IMPLEMENTED` (`continuity_handoff_sdk.h`, `M07`) | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | **`M07`** |
 | **`SYN-04`** | Non-Activating Context-Aware Auxiliary Touch Deck | `IMPLEMENTED` | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | `M11` |
-| **`SYN-05`** | Consent-Gated Local AI & Automation Continuity API | `DESIGN` → `IMPLEMENTED` in `M13` | `TODO` | `M13` |
+| **`SYN-05`** | Consent-Gated Local AI & Automation Continuity API | `IMPLEMENTED` (`agent_automation_v1.c`, `M13`) | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | `M13` |
 
 ---
 
@@ -122,4 +122,4 @@ links are maintained in [`../data/continuity-capability-matrix.json`](../data/co
 - **`M11` — Context-Aware Touch Dashboards vs Wireless Extended Display Architecture** (`DONE` — ADR-0015 cleanly separates `SYN-04` [`IMPLEMENTED`, `touch-display/v1`] from `CONT-05` [`DESIGN`, PipeWire/XDG `ScreenCast` `wireless-display/v1`])
 - **`M12` — Authenticated Media & Screen Streaming Architecture (PipeWire)** (`DONE` — ADR-0016 cleanly separates Tier 1 `media-control/v1` [`IMPLEMENTED` on Linux MPRIS2 + Windows `M09-WIN-05`] from Tier 2 `av-stream/v1` [`DESIGN`, PipeWire authenticated A/V receiver])
 - **`M13` — Optional First-Party Synapse Ecosystem & Developer/AI Agent Integrations** (`DONE` — ADR-0017, `src/agent_automation_v1.{h,c}`, `agent integrations|list|stage-handoff|approve|reject` wired in Linux & Portable CLIs, `tests/agent-automation-v1.c` PASS under GCC + Clang ASan/UBSan; zero mandatory suite dependencies, fail-closed M04 `ai-agent` grant on both staging and approval, `"clipboardReadable":false`)
-- **`M14` — Full Regression Qualification, `arc42`/C4/ADR/Manual Refresh & Public Interactive Website Matrix**
+- **`M14` — Full Regression Qualification, `arc42`/C4/ADR/Manual Refresh & Public Interactive Website Matrix** (`DONE` — `arc42` ADR index `0001`–`0017`, Appendices `A`–`L`, `docs/usermanual/index.adoc`, `docs/json-contracts.md`, `README.md`, `CHANGELOG.md`, CPU-only GCC/Clang ASan+UBSan/Qt6/CMake/MinGW regression PASS, and `synapse-linux.github.io` `develop` matrix synced; physical two-host LAN tests remain `PHYSICAL TEST PENDING`)
