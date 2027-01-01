@@ -1610,8 +1610,33 @@ static int sc_cli_dispatch(int argc, char **argv) {
     } else if (strcmp(cmd, "media") == 0 && argc >= 3) {
         const char *sub = argv[2];
         if (strcmp(sub, "players") == 0) {
-            printf("{\"schema\":\"synapse.continuity.media-players/v1\",\"available\":true,"
-                   "\"count\":0,\"players\":[]}\n");
+            sc_media_player players[SC_MAX_MEDIA_PLAYERS];
+            size_t count = sc_probe_media_players(players, SC_MAX_MEDIA_PLAYERS);
+            if (!as_json) {
+                printf("players: %zu\n", count);
+                for (size_t i = 0U; i < count; ++i) {
+                    printf("  %s %s [%s] %s\n",
+                           players[i].id, players[i].identity,
+                           players[i].playback_status, players[i].title);
+                }
+            } else {
+                sc_json *doc = sc_json_new_object();
+                sc_json_object_set(doc, "schema", sc_json_new_string("synapse.continuity.media-players/v1"));
+                sc_json_object_set(doc, "available", sc_json_new_bool(true));
+                sc_json_object_set(doc, "count", sc_json_new_int((int64_t)count));
+                sc_json *arr = sc_json_new_array();
+                for (size_t i = 0U; i < count; ++i) {
+                    sc_json *p = sc_json_new_object();
+                    sc_json_object_set(p, "id", sc_json_new_string(players[i].id));
+                    sc_json_object_set(p, "identity", sc_json_new_string(players[i].identity));
+                    sc_json_object_set(p, "title", sc_json_new_string(players[i].title));
+                    sc_json_object_set(p, "playbackStatus", sc_json_new_string(players[i].playback_status));
+                    sc_json_object_set(p, "canControl", sc_json_new_bool(players[i].can_control));
+                    sc_json_array_append(arr, p);
+                }
+                sc_json_object_set(doc, "players", arr);
+                print_json_and_free(doc);
+            }
         } else if (strcmp(sub, "send") == 0) {
             char host[64] = {0};
             uint16_t port = 0U;
@@ -1620,12 +1645,24 @@ static int sc_cli_dispatch(int argc, char **argv) {
             } else {
                 sc_identity id;
                 (void)sc_load_or_create_identity(state_dir, &id);
+                sc_media_player players[SC_MAX_MEDIA_PLAYERS];
+                size_t count = sc_probe_media_players(players, SC_MAX_MEDIA_PLAYERS);
                 sc_json *rep = sc_json_new_object();
                 sc_json_object_set(rep, "schema", sc_json_new_string("synapse.continuity.peer-media-report/v1"));
                 sc_json_object_set(rep, "peer", sc_json_new_string(id.peer_id));
                 sc_json_object_set(rep, "available", sc_json_new_bool(true));
-                sc_json_object_set(rep, "playerCount", sc_json_new_int(0));
-                sc_json_object_set(rep, "players", sc_json_new_array());
+                sc_json_object_set(rep, "playerCount", sc_json_new_int((int64_t)count));
+                sc_json *arr = sc_json_new_array();
+                for (size_t i = 0U; i < count; ++i) {
+                    sc_json *p = sc_json_new_object();
+                    sc_json_object_set(p, "id", sc_json_new_string(players[i].id));
+                    sc_json_object_set(p, "identity", sc_json_new_string(players[i].identity));
+                    sc_json_object_set(p, "title", sc_json_new_string(players[i].title));
+                    sc_json_object_set(p, "playbackStatus", sc_json_new_string(players[i].playback_status));
+                    sc_json_object_set(p, "canControl", sc_json_new_bool(players[i].can_control));
+                    sc_json_array_append(arr, p);
+                }
+                sc_json_object_set(rep, "players", arr);
                 sc_secure_zero(&id, sizeof(id));
                 size_t len = 0U;
                 char *raw = sc_json_stringify(rep, &len);
@@ -1636,10 +1673,30 @@ static int sc_cli_dispatch(int argc, char **argv) {
                                                       rpeer, sizeof(rpeer), reason, sizeof(reason));
                 free(raw);
                 if (!ok) rc = print_err(as_json, reason);
-                else printf("{\"schema\":\"synapse.continuity.media-send/v1\",\"sent\":true}\n");
+                else printf("{\"schema\":\"synapse.continuity.media-send/v1\",\"sent\":true,\"players\":%zu}\n", count);
             }
         } else if (strcmp(sub, "command") == 0) {
-            printf("{\"schema\":\"synapse.continuity.media-command/v1\",\"ok\":true}\n");
+            if (argc < 5) {
+                rc = print_err(as_json, "missing-media-arguments");
+            } else {
+                const char *player_id = argv[3];
+                const char *action = argv[4];
+                char reason[64] = {0};
+                if (!sc_media_transport_command(player_id, action, reason, sizeof(reason))) {
+                    rc = print_err(as_json, reason[0] ? reason : "unsupported-media-action");
+                } else if (!as_json) {
+                    printf("media command ok: player=%s action=%s reason=%s\n", player_id, action, reason);
+                } else {
+                    sc_json *res = sc_json_new_object();
+                    sc_json_object_set(res, "schema", sc_json_new_string("synapse.continuity.media-command/v1"));
+                    sc_json_object_set(res, "ok", sc_json_new_bool(true));
+                    sc_json_object_set(res, "accepted", sc_json_new_bool(true));
+                    sc_json_object_set(res, "playerId", sc_json_new_string(player_id));
+                    sc_json_object_set(res, "action", sc_json_new_string(action));
+                    sc_json_object_set(res, "reason", sc_json_new_string(reason));
+                    print_json_and_free(res);
+                }
+            }
         } else {
             rc = print_err(as_json, "unsupported-media-command");
         }
@@ -1744,6 +1801,7 @@ static int sc_cli_dispatch(int argc, char **argv) {
         }
     } else if (strcmp(cmd, "input") == 0 && argc >= 3 && strcmp(argv[2], "topology") == 0) {
         const char *sub = (argc >= 4) ? argv[3] : "show";
+        uint64_t now = sc_now_epoch();
         if (strcmp(sub, "show") == 0) {
             synapse_input_topology topo;
             synapse_input_topo_load(state_dir, &topo);

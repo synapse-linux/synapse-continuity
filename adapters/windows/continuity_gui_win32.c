@@ -59,6 +59,10 @@
 #endif
 
 #define IDI_APP_ICON 101
+#define WM_TRAYICON (WM_APP + 42)
+#ifndef NIN_BALLOONUSERCLICK
+#define NIN_BALLOONUSERCLICK (WM_USER + 5)
+#endif
 
 typedef UINT (WINAPI *GetDpiForWindowFn)(HWND);
 typedef HRESULT (WINAPI *SetWindowThemeFn)(HWND, LPCWSTR, LPCWSTR);
@@ -128,6 +132,14 @@ enum {
     ID_BTN_CH_PIN,
     ID_BTN_CH_DELETE,
     ID_BTN_CH_CLEAR,
+    ID_BTN_MEDIA_PREV,
+    ID_BTN_MEDIA_PLAY,
+    ID_BTN_MEDIA_NEXT,
+    ID_BTN_MEDIA_SEND,
+    ID_BTN_REG_SHELL,
+    ID_BTN_WIN_NET,
+    ID_BTN_WIN_CLIP,
+    ID_BTN_WIN_NOTIF,
 
     ID_EDIT_PEER_HOST = 301,
     ID_EDIT_PEER_PORT,
@@ -135,11 +147,17 @@ enum {
     ID_EDIT_PAIR_ID,
     ID_EDIT_PAIR_PUB,
     ID_EDIT_PAIR_LABEL,
-    ID_LIST_ITEMS
+    ID_LIST_ITEMS,
+
+    ID_TRAY_OPEN = 901,
+    ID_TRAY_CLIPHIST,
+    ID_TRAY_SHARE,
+    ID_TRAY_QR,
+    ID_TRAY_EXIT
 };
 
-#define MAX_BTNS 32
-#define MAX_CARDS 8
+#define MAX_BTNS 48
+#define MAX_CARDS 10
 #define MAX_FRAMES 8
 
 typedef struct {
@@ -219,6 +237,18 @@ static char g_invite_uri[CONTINUITY_PAIR_URI_MAX] = "";
 static uint8_t g_qr_modules[CONTINUITY_QR_MAX_SIZE * CONTINUITY_QR_MAX_SIZE];
 static int g_qr_dim = 0;
 static HWND g_qr_wnd = NULL;
+
+/* M09-WIN-01..03: System Tray, notifications, Explorer share & synapse:// deep links */
+static NOTIFYICONDATAW g_nid;
+static bool g_tray_active = false;
+static bool g_headless_mode = false;
+static bool g_force_quit = false;
+static bool g_tray_close_notified = false;
+static int g_last_notify_section = 0;
+static char g_last_notified_trx[64] = "";
+static char g_last_notified_hoff[64] = "";
+static wchar_t g_pending_share_file[MAX_PATH] = L"";
+static wchar_t g_pending_pair_uri[CONTINUITY_PAIR_URI_MAX] = L"";
 
 static int S(int px) {
     return MulDiv(px, (int)g_dpi, 96);
@@ -637,6 +667,14 @@ static void layout_controls(HWND hwnd) {
     show_ctrl(find_btn(ID_BTN_CH_PIN), false);
     show_ctrl(find_btn(ID_BTN_CH_DELETE), false);
     show_ctrl(find_btn(ID_BTN_CH_CLEAR), false);
+    show_ctrl(find_btn(ID_BTN_MEDIA_PREV), false);
+    show_ctrl(find_btn(ID_BTN_MEDIA_PLAY), false);
+    show_ctrl(find_btn(ID_BTN_MEDIA_NEXT), false);
+    show_ctrl(find_btn(ID_BTN_MEDIA_SEND), false);
+    show_ctrl(find_btn(ID_BTN_REG_SHELL), false);
+    show_ctrl(find_btn(ID_BTN_WIN_NET), false);
+    show_ctrl(find_btn(ID_BTN_WIN_CLIP), false);
+    show_ctrl(find_btn(ID_BTN_WIN_NOTIF), false);
 
     int y = S(84);
     int gap = S(12);
@@ -703,13 +741,28 @@ static void layout_controls(HWND hwnd) {
         place_ctrl(find_btn(ID_BTN_OPEN_HANDOFF), cx + S(16) + url_w + S(16) + b1w,   y + S(54), b2w, S(32), true);
         y += c1_h + gap;
     } else if (g_section == 4) {
-        /* 4: Media Control */
-        int c1_h = S(92);
+        /* 4: Media Control (M09-WIN-05: Windows System Media + MPRIS2 peer snapshots) */
+        int c0_h = S(74);
+        push_card(cx, y, content_w, c0_h,
+                  trw(L"Target Workstation", L"Postazione Destinazione"),
+                  trw(L"Sync local Windows media status to a paired peer over SYC4",
+                      L"Sincronizza lo stato multimediale Windows verso un nodo associato SYC4"));
+        int port_w = S(84), host_w = S(190);
+        push_edit_frame(g_edit_port, cx + content_w - S(16) - port_w, y + S(21), port_w, S(32), true);
+        push_edit_frame(g_edit_host, cx + content_w - S(16) - port_w - S(8) - host_w, y + S(21), host_w, S(32), true);
+        y += c0_h + gap;
+
+        int c1_h = S(96);
         push_card(cx, y, content_w, c1_h,
-                  trw(L"Remote Media Playback Control", L"Controllo Riproduzione Multimediale"),
-                  trw(L"MPRIS2 playback snapshots and transport control from paired Linux workstations",
-                      L"Stato di riproduzione MPRIS2 e comandi dai nodi Linux associati"));
-        place_ctrl(find_btn(ID_BTN_REFRESH), S(12), bot_y, nav_w - S(24), S(32), true);
+                  trw(L"Windows & Remote Media Transport", L"Controllo Riproduzione Windows e Remoto"),
+                  trw(L"Controls active Windows media session (SMTC/media keys) and shares status with paired nodes",
+                      L"Controlla la sessione multimediale Windows (tasti media/SMTC) e condivide lo stato coi peer"));
+        int bw = (content_w - S(32) - S(24)) / 4;
+        int by = y + S(52);
+        place_ctrl(find_btn(ID_BTN_MEDIA_PREV), cx + S(16),                   by, bw, S(32), true);
+        place_ctrl(find_btn(ID_BTN_MEDIA_PLAY), cx + S(16) + (bw + S(8)),     by, bw, S(32), true);
+        place_ctrl(find_btn(ID_BTN_MEDIA_NEXT), cx + S(16) + (bw + S(8)) * 2, by, bw, S(32), true);
+        place_ctrl(find_btn(ID_BTN_MEDIA_SEND), cx + S(16) + (bw + S(8)) * 3, by, bw, S(32), true);
         y += c1_h + gap;
     } else if (g_section == 5) {
         /* 5: Device Locator */
@@ -731,30 +784,43 @@ static void layout_controls(HWND hwnd) {
         place_ctrl(find_btn(ID_BTN_SEND_RING), cx + S(16) + S(200), y + S(52), S(190), S(32), true);
         y += c2_h + gap;
     } else {
-        /* 5: Devices & Keys */
-        int c1_h = S(98);
+        /* 6: Devices & Keys + Windows 10/11 Integration (M09-WIN-02..04) */
+        int c1_h = S(90);
         push_card(cx, y, content_w, c1_h,
                   trw(L"This Windows Device Identity", L"Identit\u00e0 di Questo PC Windows"),
                   trw(L"Ed25519 key stored locally; share the QR code or link to pair another device",
                       L"Chiave Ed25519 locale; condividi il QR o il link per associare un dispositivo"));
-        place_ctrl(g_lbl_identity, cx + S(16), y + S(54), content_w - S(32) - S(340), S(24), true);
-        place_ctrl(find_btn(ID_BTN_SHOW_QR),     cx + content_w - S(16) - S(326), y + S(50), S(156), S(32), true);
-        place_ctrl(find_btn(ID_BTN_COPY_MY_KEY), cx + content_w - S(16) - S(162), y + S(50), S(162), S(32), true);
+        place_ctrl(g_lbl_identity, cx + S(16), y + S(50), content_w - S(32) - S(340), S(24), true);
+        place_ctrl(find_btn(ID_BTN_SHOW_QR),     cx + content_w - S(16) - S(326), y + S(46), S(156), S(32), true);
+        place_ctrl(find_btn(ID_BTN_COPY_MY_KEY), cx + content_w - S(16) - S(162), y + S(46), S(162), S(32), true);
         y += c1_h + gap;
 
-        int c2_h = S(100);
+        int c2_h = S(92);
         push_card(cx, y, content_w, c2_h,
                   trw(L"Pair New Device", L"Associa Nuovo Dispositivo"),
                   trw(L"Paste a synapse://pair/v1 link, or enter Peer ID, Ed25519 key, and label",
                       L"Incolla un link synapse://pair/v1 oppure ID, chiave Ed25519 e nome"));
         int add_w = S(104), lbl_w = S(136), id_w = S(138);
         int pub_w = content_w - S(32) - add_w - lbl_w - id_w - S(24);
-        int ey = y + S(52);
+        int ey = y + S(48);
         push_edit_frame(g_edit_pair_id,  cx + S(16),                                    ey, id_w,  S(32), true);
         push_edit_frame(g_edit_pair_pub, cx + S(16) + id_w + S(8),                      ey, pub_w, S(32), true);
         push_edit_frame(g_edit_pair_lbl, cx + S(16) + id_w + S(16) + pub_w,             ey, lbl_w, S(32), true);
         place_ctrl(find_btn(ID_BTN_PAIR_ADD), cx + S(16) + id_w + S(24) + pub_w + lbl_w, ey, add_w, S(32), true);
         y += c2_h + gap;
+
+        int c3_h = S(88);
+        push_card(cx, y, content_w, c3_h,
+                  trw(L"Windows 10/11 Shell & System Settings", L"Integrazione Shell e Impostazioni Windows"),
+                  trw(L"User-scope Explorer context menu, synapse:// handler, and direct Windows Settings pages",
+                      L"Menu contestuale Explorer utente, protocollo synapse:// e collegamenti alle Impostazioni Windows"));
+        int bw = (content_w - S(32) - S(24)) / 4;
+        int by = y + S(46);
+        place_ctrl(find_btn(ID_BTN_REG_SHELL), cx + S(16),                   by, bw, S(32), true);
+        place_ctrl(find_btn(ID_BTN_WIN_NET),   cx + S(16) + (bw + S(8)),     by, bw, S(32), true);
+        place_ctrl(find_btn(ID_BTN_WIN_CLIP),  cx + S(16) + (bw + S(8)) * 2, by, bw, S(32), true);
+        place_ctrl(find_btn(ID_BTN_WIN_NOTIF), cx + S(16) + (bw + S(8)) * 3, by, bw, S(32), true);
+        y += c3_h + gap;
     }
 
     /* Bottom Activity / Devices Card */
@@ -807,7 +873,15 @@ static void update_localized_labels(HWND hwnd) {
         {ID_BTN_OPEN_DESKFLOW,L"Launch Deskflow",         L"Apri Deskflow"},
         {ID_BTN_ARM_RING,     L"Arm Locator (1h)",        L"Attiva Squillo (1h)"},
         {ID_BTN_SEND_RING,    L"Ring Peer Device",        L"Fai Suonare PC"},
-        {ID_BTN_PAIR_ADD,     L"Trust Peer",              L"Associa"}
+        {ID_BTN_PAIR_ADD,     L"Trust Peer",              L"Associa"},
+        {ID_BTN_MEDIA_PREV,   L"Previous",                L"Precedente"},
+        {ID_BTN_MEDIA_PLAY,   L"Play / Pause",            L"Riproduci / Pausa"},
+        {ID_BTN_MEDIA_NEXT,   L"Next Track",              L"Successivo"},
+        {ID_BTN_MEDIA_SEND,   L"Sync Snapshot",           L"Invia Stato"},
+        {ID_BTN_REG_SHELL,    L"Register Explorer && URI",L"Registra Explorer e URI"},
+        {ID_BTN_WIN_NET,      L"Network Settings",        L"Impostazioni Rete"},
+        {ID_BTN_WIN_CLIP,     L"Clipboard Settings",      L"Impostazioni Appunti"},
+        {ID_BTN_WIN_NOTIF,    L"Notifications",           L"Notifiche Windows"}
     };
     for (size_t i = 0; i < sizeof(btns) / sizeof(btns[0]); ++i) {
         HWND b = find_btn(btns[i].id);
@@ -995,6 +1069,60 @@ static void refresh_state(void) {
             L"READY|No pending transfers. Pair a Linux, Windows, or macOS node in Devices & Keys.",
             L"PRONTO|Nessun trasferimento in coda. Associa un nodo in Dispositivi e Chiavi.");
         SendMessageW(g_list_items, LB_ADDSTRING, 0, (LPARAM)empty_msg);
+    }
+
+    if (g_section == 4) {
+        char *mp_raw = run_cli_capture(L"media players --format json");
+        sc_json *mp_doc = mp_raw ? sc_json_parse(mp_raw, strlen(mp_raw)) : NULL;
+        free(mp_raw);
+        const sc_json *mp_arr = mp_doc ? sc_json_object_get(mp_doc, "players") : NULL;
+        for (size_t i = 0; i < sc_json_array_len(mp_arr); ++i) {
+            const sc_json *p = sc_json_array_at(mp_arr, i);
+            char row[320];
+            snprintf(row, sizeof(row), "MEDIA|%s — %s (%s)",
+                     sc_json_obj_str(p, "identity", "Windows Media"),
+                     sc_json_obj_str(p, "title", "Ready"),
+                     sc_json_obj_str(p, "playbackStatus", "Ready"));
+            wchar_t wrow[320];
+            utf8_to_wide(row, wrow, 320);
+            SendMessageW(g_list_items, LB_ADDSTRING, 0, (LPARAM)wrow);
+        }
+        sc_json_free(mp_doc);
+    }
+
+    /* M09-WIN-01: Native tray notification on new incoming transfer or activity handoff */
+    if (g_tray_active && !g_headless_mode) {
+        if (g_first_trx_id[0] && strcmp(g_first_trx_id, g_last_notified_trx) != 0) {
+            snprintf(g_last_notified_trx, sizeof(g_last_notified_trx), "%s", g_first_trx_id);
+            wchar_t wname[160], wbody[256];
+            utf8_to_wide(g_first_trx_name[0] ? g_first_trx_name : "payload", wname, 160);
+            _snwprintf(wbody, 255, trw(L"Incoming verified transfer: %ls. Click to review and accept.",
+                                       L"Trasferimento verificato in arrivo: %ls. Clicca per aprire."), wname);
+            wbody[255] = L'\0';
+            g_last_notify_section = 0;
+            NOTIFYICONDATAW nd = g_nid;
+            nd.uFlags = NIF_INFO;
+            nd.dwInfoFlags = NIIF_INFO;
+            wcsncpy(nd.szInfoTitle, trw(L"Synapse Continuity — Incoming Transfer",
+                                        L"Synapse Continuity — Nuovo Trasferimento"), 63);
+            nd.szInfoTitle[63] = L'\0';
+            wcsncpy(nd.szInfo, wbody, 255);
+            nd.szInfo[255] = L'\0';
+            Shell_NotifyIconW(NIM_MODIFY, &nd);
+        } else if (g_first_handoff_id[0] && strcmp(g_first_handoff_id, g_last_notified_hoff) != 0) {
+            snprintf(g_last_notified_hoff, sizeof(g_last_notified_hoff), "%s", g_first_handoff_id);
+            g_last_notify_section = 3;
+            NOTIFYICONDATAW nd = g_nid;
+            nd.uFlags = NIF_INFO;
+            nd.dwInfoFlags = NIIF_INFO;
+            wcsncpy(nd.szInfoTitle, trw(L"Synapse Continuity — Activity Handoff",
+                                        L"Synapse Continuity — Continuit\u00e0 Attivit\u00e0"), 63);
+            nd.szInfoTitle[63] = L'\0';
+            wcsncpy(nd.szInfo, trw(L"A paired device sent an activity or link to resume. Click to review.",
+                                   L"Un dispositivo associato ha inviato un'attivit\u00e0 o un link. Clicca per aprire."), 255);
+            nd.szInfo[255] = L'\0';
+            Shell_NotifyIconW(NIM_MODIFY, &nd);
+        }
     }
 
     if (!g_status_msg[0]) {
@@ -1270,6 +1398,73 @@ static bool save_window_bmp(HWND hwnd, const wchar_t *out_path) {
     return ok;
 }
 
+static bool register_windows_shell_integration(bool enable) {
+    if (!enable) {
+        RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\SynapseContinuity");
+        RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\shell\\SynapseContinuity");
+        RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\synapse");
+        return true;
+    }
+    wchar_t exe_path[MAX_PATH] = L"";
+    if (GetModuleFileNameW(NULL, exe_path, MAX_PATH) == 0 || !exe_path[0]) return false;
+
+    const wchar_t *verb_lbl = trw(L"Send with Synapse Continuity...", L"Invia con Synapse Continuity...");
+    wchar_t share_cmd[MAX_PATH + 64];
+    wchar_t pair_cmd[MAX_PATH + 64];
+    wchar_t icon_val[MAX_PATH + 16];
+    _snwprintf(share_cmd, MAX_PATH + 63, L"\"%ls\" --share-file \"%%1\"", exe_path);
+    _snwprintf(pair_cmd, MAX_PATH + 63, L"\"%ls\" --pair-uri \"%%1\"", exe_path);
+    _snwprintf(icon_val, MAX_PATH + 15, L"\"%ls\",0", exe_path);
+    share_cmd[MAX_PATH + 63] = pair_cmd[MAX_PATH + 63] = icon_val[MAX_PATH + 15] = L'\0';
+
+    bool ok = true;
+    static const wchar_t *const shell_keys[2] = {
+        L"Software\\Classes\\*\\shell\\SynapseContinuity",
+        L"Software\\Classes\\Directory\\shell\\SynapseContinuity"
+    };
+    for (int i = 0; i < 2; ++i) {
+        HKEY sk = NULL;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, shell_keys[i], 0, NULL, 0, KEY_SET_VALUE, NULL, &sk, NULL) == ERROR_SUCCESS) {
+            RegSetValueExW(sk, NULL, 0, REG_SZ, (const BYTE *)verb_lbl, (DWORD)((wcslen(verb_lbl) + 1) * sizeof(wchar_t)));
+            RegSetValueExW(sk, L"Icon", 0, REG_SZ, (const BYTE *)exe_path, (DWORD)((wcslen(exe_path) + 1) * sizeof(wchar_t)));
+            HKEY ck = NULL;
+            if (RegCreateKeyExW(sk, L"command", 0, NULL, 0, KEY_SET_VALUE, NULL, &ck, NULL) == ERROR_SUCCESS) {
+                RegSetValueExW(ck, NULL, 0, REG_SZ, (const BYTE *)share_cmd, (DWORD)((wcslen(share_cmd) + 1) * sizeof(wchar_t)));
+                RegCloseKey(ck);
+            } else {
+                ok = false;
+            }
+            RegCloseKey(sk);
+        } else {
+            ok = false;
+        }
+    }
+
+    HKEY pk = NULL;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\synapse", 0, NULL, 0, KEY_SET_VALUE, NULL, &pk, NULL) == ERROR_SUCCESS) {
+        const wchar_t *proto_desc = L"URL:Synapse Continuity Protocol";
+        const wchar_t *empty_w = L"";
+        RegSetValueExW(pk, NULL, 0, REG_SZ, (const BYTE *)proto_desc, (DWORD)((wcslen(proto_desc) + 1) * sizeof(wchar_t)));
+        RegSetValueExW(pk, L"URL Protocol", 0, REG_SZ, (const BYTE *)empty_w, sizeof(wchar_t));
+        HKEY ik = NULL;
+        if (RegCreateKeyExW(pk, L"DefaultIcon", 0, NULL, 0, KEY_SET_VALUE, NULL, &ik, NULL) == ERROR_SUCCESS) {
+            RegSetValueExW(ik, NULL, 0, REG_SZ, (const BYTE *)icon_val, (DWORD)((wcslen(icon_val) + 1) * sizeof(wchar_t)));
+            RegCloseKey(ik);
+        }
+        HKEY ck = NULL;
+        if (RegCreateKeyExW(pk, L"shell\\open\\command", 0, NULL, 0, KEY_SET_VALUE, NULL, &ck, NULL) == ERROR_SUCCESS) {
+            RegSetValueExW(ck, NULL, 0, REG_SZ, (const BYTE *)pair_cmd, (DWORD)((wcslen(pair_cmd) + 1) * sizeof(wchar_t)));
+            RegCloseKey(ck);
+        } else {
+            ok = false;
+        }
+        RegCloseKey(pk);
+    } else {
+        ok = false;
+    }
+    return ok;
+}
+
 static bool pair_link_safe(const wchar_t *w) {
     size_t n = wcslen(w);
     if (n < 20U || n >= CONTINUITY_PAIR_URI_MAX || wcsncmp(w, L"synapse://pair/v1?", 18) != 0) return false;
@@ -1441,6 +1636,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         add_btn(hwnd, L"", ID_BTN_PAIR_ADD,    BTN_PRIMARY);
         add_btn(hwnd, L"", ID_BTN_SHOW_QR,     BTN_PRIMARY);
         add_btn(hwnd, L"", ID_BTN_COPY_MY_KEY, BTN_SECONDARY);
+        add_btn(hwnd, L"", ID_BTN_MEDIA_PREV,  BTN_SECONDARY);
+        add_btn(hwnd, L"", ID_BTN_MEDIA_PLAY,  BTN_PRIMARY);
+        add_btn(hwnd, L"", ID_BTN_MEDIA_NEXT,  BTN_SECONDARY);
+        add_btn(hwnd, L"", ID_BTN_MEDIA_SEND,  BTN_SECONDARY);
+        add_btn(hwnd, L"", ID_BTN_REG_SHELL,   BTN_PRIMARY);
+        add_btn(hwnd, L"", ID_BTN_WIN_NET,     BTN_SECONDARY);
+        add_btn(hwnd, L"", ID_BTN_WIN_CLIP,    BTN_SECONDARY);
+        add_btn(hwnd, L"", ID_BTN_WIN_NOTIF,   BTN_SECONDARY);
+
+        if (g_pending_pair_uri[0]) {
+            SetWindowTextW(g_edit_pair_pub, g_pending_pair_uri);
+        }
 
         g_list_items = CreateWindowExW(0, L"LISTBOX", NULL,
                                        WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
@@ -1457,7 +1664,69 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         update_localized_labels(hwnd);
         layout_controls(hwnd);
         refresh_state();
+        if (!g_headless_mode) {
+            ZeroMemory(&g_nid, sizeof(g_nid));
+            g_nid.cbSize = sizeof(g_nid);
+            g_nid.hWnd = hwnd;
+            g_nid.uID = 1;
+            g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+            g_nid.uCallbackMessage = WM_TRAYICON;
+            g_nid.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDI_APP_ICON));
+            wcsncpy(g_nid.szTip, L"Synapse Continuity (SYC4 Encrypted)", 127);
+            g_nid.szTip[127] = L'\0';
+            g_tray_active = (Shell_NotifyIconW(NIM_ADD, &g_nid) == TRUE);
+        }
         SetTimer(hwnd, 1, 3000, NULL);
+        return 0;
+    }
+
+    case WM_CLOSE:
+        if (g_tray_active && !g_force_quit && !g_headless_mode) {
+            ShowWindow(hwnd, SW_HIDE);
+            if (!g_tray_close_notified) {
+                g_tray_close_notified = true;
+                NOTIFYICONDATAW nd = g_nid;
+                nd.uFlags = NIF_INFO;
+                nd.dwInfoFlags = NIIF_INFO;
+                wcsncpy(nd.szInfoTitle, L"Synapse Continuity", 63);
+                nd.szInfoTitle[63] = L'\0';
+                wcsncpy(nd.szInfo, trw(L"Still running in the system tray. Right-click the icon to exit.",
+                                       L"Attivo nell'area di notifica. Clic destro sull'icona per uscire."), 255);
+                nd.szInfo[255] = L'\0';
+                Shell_NotifyIconW(NIM_MODIFY, &nd);
+            }
+            return 0;
+        }
+        DestroyWindow(hwnd);
+        return 0;
+
+    case WM_TRAYICON: {
+        UINT ev = LOWORD(lp);
+        if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK || ev == NIN_BALLOONUSERCLICK) {
+            if (ev == NIN_BALLOONUSERCLICK && g_last_notify_section >= 0 && g_last_notify_section <= 6) {
+                g_section = g_last_notify_section;
+                update_localized_labels(hwnd);
+                layout_controls(hwnd);
+            }
+            ShowWindow(hwnd, SW_SHOWNORMAL);
+            SetForegroundWindow(hwnd);
+            refresh_state();
+        } else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
+            POINT pt;
+            GetCursorPos(&pt);
+            HMENU menu = CreatePopupMenu();
+            if (menu) {
+                AppendMenuW(menu, MF_STRING, ID_TRAY_OPEN, trw(L"Open Synapse Continuity", L"Apri Synapse Continuity"));
+                AppendMenuW(menu, MF_STRING, ID_TRAY_CLIPHIST, trw(L"Clipboard History", L"Cronologia Appunti"));
+                AppendMenuW(menu, MF_STRING, ID_TRAY_SHARE, trw(L"Send File...", L"Invia File..."));
+                AppendMenuW(menu, MF_STRING, ID_TRAY_QR, trw(L"Show Pairing QR", L"Mostra QR Associazione"));
+                AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+                AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, trw(L"Exit", L"Esci"));
+                SetForegroundWindow(hwnd);
+                TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, NULL);
+                DestroyMenu(menu);
+            }
+        }
         return 0;
     }
 
@@ -1545,6 +1814,39 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_COMMAND: {
         int id = LOWORD(wp);
+        if (id == ID_TRAY_OPEN) {
+            ShowWindow(hwnd, SW_SHOWNORMAL);
+            SetForegroundWindow(hwnd);
+            refresh_state();
+            return 0;
+        }
+        if (id == ID_TRAY_CLIPHIST) {
+            g_section = 1;
+            update_localized_labels(hwnd);
+            layout_controls(hwnd);
+            ShowWindow(hwnd, SW_SHOWNORMAL);
+            SetForegroundWindow(hwnd);
+            refresh_state();
+            return 0;
+        }
+        if (id == ID_TRAY_SHARE) {
+            g_section = 0;
+            update_localized_labels(hwnd);
+            layout_controls(hwnd);
+            ShowWindow(hwnd, SW_SHOWNORMAL);
+            SetForegroundWindow(hwnd);
+            PostMessageW(hwnd, WM_COMMAND, (WPARAM)ID_BTN_SEND_FILE, 0);
+            return 0;
+        }
+        if (id == ID_TRAY_QR) {
+            show_qr_window(hwnd);
+            return 0;
+        }
+        if (id == ID_TRAY_EXIT) {
+            g_force_quit = true;
+            DestroyWindow(hwnd);
+            return 0;
+        }
         if (id >= ID_NAV_SHARE && id <= ID_NAV_DEVICES) {
             g_section = id - ID_NAV_SHARE;
             update_localized_labels(hwnd);
@@ -1610,18 +1912,39 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             refresh_state();
         } else if (id == ID_BTN_SEND_FILE) {
             wchar_t file_buf[MAX_PATH] = L"";
-            OPENFILENAMEW ofn;
-            ZeroMemory(&ofn, sizeof(ofn));
-            ofn.lStructSize = sizeof(ofn);
-            ofn.hwndOwner = hwnd;
-            ofn.lpstrFile = file_buf;
-            ofn.nMaxFile = MAX_PATH;
-            ofn.lpstrFilter = g_lang_it ? L"Tutti i file (*.*)\0*.*\0" : L"All files (*.*)\0*.*\0";
-            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-            if (GetOpenFileNameW(&ofn)) {
+            bool have_path = false;
+            if (g_pending_share_file[0]) {
+                DWORD attrs = GetFileAttributesW(g_pending_share_file);
+                if (attrs != INVALID_FILE_ATTRIBUTES) {
+                    wcsncpy(file_buf, g_pending_share_file, MAX_PATH - 1);
+                    file_buf[MAX_PATH - 1] = L'\0';
+                    have_path = true;
+                }
+                g_pending_share_file[0] = L'\0';
+            }
+            if (!have_path) {
+                OPENFILENAMEW ofn;
+                ZeroMemory(&ofn, sizeof(ofn));
+                ofn.lStructSize = sizeof(ofn);
+                ofn.hwndOwner = hwnd;
+                ofn.lpstrFile = file_buf;
+                ofn.nMaxFile = MAX_PATH;
+                ofn.lpstrFilter = g_lang_it ? L"Tutti i file (*.*)\0*.*\0" : L"All files (*.*)\0*.*\0";
+                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+                have_path = (GetOpenFileNameW(&ofn) == TRUE);
+            }
+            if (have_path) {
+                DWORD attrs = GetFileAttributesW(file_buf);
+                bool is_dir = (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
                 wchar_t args[1024];
-                _snwprintf(args, 1023, L"file send %ls %ls --file \"%ls\" --crypto --format json",
-                           host_w, port_w, file_buf);
+                if (is_dir) {
+                    _snwprintf(args, 1023, L"file stream-send-dir %ls %ls --dir \"%ls\" --crypto --format json",
+                               host_w, port_w, file_buf);
+                } else {
+                    _snwprintf(args, 1023, L"file send %ls %ls --file \"%ls\" --crypto --format json",
+                               host_w, port_w, file_buf);
+                }
+                args[1023] = L'\0';
                 char *res = run_cli_capture(args);
                 snprintf(g_status_msg, sizeof(g_status_msg), "%s: %s",
                          trc("Encrypted file transfer", "Invio file cifrato"), res ? res : "error");
@@ -1746,11 +2069,50 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                      trc("Ed25519 trust updated", "Associazione Ed25519 aggiornata"), res ? res : "");
             free(res);
             refresh_state();
+        } else if (id == ID_BTN_MEDIA_PREV || id == ID_BTN_MEDIA_PLAY || id == ID_BTN_MEDIA_NEXT) {
+            const wchar_t *act = (id == ID_BTN_MEDIA_PREV) ? L"previous"
+                               : (id == ID_BTN_MEDIA_NEXT) ? L"next"
+                               : L"play-pause";
+            wchar_t args[256];
+            _snwprintf(args, 255, L"media command win32.system.media %ls --format json", act);
+            args[255] = L'\0';
+            char *res = run_cli_capture(args);
+            snprintf(g_status_msg, sizeof(g_status_msg), "%s: %s",
+                     trc("Media transport", "Controllo media"), res ? res : "error");
+            free(res);
+            refresh_state();
+        } else if (id == ID_BTN_MEDIA_SEND) {
+            wchar_t args[512];
+            _snwprintf(args, 511, L"media send %ls %ls --crypto --format json", host_w, port_w);
+            args[511] = L'\0';
+            char *res = run_cli_capture(args);
+            snprintf(g_status_msg, sizeof(g_status_msg), "%s: %s",
+                     trc("Media snapshot synced", "Stato media inviato"), res ? res : "error");
+            free(res);
+            refresh_state();
+        } else if (id == ID_BTN_REG_SHELL) {
+            bool ok = register_windows_shell_integration(true);
+            snprintf(g_status_msg, sizeof(g_status_msg), "%s",
+                     ok ? trc("Registered Explorer context menu & synapse:// URL handler (user scope).",
+                              "Registrati menu contestuale Explorer e protocollo synapse:// (profilo utente).")
+                        : trc("Failed to register Windows shell integration.",
+                              "Registrazione integrazione shell Windows fallita."));
+            refresh_state();
+        } else if (id == ID_BTN_WIN_NET) {
+            ShellExecuteW(hwnd, L"open", L"ms-settings:network-status", NULL, NULL, SW_SHOWNORMAL);
+        } else if (id == ID_BTN_WIN_CLIP) {
+            ShellExecuteW(hwnd, L"open", L"ms-settings:clipboard", NULL, NULL, SW_SHOWNORMAL);
+        } else if (id == ID_BTN_WIN_NOTIF) {
+            ShellExecuteW(hwnd, L"open", L"ms-settings:notifications", NULL, NULL, SW_SHOWNORMAL);
         }
         return 0;
     }
 
     case WM_DESTROY:
+        if (g_tray_active) {
+            Shell_NotifyIconW(NIM_DELETE, &g_nid);
+            g_tray_active = false;
+        }
         KillTimer(hwnd, 1);
         PostQuitMessage(0);
         return 0;
@@ -1779,10 +2141,39 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR lpCmd, int nShow) {
     for (int i = 1; i < __argc; ++i) {
         if (!__wargv) break;
         if (wcscmp(__wargv[i], L"--smoke-exit") == 0) {
+            g_headless_mode = true;
             char *res = run_cli_capture(L"selftest --format json");
             bool ok = res && strstr(res, "\"cryptoOk\":true") != NULL;
             free(res);
             return ok ? 0 : 1;
+        } else if (wcscmp(__wargv[i], L"--register-shell") == 0) {
+            return register_windows_shell_integration(true) ? 0 : 1;
+        } else if (wcscmp(__wargv[i], L"--unregister-shell") == 0) {
+            return register_windows_shell_integration(false) ? 0 : 1;
+        } else if (wcscmp(__wargv[i], L"--share-file") == 0 && i + 1 < __argc) {
+            wcsncpy(g_pending_share_file, __wargv[++i], MAX_PATH - 1);
+            g_pending_share_file[MAX_PATH - 1] = L'\0';
+            g_section = 0;
+            snprintf(g_status_msg, sizeof(g_status_msg), "%s",
+                     trc("File staged from Explorer. Confirm Target Workstation and click Send File.",
+                         "File selezionato da Explorer. Verifica la destinazione e clicca Invia File."));
+        } else if (wcscmp(__wargv[i], L"--pair-uri") == 0 && i + 1 < __argc) {
+            const wchar_t *u = __wargv[++i];
+            if (pair_link_safe(u)) {
+                wcsncpy(g_pending_pair_uri, u, CONTINUITY_PAIR_URI_MAX - 1);
+                g_pending_pair_uri[CONTINUITY_PAIR_URI_MAX - 1] = L'\0';
+                g_section = 6;
+                snprintf(g_status_msg, sizeof(g_status_msg), "%s",
+                         trc("Pairing link loaded from synapse:// URI. Click Trust Peer to confirm.",
+                             "Link caricato da URI synapse://. Clicca Associa per confermare."));
+            }
+        } else if (wcsncmp(__wargv[i], L"synapse://pair/v1?", 18) == 0 && pair_link_safe(__wargv[i])) {
+            wcsncpy(g_pending_pair_uri, __wargv[i], CONTINUITY_PAIR_URI_MAX - 1);
+            g_pending_pair_uri[CONTINUITY_PAIR_URI_MAX - 1] = L'\0';
+            g_section = 6;
+            snprintf(g_status_msg, sizeof(g_status_msg), "%s",
+                     trc("Pairing link loaded from synapse:// URI. Click Trust Peer to confirm.",
+                         "Link caricato da URI synapse://. Clicca Associa per confermare."));
         } else if (wcscmp(__wargv[i], L"--lang") == 0 && i + 1 < __argc) {
             ++i;
             g_lang_it = (wcscmp(__wargv[i], L"it") == 0 || wcscmp(__wargv[i], L"it_IT") == 0);
@@ -1795,6 +2186,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR lpCmd, int nShow) {
             int sec = _wtoi(__wargv[++i]);
             if (sec >= 0 && sec <= 6) g_section = sec;
         } else if (wcscmp(__wargv[i], L"--screenshot-bmp") == 0 && i + 1 < __argc) {
+            g_headless_mode = true;
             screenshot_path = __wargv[++i];
         }
     }

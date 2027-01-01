@@ -100,6 +100,21 @@ bool sc_trigger_notification(const char *title, const char *body);
 /* Cross-OS Deskflow input-sharing helper */
 bool sc_find_deskflow_binary(char *out, size_t cap);
 
+/* M09-WIN-05: Cross-platform system media session probe & transport control */
+#define SC_MAX_MEDIA_PLAYERS 8U
+
+typedef struct {
+    char id[64];
+    char identity[64];
+    char title[128];
+    char playback_status[24];
+    bool can_control;
+} sc_media_player;
+
+size_t sc_probe_media_players(sc_media_player *out, size_t max_out);
+bool sc_media_transport_command(const char *player_id, const char *action,
+                                char *reason_out, size_t reason_cap);
+
 /* Optional mDNS discovery/advertisement (macOS Bonjour dns_sd.h / Windows dnssd.dll) */
 size_t sc_mdns_browse_peers(uint32_t window_ms, sc_mdns_peer *out, size_t max_peers, bool *available_out);
 
