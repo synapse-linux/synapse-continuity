@@ -327,14 +327,16 @@ $(BUILD_DIR)/input-topology-v2-test: tests/input-topology-v2.c src/input_topolog
 input-topology-v2-test: $(BUILD_DIR)/input-topology-v2-test
 	"$(BUILD_DIR)/input-topology-v2-test"
 
+OFFSCREEN_GUI_ENV = DISPLAY= WAYLAND_DISPLAY= QT_QPA_PLATFORM=offscreen QT_QPA_OFFSCREEN_NO_GLX=1 QT_QUICK_BACKEND=software
+
 gui-test: test-plugin-manifest test-i18n $(TARGET) $(DAEMON_TARGET) $(TOUCH_GUI_TARGET) $(TOUCH_GUI_TEST)
 	"$(QMLLINT)" --max-warnings 0 $(GUI_QML) tests/qml/tst_continuity_plugin_lifecycle.qml
-	$(TEST_ENV) QT_QPA_PLATFORM=offscreen SYNAPSE_TEST_CLI_BIN="$(abspath $(TARGET))" SYNAPSE_TEST_DAEMON_BIN="$(abspath $(DAEMON_TARGET))" SYNAPSE_TEST_EXAMPLE_PROFILE="$(abspath examples/dashboards/mmorpg-companion.json)" "$(TOUCH_GUI_TEST)"
-	QT_QPA_PLATFORM=offscreen "$(QMLTESTRUNNER)" -translation "$(BUILD_DIR)/i18n/synapse-continuity_en_US.qm" -input tests/qml/tst_continuity_plugin_lifecycle.qml
-	$(TEST_ENV) QT_QPA_PLATFORM=offscreen "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --surface touch --locale en_US --smoke-exit
-	$(TEST_ENV) QT_QPA_PLATFORM=offscreen "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --surface panel --locale it_IT --smoke-exit
-	$(TEST_ENV) QT_QPA_PLATFORM=offscreen "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --surface panel --locale ar --smoke-exit
-	$(TEST_ENV) QT_QPA_PLATFORM=offscreen "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --surface clipboard --locale it_IT --smoke-exit
+	$(TEST_ENV) $(OFFSCREEN_GUI_ENV) SYNAPSE_TEST_CLI_BIN="$(abspath $(TARGET))" SYNAPSE_TEST_DAEMON_BIN="$(abspath $(DAEMON_TARGET))" SYNAPSE_TEST_EXAMPLE_PROFILE="$(abspath examples/dashboards/mmorpg-companion.json)" "$(TOUCH_GUI_TEST)"
+	$(OFFSCREEN_GUI_ENV) "$(QMLTESTRUNNER)" -translation "$(BUILD_DIR)/i18n/synapse-continuity_en_US.qm" -input tests/qml/tst_continuity_plugin_lifecycle.qml
+	$(TEST_ENV) $(OFFSCREEN_GUI_ENV) "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --surface touch --locale en_US --smoke-exit
+	$(TEST_ENV) $(OFFSCREEN_GUI_ENV) "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --surface panel --locale it_IT --smoke-exit
+	$(TEST_ENV) $(OFFSCREEN_GUI_ENV) "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --surface panel --locale ar --smoke-exit
+	$(TEST_ENV) $(OFFSCREEN_GUI_ENV) "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --surface clipboard --locale it_IT --smoke-exit
 
 # Copy only source inputs into an owned temporary directory, never lib sources.
 build-directory-test: | check-mdns
