@@ -4748,6 +4748,111 @@ static int cli_dispatch_command(int argc, char **argv) {
         return continuity_print_clipboard(&status, OUTPUT_JSON);
     }
 
+    if (strcmp(argv[1], "clipboard") == 0 && argc >= 3 && strcmp(argv[2], "history") == 0) {
+        char sdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0) {
+            fputs("synapse-continuity: cannot resolve state dir\n", stderr);
+            return 2;
+        }
+        const char *sub = (argc >= 4) ? argv[3] : "list";
+        if (strcmp(sub, "list") == 0) {
+            const char *query = NULL, *kind = "all";
+            bool include_preview = false;
+            for (int i = 4; i < argc; ++i) {
+                if (strcmp(argv[i], "--query") == 0 && i + 1 < argc) query = argv[++i];
+                else if (strcmp(argv[i], "--kind") == 0 && i + 1 < argc) kind = argv[++i];
+                else if (strcmp(argv[i], "--include-preview") == 0) include_preview = true;
+            }
+            return synapse_cliphist_write_json(stdout, sdir, query, kind, include_preview) == 0 ? 0 : 2;
+        }
+        if (strcmp(sub, "add") == 0) {
+            const char *mime = "text/plain", *fpath = NULL, *origin = "local", *hint = NULL;
+            for (int i = 4; i < argc; ++i) {
+                if (strcmp(argv[i], "--mime") == 0 && i + 1 < argc) mime = argv[++i];
+                else if (strcmp(argv[i], "--file") == 0 && i + 1 < argc) fpath = argv[++i];
+                else if (strcmp(argv[i], "--origin") == 0 && i + 1 < argc) origin = argv[++i];
+                else if (strcmp(argv[i], "--sensitive-hint") == 0 && i + 1 < argc) hint = argv[++i];
+            }
+            if (!fpath || !fpath[0]) {
+                fputs("{\"error\":\"missing-file\"}\n", stderr);
+                return 2;
+            }
+            FILE *fp = fopen(fpath, "rb");
+            if (!fp) { fputs("{\"error\":\"file-open\"}\n", stderr); return 2; }
+            if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return 2; }
+            long fsz = ftell(fp);
+            if (fsz <= 0 || (size_t)fsz > SYNAPSE_CLIPSYNC_MAX_BYTES) { fclose(fp); fputs("{\"error\":\"payload-bounds\"}\n", stderr); return 2; }
+            rewind(fp);
+            uint8_t *buf = (uint8_t *)malloc((size_t)fsz);
+            if (!buf) { fclose(fp); return 2; }
+            size_t got = fread(buf, 1U, (size_t)fsz, fp);
+            fclose(fp);
+            if (got != (size_t)fsz) { free(buf); return 2; }
+            synapse_cliphist_entry ent;
+            char reason[64] = "";
+            int rc = synapse_cliphist_record(sdir, origin, origin, mime, buf, got, hint,
+                                             (uint64_t)time(NULL), &ent, reason, sizeof(reason));
+            free(buf);
+            if (rc != 0) {
+                fprintf(stderr, "{\"error\":\"%s\"}\n", reason[0] ? reason : "record-failed");
+                return 2;
+            }
+            printf("{\"schema\":\"%s\",\"id\":\"%s\",\"kind\":\"%s\",\"bytes\":%llu,\"width\":%u,\"height\":%u,\"reason\":\"%s\"}\n",
+                   SYNAPSE_CLIPHIST_SCHEMA_V1, ent.id, ent.kind, (unsigned long long)ent.bytes,
+                   ent.width, ent.height, reason[0] ? reason : "ok");
+            return 0;
+        }
+        if (strcmp(sub, "pin") == 0 && argc >= 5) {
+            bool pinned = true;
+            for (int i = 5; i < argc; ++i) {
+                if (strcmp(argv[i], "--unpin") == 0) pinned = false;
+            }
+            if (synapse_cliphist_set_pin(sdir, argv[4], pinned) != 0) {
+                fputs("{\"error\":\"not-found\"}\n", stderr);
+                return 2;
+            }
+            printf("{\"schema\":\"%s\",\"id\":\"%s\",\"pinned\":%s}\n",
+                   SYNAPSE_CLIPHIST_SCHEMA_V1, argv[4], pinned ? "true" : "false");
+            return 0;
+        }
+        if (strcmp(sub, "delete") == 0 && argc >= 5) {
+            if (synapse_cliphist_delete(sdir, argv[4]) != 0) {
+                fputs("{\"error\":\"not-found\"}\n", stderr);
+                return 2;
+            }
+            printf("{\"schema\":\"%s\",\"id\":\"%s\",\"deleted\":true}\n",
+                   SYNAPSE_CLIPHIST_SCHEMA_V1, argv[4]);
+            return 0;
+        }
+        if (strcmp(sub, "clear") == 0) {
+            bool include_pinned = false;
+            for (int i = 4; i < argc; ++i) {
+                if (strcmp(argv[i], "--all") == 0) include_pinned = true;
+            }
+            if (synapse_cliphist_clear(sdir, include_pinned) != 0) return 2;
+            printf("{\"schema\":\"%s\",\"cleared\":true,\"includePinned\":%s}\n",
+                   SYNAPSE_CLIPHIST_SCHEMA_V1, include_pinned ? "true" : "false");
+            return 0;
+        }
+        if (strcmp(sub, "restore") == 0 && argc >= 5) {
+            const char *out_path = NULL;
+            for (int i = 5; i < argc; ++i) {
+                if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) out_path = argv[++i];
+            }
+            synapse_cliphist_entry ent;
+            char reason[64] = "";
+            if (synapse_cliphist_restore(sdir, argv[4], out_path, &ent, reason, sizeof(reason)) != 0) {
+                fprintf(stderr, "{\"error\":\"%s\"}\n", reason[0] ? reason : "restore-failed");
+                return 2;
+            }
+            printf("{\"schema\":\"%s\",\"id\":\"%s\",\"restored\":true,\"mime\":\"%s\",\"bytes\":%llu}\n",
+                   SYNAPSE_CLIPHIST_SCHEMA_V1, ent.id, ent.mime, (unsigned long long)ent.bytes);
+            return 0;
+        }
+        fputs("synapse-continuity: unknown clipboard history subcommand\n", stderr);
+        return 2;
+    }
+
     if (strcmp(argv[1], "message") == 0 && argc >= 4 && strcmp(argv[2], "notify") == 0) {
         const char *token = argv[3];
         if (!message_token_ok(token)) {
@@ -5130,111 +5235,6 @@ static int cli_dispatch_command(int argc, char **argv) {
         return continuity_print_peers_discovery(&peers, format);
     }
     if (strcmp(argv[1], "routes") == 0) return continuity_print_routes(format);
-
-    if (strcmp(argv[1], "clipboard") == 0 && argc >= 3 && strcmp(argv[2], "history") == 0) {
-        char sdir[SYNAPSE_PATH_MAX];
-        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0) {
-            fputs("synapse-continuity: cannot resolve state dir\n", stderr);
-            return 2;
-        }
-        const char *sub = (argc >= 4) ? argv[3] : "list";
-        if (strcmp(sub, "list") == 0) {
-            const char *query = NULL, *kind = "all";
-            bool include_preview = false;
-            for (int i = 4; i < argc; ++i) {
-                if (strcmp(argv[i], "--query") == 0 && i + 1 < argc) query = argv[++i];
-                else if (strcmp(argv[i], "--kind") == 0 && i + 1 < argc) kind = argv[++i];
-                else if (strcmp(argv[i], "--include-preview") == 0) include_preview = true;
-            }
-            return synapse_cliphist_write_json(stdout, sdir, query, kind, include_preview) == 0 ? 0 : 2;
-        }
-        if (strcmp(sub, "add") == 0) {
-            const char *mime = "text/plain", *fpath = NULL, *origin = "local", *hint = NULL;
-            for (int i = 4; i < argc; ++i) {
-                if (strcmp(argv[i], "--mime") == 0 && i + 1 < argc) mime = argv[++i];
-                else if (strcmp(argv[i], "--file") == 0 && i + 1 < argc) fpath = argv[++i];
-                else if (strcmp(argv[i], "--origin") == 0 && i + 1 < argc) origin = argv[++i];
-                else if (strcmp(argv[i], "--sensitive-hint") == 0 && i + 1 < argc) hint = argv[++i];
-            }
-            if (!fpath || !fpath[0]) {
-                fputs("{\"error\":\"missing-file\"}\n", stderr);
-                return 2;
-            }
-            FILE *fp = fopen(fpath, "rb");
-            if (!fp) { fputs("{\"error\":\"file-open\"}\n", stderr); return 2; }
-            if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return 2; }
-            long fsz = ftell(fp);
-            if (fsz <= 0 || (size_t)fsz > SYNAPSE_CLIPSYNC_MAX_BYTES) { fclose(fp); fputs("{\"error\":\"payload-bounds\"}\n", stderr); return 2; }
-            rewind(fp);
-            uint8_t *buf = (uint8_t *)malloc((size_t)fsz);
-            if (!buf) { fclose(fp); return 2; }
-            size_t got = fread(buf, 1U, (size_t)fsz, fp);
-            fclose(fp);
-            if (got != (size_t)fsz) { free(buf); return 2; }
-            synapse_cliphist_entry ent;
-            char reason[64] = "";
-            int rc = synapse_cliphist_record(sdir, origin, origin, mime, buf, got, hint,
-                                             (uint64_t)time(NULL), &ent, reason, sizeof(reason));
-            free(buf);
-            if (rc != 0) {
-                fprintf(stderr, "{\"error\":\"%s\"}\n", reason[0] ? reason : "record-failed");
-                return 2;
-            }
-            printf("{\"schema\":\"%s\",\"id\":\"%s\",\"kind\":\"%s\",\"bytes\":%llu,\"width\":%u,\"height\":%u,\"reason\":\"%s\"}\n",
-                   SYNAPSE_CLIPHIST_SCHEMA_V1, ent.id, ent.kind, (unsigned long long)ent.bytes,
-                   ent.width, ent.height, reason[0] ? reason : "ok");
-            return 0;
-        }
-        if (strcmp(sub, "pin") == 0 && argc >= 5) {
-            bool pinned = true;
-            for (int i = 5; i < argc; ++i) {
-                if (strcmp(argv[i], "--unpin") == 0) pinned = false;
-            }
-            if (synapse_cliphist_set_pin(sdir, argv[4], pinned) != 0) {
-                fputs("{\"error\":\"not-found\"}\n", stderr);
-                return 2;
-            }
-            printf("{\"schema\":\"%s\",\"id\":\"%s\",\"pinned\":%s}\n",
-                   SYNAPSE_CLIPHIST_SCHEMA_V1, argv[4], pinned ? "true" : "false");
-            return 0;
-        }
-        if (strcmp(sub, "delete") == 0 && argc >= 5) {
-            if (synapse_cliphist_delete(sdir, argv[4]) != 0) {
-                fputs("{\"error\":\"not-found\"}\n", stderr);
-                return 2;
-            }
-            printf("{\"schema\":\"%s\",\"id\":\"%s\",\"deleted\":true}\n",
-                   SYNAPSE_CLIPHIST_SCHEMA_V1, argv[4]);
-            return 0;
-        }
-        if (strcmp(sub, "clear") == 0) {
-            bool include_pinned = false;
-            for (int i = 4; i < argc; ++i) {
-                if (strcmp(argv[i], "--all") == 0) include_pinned = true;
-            }
-            if (synapse_cliphist_clear(sdir, include_pinned) != 0) return 2;
-            printf("{\"schema\":\"%s\",\"cleared\":true,\"includePinned\":%s}\n",
-                   SYNAPSE_CLIPHIST_SCHEMA_V1, include_pinned ? "true" : "false");
-            return 0;
-        }
-        if (strcmp(sub, "restore") == 0 && argc >= 5) {
-            const char *out_path = NULL;
-            for (int i = 5; i < argc; ++i) {
-                if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) out_path = argv[++i];
-            }
-            synapse_cliphist_entry ent;
-            char reason[64] = "";
-            if (synapse_cliphist_restore(sdir, argv[4], out_path, &ent, reason, sizeof(reason)) != 0) {
-                fprintf(stderr, "{\"error\":\"%s\"}\n", reason[0] ? reason : "restore-failed");
-                return 2;
-            }
-            printf("{\"schema\":\"%s\",\"id\":\"%s\",\"restored\":true,\"mime\":\"%s\",\"bytes\":%llu}\n",
-                   SYNAPSE_CLIPHIST_SCHEMA_V1, ent.id, ent.mime, (unsigned long long)ent.bytes);
-            return 0;
-        }
-        fputs("synapse-continuity: unknown clipboard history subcommand\n", stderr);
-        return 2;
-    }
 
     if (strcmp(argv[1], "clipboard") == 0) {
         continuity_clipboard_status status;
