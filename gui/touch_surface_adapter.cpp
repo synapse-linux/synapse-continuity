@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "touch_surface_adapter.h"
 
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -2167,8 +2168,135 @@ bool SynapseTouchSurfaceAdapter::refreshClipboardHistory() {
         return false;
     }
     m_clipboardHistory = doc.value(QStringLiteral("items")).toList();
+    setError(QString());
+    if (!m_loaded) {
+        m_loaded = true;
+        emit stateChanged();
+    }
     emit clipboardHistoryChanged();
     return true;
+}
+
+QString SynapseTouchSurfaceAdapter::readClipboardItemFullText(const QString &id) const {
+    if (id.isEmpty()) return QString();
+    QVariantMap found;
+    for (const QVariant &v : m_clipboardHistory) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("id")).toString() == id) {
+            found = m;
+            break;
+        }
+    }
+    if (found.isEmpty()) return QString();
+    if (found.value(QStringLiteral("kind")).toString() == QLatin1String("image")) {
+        return QString();
+    }
+    const QString spoolPath = found.value(QStringLiteral("spoolPath")).toString();
+    if (!spoolPath.isEmpty()) {
+        QFileInfo fi(spoolPath);
+        if (fi.exists() && fi.isFile()) {
+            QFile f(spoolPath);
+            if (f.open(QIODevice::ReadOnly)) {
+                constexpr qint64 kMaxPreviewBytes = 8192;
+                const QByteArray bytes = f.read(kMaxPreviewBytes + 1);
+                if (bytes.size() > kMaxPreviewBytes) {
+                    return QString::fromUtf8(bytes.left(kMaxPreviewBytes)) + QStringLiteral("\n…");
+                }
+                return QString::fromUtf8(bytes);
+            }
+        }
+    }
+    return found.value(QStringLiteral("preview")).toString();
+}
+
+bool SynapseTouchSurfaceAdapter::openClipboardItem(const QString &id) {
+    if (id.isEmpty()) return false;
+    QVariantMap found;
+    for (const QVariant &v : m_clipboardHistory) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("id")).toString() == id) {
+            found = m;
+            break;
+        }
+    }
+    if (found.isEmpty()) {
+        setError(QStringLiteral("item-not-found"));
+        return false;
+    }
+    const QString kind = found.value(QStringLiteral("kind")).toString();
+    if (kind == QLatin1String("url")) {
+        const QString text = readClipboardItemFullText(id).trimmed();
+        if (text.size() > 2048 ||
+            (!text.startsWith(QLatin1String("http://")) &&
+             !text.startsWith(QLatin1String("https://")))) {
+            setError(QStringLiteral("item-not-openable"));
+            return false;
+        }
+        for (const QChar c : text) {
+            if (c.unicode() < 0x20 || c.unicode() == 0x7F) {
+                setError(QStringLiteral("item-not-openable"));
+                return false;
+            }
+        }
+        return QDesktopServices::openUrl(QUrl(text));
+    }
+    if (kind == QLatin1String("image")) {
+        const QString spoolPath = found.value(QStringLiteral("spoolPath")).toString();
+        if (!spoolPath.isEmpty() && QFileInfo::exists(spoolPath)) {
+            return QDesktopServices::openUrl(QUrl::fromLocalFile(spoolPath));
+        }
+        setError(QStringLiteral("item-not-openable"));
+        return false;
+    }
+    if (kind == QLatin1String("files")) {
+        const QString text = readClipboardItemFullText(id);
+        const QString firstLine = text.section(QLatin1Char('\n'), 0, 0).trimmed();
+        if (firstLine.startsWith(QLatin1String("file://"))) {
+            const QString localPath = QUrl(firstLine).toLocalFile();
+            if (!localPath.isEmpty() && QFileInfo::exists(localPath)) {
+                return QDesktopServices::openUrl(QUrl::fromLocalFile(localPath));
+            }
+        }
+        setError(QStringLiteral("item-not-openable"));
+        return false;
+    }
+    setError(QStringLiteral("item-not-openable"));
+    return false;
+}
+
+bool SynapseTouchSurfaceAdapter::dispatchCompositorPaste() {
+    if (qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE").isEmpty()) {
+        return false;
+    }
+    const QString hyprctl = QStandardPaths::findExecutable(QStringLiteral("hyprctl"));
+    if (hyprctl.isEmpty()) {
+        return false;
+    }
+    bool isTerminal = false;
+    {
+        QProcess winProc;
+        winProc.start(hyprctl, {QStringLiteral("-j"), QStringLiteral("activewindow")});
+        if (winProc.waitForFinished(1500) && winProc.exitCode() == 0) {
+            const QJsonDocument doc = QJsonDocument::fromJson(winProc.readAllStandardOutput());
+            const QString cls = doc.object().value(QStringLiteral("class")).toString().toLower();
+            static const QStringList kTerminals = {
+                QStringLiteral("foot"), QStringLiteral("footclient"),
+                QStringLiteral("kitty"), QStringLiteral("alacritty"),
+                QStringLiteral("wezterm"), QStringLiteral("org.wezfurlong.wezterm"),
+                QStringLiteral("ghostty"), QStringLiteral("com.mitchellh.ghostty"),
+                QStringLiteral("konsole"), QStringLiteral("org.gnome.Terminal"),
+                QStringLiteral("xterm"), QStringLiteral("urxvt"),
+                QStringLiteral("tilix"), QStringLiteral("terminator")
+            };
+            isTerminal = kTerminals.contains(cls);
+        }
+    }
+    QProcess pasteProc;
+    const QString shortcut = isTerminal
+        ? QStringLiteral("CTRL SHIFT, V,")
+        : QStringLiteral("CTRL, V,");
+    pasteProc.start(hyprctl, {QStringLiteral("dispatch"), QStringLiteral("sendshortcut"), shortcut});
+    return pasteProc.waitForFinished(1500) && pasteProc.exitCode() == 0;
 }
 
 bool SynapseTouchSurfaceAdapter::restoreClipboardItem(const QString &id) {

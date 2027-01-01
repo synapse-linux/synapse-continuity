@@ -328,6 +328,7 @@ gui-test: test-plugin-manifest test-i18n $(TARGET) $(DAEMON_TARGET) $(TOUCH_GUI_
 	$(TEST_ENV) QT_QPA_PLATFORM=offscreen "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --surface touch --locale en_US --smoke-exit
 	$(TEST_ENV) QT_QPA_PLATFORM=offscreen "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --surface panel --locale it_IT --smoke-exit
 	$(TEST_ENV) QT_QPA_PLATFORM=offscreen "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --surface panel --locale ar --smoke-exit
+	$(TEST_ENV) QT_QPA_PLATFORM=offscreen "$(TOUCH_GUI_TARGET)" --backend "$(abspath $(TARGET))" --surface clipboard --locale it_IT --smoke-exit
 
 # Copy only source inputs into an owned temporary directory, never lib sources.
 build-directory-test: | check-mdns

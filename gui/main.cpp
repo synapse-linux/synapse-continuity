@@ -161,6 +161,9 @@ int main(int argc, char *argv[]) {
         qCritical("synapse-continuity-touch: --surface must be panel, touch, or clipboard");
         return 2;
     }
+    if (surfaceKind == QLatin1String("clipboard")) {
+        QGuiApplication::setDesktopFileName(QStringLiteral("synapse-continuity-clipboard"));
+    }
 
     const QString backendPath = parser.value(backendOpt);
     QFileInfo backendInfo(backendPath);
@@ -181,7 +184,9 @@ int main(int argc, char *argv[]) {
     theme.watchDefaultSessionPaths();
 
     SynapseTouchSurfaceAdapter adapter(backendPath, parser.value(stateDirOpt));
-    const bool initialRefreshOk = adapter.refresh();
+    const bool initialRefreshOk = (surfaceKind == QLatin1String("clipboard"))
+        ? adapter.refreshClipboardHistory()
+        : adapter.refresh();
     if (!initialRefreshOk && adapter.lastError().isEmpty()) {
         qWarning("synapse-continuity-touch: initial backend refresh returned false without error tag");
     }
@@ -239,6 +244,8 @@ int main(int argc, char *argv[]) {
     }
     if (surfaceKind == QLatin1String("touch")) {
         applyPlatformNonActivatingPolicy(win);
+    } else if (surfaceKind == QLatin1String("clipboard")) {
+        win->setFlags(win->flags() | Qt::FramelessWindowHint | Qt::Dialog);
     }
 
     if (parser.isSet(screenshotOpt)) {
@@ -266,7 +273,7 @@ int main(int argc, char *argv[]) {
 
     bool okPoll = false;
     int pollMs = parser.value(pollOpt).toInt(&okPoll);
-    if (okPoll && pollMs > 0) {
+    if (surfaceKind != QLatin1String("clipboard") && okPoll && pollMs > 0) {
         /* M03: Prefer persistent non-blocking NDJSON watch stream (0 child processes/min idle);
          * fall back to single-snapshot QTimer only if persistent watcher fails to start. */
         if (!adapter.startReactiveWatch(qBound(250, pollMs, 5000))) {

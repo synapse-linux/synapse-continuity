@@ -315,6 +315,9 @@ public:
     Q_INVOKABLE void setClipboardSearchQuery(const QString &query);
     Q_INVOKABLE void setClipboardKindFilter(const QString &kind);
     Q_INVOKABLE bool refreshClipboardHistory();
+    Q_INVOKABLE QString readClipboardItemFullText(const QString &id) const;
+    Q_INVOKABLE bool openClipboardItem(const QString &id);
+    Q_INVOKABLE bool dispatchCompositorPaste();
     Q_INVOKABLE bool restoreClipboardItem(const QString &id);
     Q_INVOKABLE bool togglePinClipboardItem(const QString &id, bool pinned);
     Q_INVOKABLE bool deleteClipboardItem(const QString &id);

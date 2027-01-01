@@ -202,10 +202,35 @@ static int atomic_write_0600(const char *path, const void *data, size_t len) {
     return 0;
 }
 
+static void mkdir_p_0700(const char *path) {
+    if (!path || !path[0]) return;
+    char tmp[1088];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    size_t len = strlen(tmp);
+    while (len > 1U && (tmp[len - 1U] == '/' || tmp[len - 1U] == '\\')) {
+        tmp[--len] = '\0';
+    }
+    size_t start = 1U;
+#ifdef _WIN32
+    if (len >= 2U && isalpha((unsigned char)tmp[0]) && tmp[1] == ':') {
+        start = 3U;
+    }
+#endif
+    for (size_t i = start; i < len; ++i) {
+        if (tmp[i] == '/' || tmp[i] == '\\') {
+            char sep = tmp[i];
+            tmp[i] = '\0';
+            cs_mkdir(tmp);
+            tmp[i] = sep;
+        }
+    }
+    cs_mkdir(tmp);
+}
+
 static void ensure_spool_dir(const char *state_dir, char out[1024]) {
-    cs_mkdir(state_dir);
+    mkdir_p_0700(state_dir);
     snprintf(out, 1024U, "%s/clipsync-v2", state_dir);
-    cs_mkdir(out);
+    mkdir_p_0700(out);
     cs_chmod(out, 0700);
 }
 

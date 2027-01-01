@@ -635,10 +635,6 @@
     <source>Clipboard History</source>
     <translation>Clipboard History</translation>
   </message>
-  <message id="continuity.cliphist.shortcutHint">
-    <source>Enter: Restore · Esc: Close</source>
-    <translation>Enter: Restore · Esc: Close</translation>
-  </message>
   <message id="continuity.cliphist.searchPlaceholder">
     <source>Search text, images, links, colors, or device…</source>
     <translation>Search text, images, links, colors, or device…</translation>
@@ -679,10 +675,6 @@
     <source>PIN</source>
     <translation>PIN</translation>
   </message>
-  <message id="continuity.cliphist.restore">
-    <source>Restore</source>
-    <translation>Restore</translation>
-  </message>
   <message id="continuity.cliphist.pinToggle">
     <source>Pin / Unpin</source>
     <translation>Pin / Unpin</translation>
@@ -691,9 +683,69 @@
     <source>Delete</source>
     <translation>Delete</translation>
   </message>
-  <message id="continuity.cliphist.clear">
-    <source>Clear Unpinned</source>
-    <translation>Clear Unpinned</translation>
+  <message id="continuity.cliphist.previewTitle">
+    <source>Preview</source>
+    <translation>Preview</translation>
+  </message>
+  <message id="continuity.cliphist.emptyHint">
+    <source>Copy text, links, colors, or images to populate history.</source>
+    <translation>Copy text, links, colors, or images to populate history.</translation>
+  </message>
+  <message id="continuity.cliphist.paste">
+    <source>Paste</source>
+    <translation>Paste</translation>
+  </message>
+  <message id="continuity.cliphist.copyOnly">
+    <source>Copy</source>
+    <translation>Copy</translation>
+  </message>
+  <message id="continuity.cliphist.open">
+    <source>Open</source>
+    <translation>Open</translation>
+  </message>
+  <message id="continuity.cliphist.keyPaste">
+    <source>↵ Paste</source>
+    <translation>↵ Paste</translation>
+  </message>
+  <message id="continuity.cliphist.keyCopy">
+    <source>⇧↵ Copy</source>
+    <translation>⇧↵ Copy</translation>
+  </message>
+  <message id="continuity.cliphist.keyOpen">
+    <source>⌥↵ Open</source>
+    <translation>⌥↵ Open</translation>
+  </message>
+  <message id="continuity.cliphist.keyDelete">
+    <source>^D Delete</source>
+    <translation>^D Delete</translation>
+  </message>
+  <message id="continuity.cliphist.keyClear">
+    <source>⇧^D Clear</source>
+    <translation>⇧^D Clear</translation>
+  </message>
+  <message id="continuity.cliphist.keyPin">
+    <source>^P Pin</source>
+    <translation>^P Pin</translation>
+  </message>
+  <message id="continuity.cliphist.keyFilter">
+    <source>Tab Filter</source>
+    <translation>Tab Filter</translation>
+  </message>
+  <message id="continuity.cliphist.keyClose">
+    <source>Esc Close</source>
+    <translation>Esc Close</translation>
+  </message>
+  <message id="continuity.cliphist.metaDevice">
+    <source>Device</source>
+    <translation>Device</translation>
+  </message>
+  <message id="continuity.cliphist.metaSize">
+    <source>Size</source>
+    <translation>Size</translation>
+  </message>
+  <message id="continuity.cliphist.metaType">
+    <source>Type</source>
+    <translation>Type</translation>
   </message>
 </context>
 </TS>

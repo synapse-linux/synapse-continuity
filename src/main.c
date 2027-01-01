@@ -4858,11 +4858,21 @@ static int cli_dispatch_command(int argc, char **argv) {
                             (void)dup2(devnull, STDERR_FILENO);
                             close(devnull);
                         }
-                        char *const wargv[] = {"wl-copy", "--type", ent.mime, NULL};
-                        execvp("wl-copy", wargv);
+                        if (strcmp(ent.mime, "text/plain") == 0 ||
+                            strcmp(ent.mime, "text/plain;charset=utf-8") == 0) {
+                            char *const wargv[] = {"wl-copy", NULL};
+                            execvp("wl-copy", wargv);
+                        } else {
+                            char *const wargv[] = {"wl-copy", "--type", ent.mime, NULL};
+                            execvp("wl-copy", wargv);
+                        }
                         _exit(127);
                     }
                     close(sfd);
+                    if (cpid > 0) {
+                        int wstatus = 0;
+                        while (waitpid(cpid, &wstatus, 0) < 0 && errno == EINTR) {}
+                    }
                 }
             }
             printf("{\"schema\":\"%s\",\"id\":\"%s\",\"restored\":true,\"mime\":\"%s\",\"bytes\":%llu}\n",
