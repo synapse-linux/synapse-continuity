@@ -106,6 +106,7 @@ if(WIN32)
     )
     target_link_libraries(synapse-continuity-gui PRIVATE
         synapse_continuity_portable
+        advapi32
         comdlg32
         dwmapi
         gdi32
