@@ -103,14 +103,14 @@ GENERATED_HEADERS = $(patsubst protocols/%.xml,$(BUILD_DIR)/gen/%-protocol.h,$(P
 GENERATED_CODE = $(patsubst protocols/%.xml,$(BUILD_DIR)/gen/%-protocol.c,$(PROTOCOLS))
 GEN_OBJECTS = $(patsubst $(BUILD_DIR)/gen/%.c,$(BUILD_DIR)/gen/%.o,$(GENERATED_CODE))
 .SECONDARY: $(GENERATED_HEADERS) $(GENERATED_CODE)
-SOURCES = src/main.c src/capability_registry.c src/pairing_grants.c src/activity_handoff_v2.c src/file_stream_v2.c src/clipboard_sync_v2.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/input_portal.c src/input_lease.c src/input_ei.c src/input_capture_portal.c src/input_capture_ei.c src/input_session.c src/input_wire.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/client.c src/device.c src/notify.c src/media.c src/trust.c src/crypto_channel.c src/peer_suite.c src/touch_display.c src/touch_adapter.c src/touch_dashboard.c
-DAEMON_SOURCES = src/daemon.c src/capability_registry.c src/pairing_grants.c src/activity_handoff_v2.c src/file_stream_v2.c src/clipboard_sync_v2.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/input_lease.c src/input_ei.c src/input_session.c src/input_wire.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/device.c src/trust.c src/crypto_channel.c src/peer_suite.c src/touch_display.c src/touch_adapter.c src/touch_dashboard.c
+SOURCES = src/main.c src/capability_registry.c src/pairing_grants.c src/activity_handoff_v2.c src/file_stream_v2.c src/clipboard_sync_v2.c src/input_topology_v2.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/input_portal.c src/input_lease.c src/input_ei.c src/input_capture_portal.c src/input_capture_ei.c src/input_session.c src/input_wire.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/client.c src/device.c src/notify.c src/media.c src/trust.c src/crypto_channel.c src/peer_suite.c src/touch_display.c src/touch_adapter.c src/touch_dashboard.c
+DAEMON_SOURCES = src/daemon.c src/capability_registry.c src/pairing_grants.c src/activity_handoff_v2.c src/file_stream_v2.c src/clipboard_sync_v2.c src/input_topology_v2.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/input_lease.c src/input_ei.c src/input_session.c src/input_wire.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/device.c src/trust.c src/crypto_channel.c src/peer_suite.c src/touch_display.c src/touch_adapter.c src/touch_dashboard.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 DAEMON_OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(DAEMON_SOURCES))
 TARGET = $(BUILD_DIR)/synapse-continuity
 DAEMON_TARGET = $(BUILD_DIR)/synapse-continuityd
 
-.PHONY: all gui-all clean test pairing-grants-test activity-handoff-v2-test file-stream-v2-test mdns-test media-test trust-test suite-test display-test input-lease-test input-ei-test input-ei-capture-test input-wire-test input-native-handshake-test input-receiver-owner-test input-portal-test input-capture-portal-test clipboard-io-test gui-test test-plugin-manifest test-i18n build-directory-test check-mdns check-input-runtime check-input-ei check-input-portal install isa-check gate
+.PHONY: all gui-all clean test pairing-grants-test activity-handoff-v2-test file-stream-v2-test input-topology-v2-test mdns-test media-test trust-test suite-test display-test input-lease-test input-ei-test input-ei-capture-test input-wire-test input-native-handshake-test input-receiver-owner-test input-portal-test input-capture-portal-test clipboard-io-test gui-test test-plugin-manifest test-i18n build-directory-test check-mdns check-input-runtime check-input-ei check-input-portal install isa-check gate
 all: $(TARGET) $(DAEMON_TARGET) | check-mdns
 
 check-mdns:
@@ -143,7 +143,7 @@ $(BUILD_DIR)/input_capture_ei.o: src/input_capture_ei.c src/input_capture_ei.h s
 $(BUILD_DIR)/input_capture_portal.o: src/input_capture_portal.c src/input_capture_portal.h src/continuity_internal.h $(MDNS_HEADER) $(GENERATED_HEADERS) | $(BUILD_DIR) check-mdns
 	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(CORE_CFLAGS) $(MDNS_CFLAGS) $(PKG_CFLAGS) -I"$(BUILD_DIR)/gen" -c -o "$@" "$<"
 
-$(BUILD_DIR)/%.o: src/%.c src/continuity_internal.h src/trust.h src/crypto_channel.h src/peer_suite.h src/touch_display.h src/touch_adapter.h src/touch_dashboard.h src/capability_registry.h src/pairing_grants.h include/synapse/continuity_handoff_sdk.h src/file_stream_v2.h src/clipboard_sync_v2.h $(MDNS_HEADER) $(GENERATED_HEADERS) | $(BUILD_DIR) check-mdns
+$(BUILD_DIR)/%.o: src/%.c src/continuity_internal.h src/trust.h src/crypto_channel.h src/peer_suite.h src/touch_display.h src/touch_adapter.h src/touch_dashboard.h src/capability_registry.h src/pairing_grants.h include/synapse/continuity_handoff_sdk.h src/file_stream_v2.h src/clipboard_sync_v2.h src/input_topology_v2.h $(MDNS_HEADER) $(GENERATED_HEADERS) | $(BUILD_DIR) check-mdns
 	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(CORE_CFLAGS) $(MDNS_CFLAGS) $(PKG_CFLAGS) -I"$(BUILD_DIR)/gen" -c -o "$@" "$<"
 
 $(TARGET): $(OBJECTS) $(GEN_OBJECTS)
@@ -320,6 +320,12 @@ clipboard-sync-v2-test: $(BUILD_DIR)/clipboard-sync-v2-test
 
 file-stream-v2-test: $(BUILD_DIR)/file-stream-v2-test
 	"$(BUILD_DIR)/file-stream-v2-test"
+
+$(BUILD_DIR)/input-topology-v2-test: tests/input-topology-v2.c src/input_topology_v2.c src/input_topology_v2.h | $(BUILD_DIR)
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) -Isrc -o "$@" tests/input-topology-v2.c src/input_topology_v2.c $(BASE_LDFLAGS) $(LDFLAGS) -lm $(LDLIBS)
+
+input-topology-v2-test: $(BUILD_DIR)/input-topology-v2-test
+	"$(BUILD_DIR)/input-topology-v2-test"
 
 gui-test: test-plugin-manifest test-i18n $(TARGET) $(DAEMON_TARGET) $(TOUCH_GUI_TARGET) $(TOUCH_GUI_TEST)
 	"$(QMLLINT)" --max-warnings 0 $(GUI_QML) tests/qml/tst_continuity_plugin_lifecycle.qml

@@ -1211,6 +1211,165 @@ Item {
                             }
                         }
 
+                        // M08: 2D Screen Arrangement & Emergency Return
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: topoCol.implicitHeight + 28
+                            radius: root.pal.radius
+                            color: root.pal.surface
+                            border.width: 1
+                            border.color: root.pal.border
+
+                            ColumnLayout {
+                                id: topoCol
+                                anchors.fill: parent
+                                anchors.margins: 14
+                                spacing: 8
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    Text {
+                                        text: qsTrId("continuity.input.topologyHeading")
+                                        color: root.pal.text
+                                        font.family: root.pal.fontFamily
+                                        font.pixelSize: 13
+                                        font.bold: true
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+
+                                    Text {
+                                        text: qsTrId("continuity.input.emergencyHotkeyLabel")
+                                        color: root.pal.muted
+                                        font.family: root.pal.fontFamily
+                                        font.pixelSize: 11
+                                    }
+
+                                    Rectangle {
+                                        implicitWidth: hkText.implicitWidth + 12
+                                        implicitHeight: 22
+                                        radius: 4
+                                        color: root.pal.accentSoft
+                                        border.width: 1
+                                        border.color: root.pal.accent
+
+                                        Text {
+                                            id: hkText
+                                            anchors.centerIn: parent
+                                            text: root.surfaceCompatible ? root.surfaceAdapter.inputEmergencyHotkey : "Ctrl+Alt+Shift+Escape"
+                                            color: root.pal.accent
+                                            font.family: root.pal.fontFamily
+                                            font.pixelSize: 10
+                                            font.bold: true
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    text: qsTrId("continuity.input.topologyHint")
+                                    color: root.pal.muted
+                                    font.family: root.pal.fontFamily
+                                    font.pixelSize: 11
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 110
+                                    radius: Math.max(4, root.pal.radius - 2)
+                                    color: root.pal.background
+                                    border.width: 1
+                                    border.color: root.pal.border
+                                    clip: true
+
+                                    RowLayout {
+                                        anchors.centerIn: parent
+                                        spacing: 8
+
+                                        Repeater {
+                                            model: root.surfaceCompatible ? root.surfaceAdapter.inputTopologyDevices : []
+                                            delegate: Rectangle {
+                                                id: topoCard
+                                                required property var modelData
+                                                Layout.preferredWidth: 140
+                                                Layout.preferredHeight: 68
+                                                radius: Math.max(4, root.pal.radius - 2)
+                                                color: topoCard.modelData.isLocal ? root.pal.accentSoft : root.pal.surface
+                                                border.width: topoCard.modelData.isLocal ? 2 : 1
+                                                border.color: topoCard.modelData.isLocal ? root.pal.accent : root.pal.border
+
+                                                ColumnLayout {
+                                                    anchors.fill: parent
+                                                    anchors.margins: 8
+                                                    spacing: 2
+
+                                                    Text {
+                                                        visible: Boolean(topoCard.modelData.isLocal)
+                                                        text: qsTrId("continuity.input.localHostBadge")
+                                                        color: root.pal.accent
+                                                        font.family: root.pal.fontFamily
+                                                        font.pixelSize: 9
+                                                        font.bold: true
+                                                    }
+
+                                                    Text {
+                                                        Layout.fillWidth: true
+                                                        elide: Text.ElideRight
+                                                        text: topoCard.modelData.label || topoCard.modelData.peerId || ""
+                                                        color: root.pal.text
+                                                        font.family: root.pal.fontFamily
+                                                        font.pixelSize: 11
+                                                        font.bold: true
+                                                    }
+
+                                                    Text {
+                                                        text: topoCard.modelData.width + "×" + topoCard.modelData.height + " · " + topoCard.modelData.dpiScale + "x"
+                                                        color: root.pal.muted
+                                                        font.family: root.pal.fontFamily
+                                                        font.pixelSize: 9
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    ContinuityButton {
+                                        theme: root.pal
+                                        enabled: root.hasTargetDevice
+                                        text: qsTrId("continuity.input.placeAction")
+                                        Accessible.name: qsTrId("continuity.input.placeAction")
+                                        onClicked: {
+                                            if (root.surfaceCompatible) {
+                                                root.surfaceAdapter.placeInputPeer(
+                                                    root.surfaceAdapter.selectedPeerId,
+                                                    root.surfaceAdapter.selectedInputEdge,
+                                                    root.surfaceAdapter.selectedPeerName);
+                                            }
+                                        }
+                                    }
+
+                                    ContinuityButton {
+                                        theme: root.pal
+                                        danger: true
+                                        visible: root.surfaceCompatible && root.surfaceAdapter.inputSessionActive
+                                        text: qsTrId("continuity.input.emergencyReturnAction")
+                                        Accessible.name: qsTrId("continuity.input.emergencyReturnAction")
+                                        onClicked: if (root.surfaceCompatible) root.surfaceAdapter.triggerEmergencyInputReturn()
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+                                }
+                            }
+                        }
+
                         // Interoperable Input & Session Providers Status (Wayland / Deskflow / KDE Connect)
                         Rectangle {
                             Layout.fillWidth: true

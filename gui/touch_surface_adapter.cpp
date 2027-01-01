@@ -1889,6 +1889,74 @@ void SynapseTouchSurfaceAdapter::stopInputSession() {
     emit inputChanged();
 }
 
+bool SynapseTouchSurfaceAdapter::refreshInputTopology() {
+    QVariantMap doc;
+    if (!runBackendJson({QStringLiteral("input"), QStringLiteral("topology"),
+                         QStringLiteral("show"), QStringLiteral("--format"),
+                         QStringLiteral("json")}, &doc)) {
+        return false;
+    }
+    m_inputTopologyDevices = doc.value(QStringLiteral("devices")).toList();
+    const QString hk = doc.value(QStringLiteral("emergencyHotkey")).toString();
+    if (!hk.isEmpty()) m_inputEmergencyHotkey = hk;
+    emit inputChanged();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::placeInputPeer(const QString &peerId, const QString &edge,
+                                                const QString &label, int width, int height,
+                                                double dpiScale) {
+    if (!isValidPeerId(peerId) || !isValidInputEdge(edge)) {
+        setError(QStringLiteral("invalid-input-request"));
+        return false;
+    }
+    QStringList args{QStringLiteral("input"), QStringLiteral("topology"),
+                     QStringLiteral("place"),
+                     QStringLiteral("--peer"), peerId,
+                     QStringLiteral("--edge"), edge,
+                     QStringLiteral("--width"), QString::number(qBound(320, width, 16384)),
+                     QStringLiteral("--height"), QString::number(qBound(320, height, 16384)),
+                     QStringLiteral("--dpi"), QString::number(qBound(0.5, dpiScale, 4.0), 'f', 2),
+                     QStringLiteral("--format"), QStringLiteral("json")};
+    if (!label.trimmed().isEmpty()) {
+        args << QStringLiteral("--label") << label.trimmed();
+    }
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    m_inputTopologyDevices = doc.value(QStringLiteral("devices")).toList();
+    setStatus(QStringLiteral("input-topology-updated"));
+    emit inputChanged();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::removeInputPeer(const QString &peerId) {
+    if (!isValidPeerId(peerId)) {
+        setError(QStringLiteral("invalid-peer-id"));
+        return false;
+    }
+    QVariantMap doc;
+    if (!runBackendJson({QStringLiteral("input"), QStringLiteral("topology"),
+                         QStringLiteral("remove-device"),
+                         QStringLiteral("--peer"), peerId,
+                         QStringLiteral("--format"), QStringLiteral("json")}, &doc)) {
+        return false;
+    }
+    m_inputTopologyDevices = doc.value(QStringLiteral("devices")).toList();
+    setStatus(QStringLiteral("input-topology-updated"));
+    emit inputChanged();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::triggerEmergencyInputReturn() {
+    stopInputSession();
+    QVariantMap doc;
+    (void)runBackendJson({QStringLiteral("input"), QStringLiteral("topology"),
+                          QStringLiteral("emergency-return"),
+                          QStringLiteral("--format"), QStringLiteral("json")}, &doc);
+    setStatus(QStringLiteral("input-emergency-return"));
+    return true;
+}
+
 bool SynapseTouchSurfaceAdapter::pairTrustedPeer(const QString &peerId, const QString &pubkeyHex,
                                                  const QString &label) {
     const QString cleanId = peerId.trimmed();

@@ -4,6 +4,7 @@
 #include "continuity_internal.h"
 #include "capability_registry.h"
 #include "pairing_grants.h"
+#include "input_topology_v2.h"
 #include "clipboard_sync_v2.h"
 #include "synapse/continuity_handoff_sdk.h"
 #include "file_stream_v2.h"
@@ -1740,6 +1741,89 @@ static int cli_dispatch_command(int argc, char **argv) {
     }
 
     if (strcmp(argv[1], "input") == 0) {
+        if (argc >= 3 && strcmp(argv[2], "topology") == 0) {
+            char sdir[SYNAPSE_PATH_MAX];
+            if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0) {
+                fputs("{\"error\":\"state-dir\"}\n", stderr);
+                return 2;
+            }
+            const char *sub = (argc >= 4) ? argv[3] : "show";
+            if (strcmp(sub, "show") == 0) {
+                synapse_input_topology topo;
+                synapse_input_topo_load(sdir, &topo);
+                return synapse_input_topo_write_json(stdout, &topo) == 0 ? 0 : 2;
+            }
+            if (strcmp(sub, "place") == 0) {
+                const char *peer = route_arg(argc, argv, 4, "--peer");
+                const char *label = route_arg(argc, argv, 4, "--label");
+                const char *edge_s = route_arg(argc, argv, 4, "--edge");
+                const char *w_s = route_arg(argc, argv, 4, "--width");
+                const char *h_s = route_arg(argc, argv, 4, "--height");
+                const char *dpi_s = route_arg(argc, argv, 4, "--dpi");
+                const char *layout = route_arg(argc, argv, 4, "--layout");
+                synapse_topo_edge edge = SYNAPSE_TOPO_EDGE_RIGHT;
+                if (!peer || !edge_s || !synapse_topo_edge_parse(edge_s, &edge)) {
+                    fputs("{\"error\":\"invalid-arguments\"}\n", stderr);
+                    return 2;
+                }
+                int32_t w = w_s ? (int32_t)strtol(w_s, NULL, 10) : 1920;
+                int32_t h = h_s ? (int32_t)strtol(h_s, NULL, 10) : 1080;
+                double dpi = dpi_s ? strtod(dpi_s, NULL) : 1.0;
+                char reason[64] = "";
+                if (synapse_input_topo_place_relative(sdir, peer, label, edge, w, h, dpi, layout,
+                                                      (uint64_t)time(NULL), reason, sizeof(reason)) != 0) {
+                    fprintf(stderr, "{\"error\":\"%s\"}\n", reason[0] ? reason : "place-failed");
+                    return 2;
+                }
+                synapse_input_topology topo;
+                synapse_input_topo_load(sdir, &topo);
+                return synapse_input_topo_write_json(stdout, &topo) == 0 ? 0 : 2;
+            }
+            if (strcmp(sub, "remove-device") == 0) {
+                const char *peer = route_arg(argc, argv, 4, "--peer");
+                if (!peer || synapse_input_topo_remove_device(sdir, peer) != 0) {
+                    fputs("{\"error\":\"not-found\"}\n", stderr);
+                    return 2;
+                }
+                synapse_input_topology topo;
+                synapse_input_topo_load(sdir, &topo);
+                return synapse_input_topo_write_json(stdout, &topo) == 0 ? 0 : 2;
+            }
+            if (strcmp(sub, "set-hotkey") == 0) {
+                const char *chord = route_arg(argc, argv, 4, "--chord");
+                if (!chord || synapse_input_topo_set_hotkey(sdir, chord, (uint64_t)time(NULL)) != 0) {
+                    fputs("{\"error\":\"invalid-hotkey\"}\n", stderr);
+                    return 2;
+                }
+                synapse_input_topology topo;
+                synapse_input_topo_load(sdir, &topo);
+                return synapse_input_topo_write_json(stdout, &topo) == 0 ? 0 : 2;
+            }
+            if (strcmp(sub, "resolve") == 0) {
+                const char *from = route_arg(argc, argv, 4, "--from");
+                const char *edge_s = route_arg(argc, argv, 4, "--edge");
+                const char *pos_s = route_arg(argc, argv, 4, "--pos");
+                const char *drag = route_arg(argc, argv, 4, "--drag-file");
+                synapse_topo_edge edge = SYNAPSE_TOPO_EDGE_RIGHT;
+                if (!edge_s || !synapse_topo_edge_parse(edge_s, &edge)) {
+                    fputs("{\"error\":\"invalid-edge\"}\n", stderr);
+                    return 2;
+                }
+                double pos = pos_s ? strtod(pos_s, NULL) : 0.0;
+                synapse_input_topology topo;
+                synapse_input_topo_load(sdir, &topo);
+                synapse_topo_crossing_result res;
+                synapse_input_topo_resolve_crossing(&topo, from ? from : "local", edge, pos, &res);
+                return synapse_input_topo_write_crossing_json(stdout, &res, drag) == 0 ? 0 : 2;
+            }
+            if (strcmp(sub, "emergency-return") == 0) {
+                printf("{\"schema\":\"%s\",\"releasedAll\":true,\"state\":\"local\"}\n",
+                       SYNAPSE_INPUT_TOPO_SCHEMA_V2);
+                return 0;
+            }
+            fputs("{\"error\":\"unknown-topology-subcommand\"}\n", stderr);
+            return 2;
+        }
         if (argc < 3 || (strcmp(argv[2], "receive") != 0 &&
                          strcmp(argv[2], "share") != 0)) {
             fputs("synapse-continuity: input requires receive or share\n", stderr);

@@ -747,5 +747,29 @@
     <source>Type</source>
     <translation>Type</translation>
   </message>
+  <message id="continuity.input.topologyHeading">
+    <source>2D Screen Arrangement</source>
+    <translation>2D Screen Arrangement</translation>
+  </message>
+  <message id="continuity.input.topologyHint">
+    <source>Place peers around your local display. Pointer crossing normalizes DPI scale automatically.</source>
+    <translation>Place peers around your local display. Pointer crossing normalizes DPI scale automatically.</translation>
+  </message>
+  <message id="continuity.input.placeAction">
+    <source>Place Peer on Edge</source>
+    <translation>Place Peer on Edge</translation>
+  </message>
+  <message id="continuity.input.localHostBadge">
+    <source>THIS PC</source>
+    <translation>THIS PC</translation>
+  </message>
+  <message id="continuity.input.emergencyHotkeyLabel">
+    <source>Emergency return:</source>
+    <translation>Emergency return:</translation>
+  </message>
+  <message id="continuity.input.emergencyReturnAction">
+    <source>Emergency Return</source>
+    <translation>Emergency Return</translation>
+  </message>
 </context>
 </TS>

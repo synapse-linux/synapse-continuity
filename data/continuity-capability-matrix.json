@@ -122,7 +122,7 @@
       "titleIt": "Controllo Condiviso Tastiera e Mouse tra Schermi",
       "userDescriptionEn": "Move the cursor across screen edges to control an adjacent computer with one keyboard and mouse over an authenticated SYC4 session or Deskflow adapter, with emergency local return and 2-second key release.",
       "userDescriptionIt": "Sposta il puntatore oltre il bordo dello schermo per usare un secondo PC con la stessa tastiera e mouse su canale autenticato SYC4 o adapter Deskflow, con scorciatoia di ritorno immediato.",
-      "contract": "synapse.continuity.input-sharing/v1",
+      "contract": "synapse.continuity.input-sharing/v1 + synapse.continuity.input-topology/v2",
       "cliAvailable": true,
       "guiAvailable": true,
       "directions": "bidirectional",

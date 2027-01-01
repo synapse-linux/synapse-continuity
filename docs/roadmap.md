@@ -4,9 +4,9 @@
 ## Current work / Resume here
 
 - **Active branch:** `feature/continuity-reengineering-and-handoff` (branched from `develop@0611b45`)
-- **Completed milestones:** `M00` (`a85d7a3`), `M01` (`2a167a9`), `M02`+`M03` (`e7ce7a3`), `M04` (`79de440`), **`M07` (`5bdf05f`, Activity Handoff v2 + public C17 SDK)**, **`M05` (`d9d5ec5` + `04c71b6`, ADR-0012 + Qt6 DropArea & `--share-file`)**, **`M06` (ADR-0013: Universal opt-in multi-MIME clipboard sync v2)**, matrix v2 sync (`32ce1f4`), native **Windows 10/11 Fluent Design** Win32 GUI (`174a5c6`)
+- **Completed milestones:** `M00` (`a85d7a3`), `M01` (`2a167a9`), `M02`+`M03` (`e7ce7a3`), `M04` (`79de440`), **`M07` (`5bdf05f`, Activity Handoff v2 + public C17 SDK)**, **`M05` (`d9d5ec5` + `04c71b6`, ADR-0012 + Qt6 DropArea & `--share-file`)**, **`M06` (ADR-0013: Universal opt-in multi-MIME clipboard sync v2)**, **`M06-UI` (`0a1e607`, split-pane multimedia quick picker + live Wayland capture)**, **`M08` (ADR-0014: Universal keyboard & pointer 2D topology `input-topology/v2`)**, matrix v2 sync (`32ce1f4`), native **Windows 10/11 Fluent Design** Win32 GUI (`174a5c6`)
 - **Deferred by owner:** Android companion (`M10`) and macOS packaging/qualification (`M09` macOS) — active track focused on **Linux ↔ Windows 10/11**
-- **Next milestones in sequence:** `M08` → `M09` (Linux ↔ Windows) → `M11`–`M14`
+- **Next milestones in sequence:** `M09` (Linux ↔ Windows) → `M11`–`M14`
 - **Structured single source of truth:** [`../data/continuity-capability-matrix.json`](../data/continuity-capability-matrix.json) (`synapse.continuity.capability-matrix/v2`)
 
 ---
@@ -110,7 +110,7 @@ links are maintained in [`../data/continuity-capability-matrix.json`](../data/co
 - **`M05` — Streaming Large-File & Directory Transfer (`file-stream/v2`)** (`DONE` — ADR-0012, `src/file_stream_v2.{h,c}`, `tests/file-stream-v2.c` [GCC + Clang + ASan/UBSan PASS], `tests/test-m05-file-stream.py` [24 MiB bidirectional `rss_delta_portable=1208KiB`, `rss_delta_linux=1180KiB`, 6 MiB -> 16 MiB disconnect resume, low-space guard, directory tree, M04 grant deny]. Physical two-machine test: `PHYSICAL TEST PENDING`)
 - **`M06` — Universal Opt-In Multi-MIME Clipboard (`clipboard-sync/v2`)** (`DONE` — ADR-0013, `src/clipboard_sync_v2.{h,c}`, wired into `pairing_grants.c`, `daemon.c`, `sc_wire.c`, `Makefile`, `CMakeLists.txt`; verified via `tests/clipboard-sync-v2.c` under GCC+Clang ASan/UBSan. Physical two-machine test: `PHYSICAL TEST PENDING`)
 - **`M07` — Rich Cross-Platform Application Activity Handoff & Public SDK (`activity-handoff/v2`)** (`DONE` — ADR-0011, `include/synapse/continuity_handoff_sdk.h`, `src/activity_handoff_v2.c`, `tests/activity-handoff-v2.c` [GCC + Clang + ASan/UBSan PASS], `tests/test-m07-activity-handoff.py` [`linux-vs-portable` PASS + `linux-vs-windows-wine` PASS covering code anchor resume, revision-mismatch abort & side-by-side resolution, document/media launch via non-shell `execv`, and M04 grant denial]. Physical two-machine test: `PHYSICAL TEST PENDING`)
-- **`M08` — Universal Keyboard & Pointer Topology (`input-topology/v2`)** (2D screen arrangement, multi-monitor & DPI normalization, emergency local-return hotkey, modifier release guarantee, reconnect & file drag-and-drop handoff)
+- **`M08` — Universal Keyboard & Pointer Topology (`input-topology/v2`)** (`DONE` — ADR-0014, `src/input_topology_v2.{h,c}`, wired into `Makefile`, `CMakeLists.txt`, Linux & Portable CLIs, Qt6 2D arrangement map + emergency return chord `Ctrl+Alt+Shift+Escape`, `tests/input-topology-v2.c` PASS under GCC + Clang ASan/UBSan, `gui-test` PASS with `qmllint --max-warnings 0` and 192 typed i18n IDs. Physical two-machine test: `PHYSICAL TEST PENDING`)
 - **`M09` — Multi-OS Qualification Matrix (Linux ↔ Windows 10/11 active; macOS `DEFERRED` by owner)**
   - **`M09-WIN-01` (`TODO`)**: System Tray (`Shell_NotifyIconW`) + native Windows AUMID Toast notifications (Accept / Open / Reject).
   - **`M09-WIN-02` (`TODO`)**: File Explorer right-click context menu ("Send with Synapse Continuity…") via user-scope `HKCU\Software\Classes\*\shell` and `Directory\shell` (zero UAC).

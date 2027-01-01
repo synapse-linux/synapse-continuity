@@ -747,5 +747,29 @@
     <source>Type</source>
     <translation>Tipo</translation>
   </message>
+  <message id="continuity.input.topologyHeading">
+    <source>2D Screen Arrangement</source>
+    <translation>Disposizione Schermi 2D</translation>
+  </message>
+  <message id="continuity.input.topologyHint">
+    <source>Place peers around your local display. Pointer crossing normalizes DPI scale automatically.</source>
+    <translation>Posiziona i dispositivi intorno allo schermo locale. Il passaggio ai bordi normalizza automaticamente lo scaling DPI.</translation>
+  </message>
+  <message id="continuity.input.placeAction">
+    <source>Place Peer on Edge</source>
+    <translation>Posiziona sul bordo</translation>
+  </message>
+  <message id="continuity.input.localHostBadge">
+    <source>THIS PC</source>
+    <translation>QUESTO PC</translation>
+  </message>
+  <message id="continuity.input.emergencyHotkeyLabel">
+    <source>Emergency return:</source>
+    <translation>Ritorno di emergenza:</translation>
+  </message>
+  <message id="continuity.input.emergencyReturnAction">
+    <source>Emergency Return</source>
+    <translation>Ritorno d'emergenza</translation>
+  </message>
 </context>
 </TS>

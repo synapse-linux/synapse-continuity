@@ -87,6 +87,8 @@ class SynapseTouchSurfaceAdapter : public QObject {
     Q_PROPERTY(QString selectedInputEdge READ selectedInputEdge WRITE setSelectedInputEdge NOTIFY inputChanged)
     Q_PROPERTY(bool inputSessionActive READ inputSessionActive NOTIFY inputChanged)
     Q_PROPERTY(QString inputSessionMode READ inputSessionMode NOTIFY inputChanged)
+    Q_PROPERTY(QVariantList inputTopologyDevices READ inputTopologyDevices NOTIFY inputChanged)
+    Q_PROPERTY(QString inputEmergencyHotkey READ inputEmergencyHotkey NOTIFY inputChanged)
 
     // Operational selection & drafts owned by C++ bridge (preserved across hide/reload/theme/locale)
     Q_PROPERTY(QString selectedPeerId READ selectedPeerId WRITE setSelectedPeerId NOTIFY selectionChanged)
@@ -230,6 +232,8 @@ public:
     void setSelectedInputEdge(const QString &edge);
     bool inputSessionActive() const { return m_inputProc && m_inputProc->state() != QProcess::NotRunning; }
     QString inputSessionMode() const { return m_inputSessionMode; }
+    QVariantList inputTopologyDevices() const { return m_inputTopologyDevices; }
+    QString inputEmergencyHotkey() const { return m_inputEmergencyHotkey; }
 
     QString draftRingNote() const { return m_draftRingNote; }
     void setDraftRingNote(const QString &note);
@@ -282,6 +286,13 @@ public:
     Q_INVOKABLE bool startInputShare(const QString &peerId, const QString &edge);
     Q_INVOKABLE bool startInputReceive(const QString &peerId);
     Q_INVOKABLE void stopInputSession();
+    Q_INVOKABLE bool refreshInputTopology();
+    Q_INVOKABLE bool placeInputPeer(const QString &peerId, const QString &edge,
+                                    const QString &label = QString(),
+                                    int width = 1920, int height = 1080,
+                                    double dpiScale = 1.0);
+    Q_INVOKABLE bool removeInputPeer(const QString &peerId);
+    Q_INVOKABLE bool triggerEmergencyInputReturn();
 
     // Device Trust Pairing & Revocation (Ed25519 + SAS)
     Q_INVOKABLE bool pairTrustedPeer(const QString &peerId, const QString &pubkeyHex,
@@ -494,6 +505,8 @@ private:
 
     QString m_selectedInputEdge = QStringLiteral("right");
     QString m_inputSessionMode;
+    QVariantList m_inputTopologyDevices;
+    QString m_inputEmergencyHotkey = QStringLiteral("Ctrl+Alt+Shift+Escape");
     QProcess *m_inputProc = nullptr;
 
     QString m_browserDir;

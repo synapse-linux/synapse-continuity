@@ -12,6 +12,7 @@
 #include "sc_platform.h"
 #include "sc_wire.h"
 #include "../clipboard_sync_v2.h"
+#include "../input_topology_v2.h"
 #include <time.h>
 
 #include <inttypes.h>
@@ -1740,6 +1741,77 @@ static int sc_cli_dispatch(int argc, char **argv) {
             print_json_and_free(td);
         } else {
             print_json_and_free(td);
+        }
+    } else if (strcmp(cmd, "input") == 0 && argc >= 3 && strcmp(argv[2], "topology") == 0) {
+        const char *sub = (argc >= 4) ? argv[3] : "show";
+        if (strcmp(sub, "show") == 0) {
+            synapse_input_topology topo;
+            synapse_input_topo_load(state_dir, &topo);
+            rc = synapse_input_topo_write_json(stdout, &topo) == 0 ? 0 : 1;
+        } else if (strcmp(sub, "place") == 0) {
+            const char *peer = opt_val(argc, argv, "--peer", NULL);
+            const char *label = opt_val(argc, argv, "--label", NULL);
+            const char *edge_s = opt_val(argc, argv, "--edge", NULL);
+            const char *w_s = opt_val(argc, argv, "--width", NULL);
+            const char *h_s = opt_val(argc, argv, "--height", NULL);
+            const char *dpi_s = opt_val(argc, argv, "--dpi", NULL);
+            const char *layout = opt_val(argc, argv, "--layout", NULL);
+            synapse_topo_edge edge = SYNAPSE_TOPO_EDGE_RIGHT;
+            if (!peer || !edge_s || !synapse_topo_edge_parse(edge_s, &edge)) {
+                rc = print_err(as_json, "invalid-arguments");
+            } else {
+                int32_t w = w_s ? (int32_t)strtol(w_s, NULL, 10) : 1920;
+                int32_t h = h_s ? (int32_t)strtol(h_s, NULL, 10) : 1080;
+                double dpi = dpi_s ? strtod(dpi_s, NULL) : 1.0;
+                char reason[64] = "";
+                if (synapse_input_topo_place_relative(state_dir, peer, label, edge, w, h, dpi, layout,
+                                                      now, reason, sizeof(reason)) != 0) {
+                    rc = print_err(as_json, reason[0] ? reason : "place-failed");
+                } else {
+                    synapse_input_topology topo;
+                    synapse_input_topo_load(state_dir, &topo);
+                    rc = synapse_input_topo_write_json(stdout, &topo) == 0 ? 0 : 1;
+                }
+            }
+        } else if (strcmp(sub, "remove-device") == 0) {
+            const char *peer = opt_val(argc, argv, "--peer", NULL);
+            if (!peer || synapse_input_topo_remove_device(state_dir, peer) != 0) {
+                rc = print_err(as_json, "not-found");
+            } else {
+                synapse_input_topology topo;
+                synapse_input_topo_load(state_dir, &topo);
+                rc = synapse_input_topo_write_json(stdout, &topo) == 0 ? 0 : 1;
+            }
+        } else if (strcmp(sub, "set-hotkey") == 0) {
+            const char *chord = opt_val(argc, argv, "--chord", NULL);
+            if (!chord || synapse_input_topo_set_hotkey(state_dir, chord, now) != 0) {
+                rc = print_err(as_json, "invalid-hotkey");
+            } else {
+                synapse_input_topology topo;
+                synapse_input_topo_load(state_dir, &topo);
+                rc = synapse_input_topo_write_json(stdout, &topo) == 0 ? 0 : 1;
+            }
+        } else if (strcmp(sub, "resolve") == 0) {
+            const char *from = opt_val(argc, argv, "--from", "local");
+            const char *edge_s = opt_val(argc, argv, "--edge", NULL);
+            const char *pos_s = opt_val(argc, argv, "--pos", "0");
+            const char *drag = opt_val(argc, argv, "--drag-file", NULL);
+            synapse_topo_edge edge = SYNAPSE_TOPO_EDGE_RIGHT;
+            if (!edge_s || !synapse_topo_edge_parse(edge_s, &edge)) {
+                rc = print_err(as_json, "invalid-edge");
+            } else {
+                synapse_input_topology topo;
+                synapse_input_topo_load(state_dir, &topo);
+                synapse_topo_crossing_result res;
+                synapse_input_topo_resolve_crossing(&topo, from, edge, strtod(pos_s, NULL), &res);
+                rc = synapse_input_topo_write_crossing_json(stdout, &res, drag) == 0 ? 0 : 1;
+            }
+        } else if (strcmp(sub, "emergency-return") == 0) {
+            printf("{\"schema\":\"%s\",\"releasedAll\":true,\"state\":\"local\"}\n",
+                   SYNAPSE_INPUT_TOPO_SCHEMA_V2);
+            rc = 0;
+        } else {
+            rc = print_err(as_json, "unknown-topology-subcommand");
         }
     } else {
         rc = print_err(as_json, "unknown-command");
