@@ -4,7 +4,8 @@
 ## Current work / Resume here
 
 - **Active branch:** `feature/continuity-reengineering-and-handoff` (branched from `develop@0611b45`)
-- **Completed milestones:** `M00` (`a85d7a3`), `M01` (`2a167a9`), `M02`+`M03` (`e7ce7a3`), `M04` (`79de440`), **`M07` (`5bdf05f`, Activity Handoff v2 + public C17 SDK)**, **`M05` (ADR-0012: Constant-memory 64 KiB chunked streaming large-file & directory transfer v2 — 24 MiB bidirectional with 1.2 MiB peak RSS delta, 6 MiB -> 16 MiB disconnect resume, pre-flight low-space guard, recursive directory tree, duplicate policies, `.desktop` action & QML drop target)**
+- **Completed milestones:** `M00` (`a85d7a3`), `M01` (`2a167a9`), `M02`+`M03` (`e7ce7a3`), `M04` (`79de440`), **`M07` (`5bdf05f`, Activity Handoff v2 + public C17 SDK)**, **`M05` (`d9d5ec5`, ADR-0012: Constant-memory 64 KiB chunked streaming large-file & directory transfer v2)**, matrix v2 sync (`32ce1f4`), native **Windows 10/11 Fluent Design** Win32 GUI (`174a5c6`)
+- **Pending minor cleanup:** finish Qt6 QML `DropArea` + `--share-file` hookup matching the two uncommitted `continuity.share.dropHint` `.ts` entries from `M05`
 - **Active milestone:** `M06` (Universal opt-in multi-MIME clipboard sync)
 - **Next milestones in sequence:** `M06` → `M08`–`M14`
 - **Structured single source of truth:** [`../data/continuity-capability-matrix.json`](../data/continuity-capability-matrix.json) (`synapse.continuity.capability-matrix/v2`)
@@ -73,9 +74,9 @@ links are maintained in [`../data/continuity-capability-matrix.json`](../data/co
 
 | ID | Capability | Implementation | Qualification | Primary Milestone |
 | :--- | :--- | :--- | :--- | :--- |
-| **`CONT-01`** | Peer-to-Peer File & Directory Transfer | `IMPLEMENTED` (≤ 8 MiB v1; chunked v2 in `M05`) | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | `M05` (`P2-01`) |
+| **`CONT-01`** | Peer-to-Peer File & Directory Transfer | `IMPLEMENTED` (streaming `file-stream/v2` in `M05`) | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | `M05` (`P2-01`) |
 | **`CONT-02`** | Shared & Synchronized Multi-Format Clipboard | `IMPLEMENTED` (explicit v1; opt-in sync v2 in `M06`) | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | `M06` (`P2-02`) |
-| **`CONT-03`** | **Cross-Platform Application Activity Handoff** | `IMPLEMENTED` (URI v1; rich app state v2 in `M07`) | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | **`M07` (`P2-03`)** |
+| **`CONT-03`** | **Cross-Platform Application Activity Handoff** | `IMPLEMENTED` (`activity-handoff/v2` + SDK in `M07`) | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | **`M07` (`P2-03`)** |
 | **`CONT-04`** | Cross-Node Keyboard & Pointer Sharing | `IMPLEMENTED` (`libei`/portals + Deskflow) | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | `M01`/`M04`/`M08` |
 | **`CONT-05`** | Wireless Extended & Mirrored Secondary Display | `DESIGN` (distinct from local `SYN-04` touch deck) | `TODO` | `M11` (`P3-03`) |
 | **`CONT-06`** | Network Audio, Video & Screen Stream Receiver | `DESIGN` (distinct from MPRIS `media-control/v1`) | `TODO` | `M12` (`P3-04`) |
@@ -94,7 +95,7 @@ links are maintained in [`../data/continuity-capability-matrix.json`](../data/co
 | **`CONT-19`** | Headset View Broadcast | `DEFERRED` | `DEFERRED` | Out of current scope |
 | **`SYN-01`** | Authenticated Multi-OS Device & Battery Status | `IMPLEMENTED` | `AUTOMATED TESTS PASSED` | `M01`/`M02` |
 | **`SYN-02`** | Opt-In Time-Bounded Device Locator Ring | `IMPLEMENTED` | `AUTOMATED TESTS PASSED` | `M02` |
-| **`SYN-03`** | Open Application Activity Handoff SDK & Conflict Resolver | `DESIGN` → `IMPLEMENTED` in `M07` | `TODO` | **`M07`** |
+| **`SYN-03`** | Open Application Activity Handoff SDK & Conflict Resolver | `IMPLEMENTED` (`continuity_handoff_sdk.h`, `M07`) | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | **`M07`** |
 | **`SYN-04`** | Non-Activating Context-Aware Auxiliary Touch Deck | `IMPLEMENTED` | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | `M11` |
 | **`SYN-05`** | Consent-Gated Local AI & Automation Continuity API | `DESIGN` → `IMPLEMENTED` in `M13` | `TODO` | `M13` |
 
@@ -112,6 +113,12 @@ links are maintained in [`../data/continuity-capability-matrix.json`](../data/co
 - **`M07` — Rich Cross-Platform Application Activity Handoff & Public SDK (`activity-handoff/v2`)** (`DONE` — ADR-0011, `include/synapse/continuity_handoff_sdk.h`, `src/activity_handoff_v2.c`, `tests/activity-handoff-v2.c` [GCC + Clang + ASan/UBSan PASS], `tests/test-m07-activity-handoff.py` [`linux-vs-portable` PASS + `linux-vs-windows-wine` PASS covering code anchor resume, revision-mismatch abort & side-by-side resolution, document/media launch via non-shell `execv`, and M04 grant denial]. Physical two-machine test: `PHYSICAL TEST PENDING`)
 - **`M08` — Universal Keyboard & Pointer Topology (`input-topology/v2`)** (2D screen arrangement, multi-monitor & DPI normalization, emergency local-return hotkey, modifier release guarantee, reconnect & file drag-and-drop handoff)
 - **`M09` — Multi-OS Qualification Matrix (Linux, Windows 10/11, macOS)**
+  - **`M09-WIN-01` (`TODO`)**: System Tray (`Shell_NotifyIconW`) + native Windows AUMID Toast notifications (Accept / Open / Reject).
+  - **`M09-WIN-02` (`TODO`)**: File Explorer right-click context menu ("Send with Synapse Continuity…") via user-scope `HKCU\Software\Classes\*\shell` and `Directory\shell` (zero UAC).
+  - **`M09-WIN-03` (`TODO`)**: `synapse://` URL protocol handler registration (`HKCU\Software\Classes\synapse`) for one-click `synapse://pair/v1?...` pairing links.
+  - **`M09-WIN-04` (`TODO`)**: Direct `ms-settings:` deep links from the Windows GUI (Private Network/Firewall, Clipboard, Startup Apps, Notifications).
+  - **`M09-WIN-05` (`TODO`)**: Windows `GlobalSystemMediaTransportControls` (SMTC) backend for `CONT-06` parity with Linux MPRIS2.
+  - **`M09-WIN-06` (`TODO`, optional)**: MSIX / Sparse Package registration for native Windows 11 Share Target sheet integration.
 - **`M10` — Android Companion Protocol, QR Pairing & Document Scan Architecture**
 - **`M11` — Context-Aware Touch Dashboards vs Wireless Extended Display Architecture**
 - **`M12` — Authenticated Media & Screen Streaming Architecture (PipeWire)**
