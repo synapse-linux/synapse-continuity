@@ -1129,14 +1129,11 @@ void synapse_cliphist_classify(const char *mime,
 static int hist_save_all(const char *state_dir,
                          const synapse_cliphist_entry *items,
                          size_t count) {
-    char path[1024];
+    char path[1024], tmp[1088];
     hist_meta_path(state_dir, path);
-    size_t cap = count * 2048U + 256U;
-    char *buf = (char *)malloc(cap);
-    if (!buf) return -1;
-    size_t pos = 0U;
-    FILE *fp = tmpfile();
-    if (!fp) { free(buf); return -1; }
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *fp = fopen(tmp, "wb");
+    if (!fp) return -1;
     fprintf(fp, "{\"schema\":\"%s\",\"items\":[", SYNAPSE_CLIPHIST_SCHEMA_V1);
     for (size_t i = 0; i < count; ++i) {
         const synapse_cliphist_entry *e = &items[i];
@@ -1157,17 +1154,13 @@ static int hist_save_all(const char *state_dir,
         fputc('}', fp);
     }
     fputs("]}\n", fp);
-    long sz = ftell(fp);
-    if (sz <= 0) { fclose(fp); free(buf); return -1; }
-    fseek(fp, 0, SEEK_SET);
-    char *out_buf = (char *)malloc((size_t)sz);
-    if (!out_buf) { fclose(fp); free(buf); return -1; }
-    pos = fread(out_buf, 1U, (size_t)sz, fp);
-    fclose(fp);
-    free(buf);
-    int rc = atomic_write_0600(path, out_buf, pos);
-    free(out_buf);
-    return rc;
+    int fer = ferror(fp);
+    if (fclose(fp) != 0 || fer) { remove(tmp); return -1; }
+    cs_chmod(tmp, 0600);
+    remove(path);
+    if (rename(tmp, path) != 0) { remove(tmp); return -1; }
+    cs_chmod(path, 0600);
+    return 0;
 }
 
 static int hist_load_raw(const char *state_dir,

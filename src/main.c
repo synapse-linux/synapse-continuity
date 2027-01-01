@@ -4845,6 +4845,26 @@ static int cli_dispatch_command(int argc, char **argv) {
                 fprintf(stderr, "{\"error\":\"%s\"}\n", reason[0] ? reason : "restore-failed");
                 return 2;
             }
+            if ((!out_path || !out_path[0]) && getenv("WAYLAND_DISPLAY") != NULL && ent.spool_path[0]) {
+                int sfd = open(ent.spool_path, O_RDONLY | O_CLOEXEC);
+                if (sfd >= 0) {
+                    pid_t cpid = fork();
+                    if (cpid == 0) {
+                        (void)dup2(sfd, STDIN_FILENO);
+                        close(sfd);
+                        int devnull = open("/dev/null", O_WRONLY);
+                        if (devnull >= 0) {
+                            (void)dup2(devnull, STDOUT_FILENO);
+                            (void)dup2(devnull, STDERR_FILENO);
+                            close(devnull);
+                        }
+                        char *const wargv[] = {"wl-copy", "--type", ent.mime, NULL};
+                        execvp("wl-copy", wargv);
+                        _exit(127);
+                    }
+                    close(sfd);
+                }
+            }
             printf("{\"schema\":\"%s\",\"id\":\"%s\",\"restored\":true,\"mime\":\"%s\",\"bytes\":%llu}\n",
                    SYNAPSE_CLIPHIST_SCHEMA_V1, ent.id, ent.mime, (unsigned long long)ent.bytes);
             return 0;

@@ -102,6 +102,7 @@ enum {
 
 enum {
     ID_NAV_SHARE = 101,
+    ID_NAV_CLIPHIST,
     ID_NAV_INPUT,
     ID_NAV_HANDOFF,
     ID_NAV_MEDIA,
@@ -123,6 +124,10 @@ enum {
     ID_BTN_SEND_RING,
     ID_BTN_PAIR_ADD,
     ID_BTN_SHOW_QR,
+    ID_BTN_CH_RESTORE,
+    ID_BTN_CH_PIN,
+    ID_BTN_CH_DELETE,
+    ID_BTN_CH_CLEAR,
 
     ID_EDIT_PEER_HOST = 301,
     ID_EDIT_PEER_PORT,
@@ -590,9 +595,9 @@ static void layout_controls(HWND hwnd) {
     place_ctrl(g_lbl_brand, S(34), S(20), nav_w - S(46), S(22), true);
     place_ctrl(g_lbl_brand_sub, S(34), S(42), nav_w - S(46), S(16), true);
 
-    int ny = S(76);
-    for (int i = 0; i < 6; ++i) {
-        place_ctrl(find_btn(ID_NAV_SHARE + i), S(12), ny + i * S(40), nav_w - S(24), S(36), true);
+    int ny = S(72);
+    for (int i = 0; i < 7; ++i) {
+        place_ctrl(find_btn(ID_NAV_SHARE + i), S(12), ny + i * S(38), nav_w - S(24), S(34), true);
     }
 
     int bot_y = ch - S(132);
@@ -628,6 +633,10 @@ static void layout_controls(HWND hwnd) {
     show_ctrl(find_btn(ID_BTN_PAIR_ADD), false);
     show_ctrl(find_btn(ID_BTN_SHOW_QR), false);
     show_ctrl(find_btn(ID_BTN_COPY_MY_KEY), false);
+    show_ctrl(find_btn(ID_BTN_CH_RESTORE), false);
+    show_ctrl(find_btn(ID_BTN_CH_PIN), false);
+    show_ctrl(find_btn(ID_BTN_CH_DELETE), false);
+    show_ctrl(find_btn(ID_BTN_CH_CLEAR), false);
 
     int y = S(84);
     int gap = S(12);
@@ -658,7 +667,21 @@ static void layout_controls(HWND hwnd) {
         place_ctrl(find_btn(ID_BTN_SAVE_FILE),   cx + S(16) + (bw + S(8)) * 3,  by, bw, S(32), true);
         y += c2_h + gap;
     } else if (g_section == 1) {
-        /* 1: Keyboard & Pointer */
+        /* 1: Multimedia Clipboard History */
+        int c1_h = S(96);
+        push_card(cx, y, content_w, c1_h,
+                  trw(L"Multimedia Clipboard History", L"Cronologia Appunti Multimediale"),
+                  trw(L"Images, #HEX colors, links, code snippets, and pinned cross-device items",
+                      L"Immagini, colori #HEX, link, codice e voci fissate tra dispositivi"));
+        int bw = (content_w - S(32) - S(24)) / 4;
+        int by = y + S(52);
+        place_ctrl(find_btn(ID_BTN_CH_RESTORE), cx + S(16),                   by, bw, S(32), true);
+        place_ctrl(find_btn(ID_BTN_CH_PIN),     cx + S(16) + (bw + S(8)),     by, bw, S(32), true);
+        place_ctrl(find_btn(ID_BTN_CH_DELETE),  cx + S(16) + (bw + S(8)) * 2, by, bw, S(32), true);
+        place_ctrl(find_btn(ID_BTN_CH_CLEAR),   cx + S(16) + (bw + S(8)) * 3, by, bw, S(32), true);
+        y += c1_h + gap;
+    } else if (g_section == 2) {
+        /* 2: Keyboard & Pointer */
         int c1_h = S(96);
         push_card(cx, y, content_w, c1_h,
                   trw(L"Cross-Screen Keyboard & Pointer", L"Tastiera e Mouse tra Schermi"),
@@ -666,8 +689,8 @@ static void layout_controls(HWND hwnd) {
                       L"Canale input SYC4 protetto con rilascio tasti in 2 s e interoperabilita Deskflow 1.27+"));
         place_ctrl(find_btn(ID_BTN_OPEN_DESKFLOW), cx + S(16), y + S(52), S(200), S(32), true);
         y += c1_h + gap;
-    } else if (g_section == 2) {
-        /* 2: Activity Handoff */
+    } else if (g_section == 3) {
+        /* 3: Activity Handoff */
         int c1_h = S(104);
         push_card(cx, y, content_w, c1_h,
                   trw(L"Activity & Link Handoff", L"Continuit\u00e0 Attivit\u00e0 e Link"),
@@ -679,8 +702,8 @@ static void layout_controls(HWND hwnd) {
         place_ctrl(find_btn(ID_BTN_SEND_URL),     cx + S(16) + url_w + S(8),          y + S(54), b1w, S(32), true);
         place_ctrl(find_btn(ID_BTN_OPEN_HANDOFF), cx + S(16) + url_w + S(16) + b1w,   y + S(54), b2w, S(32), true);
         y += c1_h + gap;
-    } else if (g_section == 3) {
-        /* 3: Media Control */
+    } else if (g_section == 4) {
+        /* 4: Media Control */
         int c1_h = S(92);
         push_card(cx, y, content_w, c1_h,
                   trw(L"Remote Media Playback Control", L"Controllo Riproduzione Multimediale"),
@@ -688,8 +711,8 @@ static void layout_controls(HWND hwnd) {
                       L"Stato di riproduzione MPRIS2 e comandi dai nodi Linux associati"));
         place_ctrl(find_btn(ID_BTN_REFRESH), S(12), bot_y, nav_w - S(24), S(32), true);
         y += c1_h + gap;
-    } else if (g_section == 4) {
-        /* 4: Device Locator */
+    } else if (g_section == 5) {
+        /* 5: Device Locator */
         int c1_h = S(74);
         push_card(cx, y, content_w, c1_h,
                   trw(L"Target Workstation", L"Postazione Destinazione"),
@@ -738,7 +761,8 @@ static void layout_controls(HWND hwnd) {
     int list_card_h = avail_bottom - y;
     if (list_card_h < S(140)) list_card_h = S(140);
     const wchar_t *lt = g_section == 0 ? trw(L"Transfers & Activity", L"Trasferimenti e Attivit\u00e0")
-                      : g_section == 2 ? trw(L"Incoming Handoffs & Peers", L"Handoff in Arrivo e Dispositivi")
+                      : g_section == 1 ? trw(L"History Items (Pinned First)", L"Voci in Cronologia (Fissate in alto)")
+                      : g_section == 3 ? trw(L"Incoming Handoffs & Peers", L"Handoff in Arrivo e Dispositivi")
                       : trw(L"Paired Devices & Queue", L"Dispositivi Associati e Coda");
     push_card(cx, y, content_w, list_card_h, lt, L"");
     place_ctrl(g_list_items, cx + S(12), y + S(40), content_w - S(24), list_card_h - S(52), true);
@@ -760,11 +784,16 @@ static void update_localized_labels(HWND hwnd) {
 
     static const struct { int id; const wchar_t *en; const wchar_t *it; } btns[] = {
         {ID_NAV_SHARE,        L"Clipboard && Files",      L"Appunti e File"},
+        {ID_NAV_CLIPHIST,     L"Clipboard History",       L"Cronologia Appunti"},
         {ID_NAV_INPUT,        L"Keyboard && Pointer",     L"Tastiera e Mouse"},
         {ID_NAV_HANDOFF,      L"Activity Handoff",        L"Passa Link / App"},
         {ID_NAV_MEDIA,        L"Media Control",           L"Multimedia"},
         {ID_NAV_RING,         L"Device Locator",          L"Trova Dispositivo"},
         {ID_NAV_DEVICES,      L"Devices && Keys",         L"Dispositivi e Chiavi"},
+        {ID_BTN_CH_RESTORE,   L"Restore",                 L"Ripristina"},
+        {ID_BTN_CH_PIN,       L"Pin / Unpin",             L"Fissa / Sblocca"},
+        {ID_BTN_CH_DELETE,    L"Delete",                  L"Elimina"},
+        {ID_BTN_CH_CLEAR,     L"Clear Unpinned",          L"Svuota"},
         {ID_BTN_REFRESH,      L"Refresh Status",          L"Aggiorna Stato"},
         {ID_BTN_COPY_MY_KEY,  L"Copy Pairing Link",       L"Copia Link Pairing"},
         {ID_BTN_SHOW_QR,      L"Show Pairing QR",         L"Mostra QR Pairing"},
@@ -791,24 +820,26 @@ static void update_localized_labels(HWND hwnd) {
             : trw(L"Theme: Light", L"Tema: Chiaro"));
     }
 
-    static const wchar_t *const titles_en[6] = {
-        L"Clipboard & Files", L"Keyboard & Pointer", L"Activity Handoff",
-        L"Media Control", L"Device Locator", L"Devices & Keys"
+    static const wchar_t *const titles_en[7] = {
+        L"Clipboard & Files", L"Clipboard History", L"Keyboard & Pointer",
+        L"Activity Handoff", L"Media Control", L"Device Locator", L"Devices & Keys"
     };
-    static const wchar_t *const titles_it[6] = {
-        L"Appunti e File", L"Tastiera e Mouse", L"Passa Link / App",
-        L"Multimedia", L"Trova Dispositivo", L"Dispositivi e Chiavi"
+    static const wchar_t *const titles_it[7] = {
+        L"Appunti e File", L"Cronologia Appunti", L"Tastiera e Mouse",
+        L"Passa Link / App", L"Multimedia", L"Trova Dispositivo", L"Dispositivi e Chiavi"
     };
-    static const wchar_t *const subs_en[6] = {
+    static const wchar_t *const subs_en[7] = {
         L"Direct LAN encrypted clipboard and SHA-256 consented file transfers.",
+        L"Searchable local & cross-device history for images, colors, links, code, and files.",
         L"Cross-screen keyboard and pointer control via SYC4 or Deskflow.",
         L"Resume links and work sessions across Linux, Windows, and macOS.",
         L"Remote MPRIS2 playback status and transport control across paired nodes.",
         L"Opt-in verified attention ring for misplaced paired devices.",
         L"Ed25519 identity, QR pairing, and explicit peer trust store."
     };
-    static const wchar_t *const subs_it[6] = {
+    static const wchar_t *const subs_it[7] = {
         L"Appunti cifrati in LAN e trasferimento file con consenso e verifica SHA-256.",
+        L"Cronologia locale e tra dispositivi per immagini, colori, link, codice e file.",
         L"Controllo tastiera e mouse tra schermi tramite SYC4 o Deskflow.",
         L"Riprendi link e sessioni di lavoro tra Linux, Windows e macOS.",
         L"Stato riproduzione MPRIS2 e comandi dai nodi associati.",
@@ -850,6 +881,56 @@ static void refresh_state(void) {
     g_first_handoff_id[0] = '\0';
 
     int added_rows = 0;
+    if (g_section == 1) {
+        char *ch_raw = run_cli_capture(L"clipboard history list --include-preview --format json");
+        sc_json *ch_doc = ch_raw ? sc_json_parse(ch_raw, strlen(ch_raw)) : NULL;
+        free(ch_raw);
+        const sc_json *ch_arr = ch_doc ? sc_json_object_get(ch_doc, "items") : NULL;
+        for (size_t i = 0; i < sc_json_array_len(ch_arr); ++i) {
+            const sc_json *e = sc_json_array_at(ch_arr, i);
+            const char *kind = sc_json_obj_str(e, "kind", "text");
+            const char *origin = sc_json_obj_str(e, "originLabel", "local");
+            const char *preview = sc_json_obj_str(e, "preview", "");
+            const char *hex = sc_json_obj_str(e, "colorHex", "");
+            int64_t bytes = sc_json_obj_int(e, "bytes", 0);
+            int64_t w = sc_json_obj_int(e, "width", 0);
+            int64_t h = sc_json_obj_int(e, "height", 0);
+            bool pinned = sc_json_obj_bool(e, "pinned", false);
+            const char *badge = pinned ? (g_lang_it ? "PIN" : "PIN")
+                              : strcmp(kind, "image") == 0 ? (g_lang_it ? "IMMAGINE" : "IMAGE")
+                              : strcmp(kind, "color") == 0 ? (g_lang_it ? "COLORE" : "COLOR")
+                              : strcmp(kind, "url") == 0 ? "LINK"
+                              : strcmp(kind, "code") == 0 ? (g_lang_it ? "CODICE" : "CODE")
+                              : strcmp(kind, "files") == 0 ? "FILE"
+                              : (g_lang_it ? "TESTO" : "TEXT");
+            char row[384];
+            if (strcmp(kind, "image") == 0) {
+                snprintf(row, sizeof(row), "%s|%lld\u00d7%lld PNG — %s (%lld B)",
+                         badge, (long long)w, (long long)h, origin, (long long)bytes);
+            } else if (strcmp(kind, "color") == 0) {
+                snprintf(row, sizeof(row), "%s|%s — %s (%lld B)",
+                         badge, hex[0] ? hex : "#000000", origin, (long long)bytes);
+            } else {
+                snprintf(row, sizeof(row), "%s|%s — %s (%lld B)",
+                         badge, preview[0] ? preview : kind, origin, (long long)bytes);
+            }
+            wchar_t wrow[384];
+            utf8_to_wide(row, wrow, 384);
+            SendMessageW(g_list_items, LB_ADDSTRING, 0, (LPARAM)wrow);
+            ++added_rows;
+        }
+        sc_json_free(ch_doc);
+        sc_json_free(snap);
+        if (added_rows == 0) {
+            const wchar_t *empty_ch = trw(
+                L"READY|Clipboard history is empty. Copy text, colors, links, or images.",
+                L"PRONTO|Cronologia vuota. Copia testo, colori, link o immagini.");
+            SendMessageW(g_list_items, LB_ADDSTRING, 0, (LPARAM)empty_ch);
+        }
+        return;
+    }
+
+    int added_rows_unused = 0; (void)added_rows_unused;
     const sc_json *trx_doc = snap ? sc_json_object_get(snap, "transfers") : NULL;
     const sc_json *trx_arr = trx_doc ? sc_json_object_get(trx_doc, "transfers") : NULL;
     for (size_t i = 0; i < sc_json_array_len(trx_arr); ++i) {
@@ -1305,7 +1386,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                           0, 0, 100, 16, hwnd, NULL, NULL, NULL);
         SendMessageW(g_lbl_brand_sub, WM_SETFONT, (WPARAM)g_font_cap, TRUE);
 
-        for (int i = 0; i < 6; ++i) add_btn(hwnd, L"", ID_NAV_SHARE + i, BTN_NAV);
+        for (int i = 0; i < 7; ++i) add_btn(hwnd, L"", ID_NAV_SHARE + i, BTN_NAV);
+        add_btn(hwnd, L"", ID_BTN_CH_RESTORE,   BTN_PRIMARY);
+        add_btn(hwnd, L"", ID_BTN_CH_PIN,       BTN_SECONDARY);
+        add_btn(hwnd, L"", ID_BTN_CH_DELETE,    BTN_SECONDARY);
+        add_btn(hwnd, L"", ID_BTN_CH_CLEAR,     BTN_SECONDARY);
         add_btn(hwnd, L"", ID_BTN_REFRESH,      BTN_SECONDARY);
         add_btn(hwnd, L"", ID_BTN_TOGGLE_THEME, BTN_SECONDARY);
         add_btn(hwnd, L"", ID_BTN_TOGGLE_LANG,  BTN_SECONDARY);
@@ -1464,6 +1549,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_section = id - ID_NAV_SHARE;
             update_localized_labels(hwnd);
             layout_controls(hwnd);
+            refresh_state();
             return 0;
         }
         if (id == ID_BTN_TOGGLE_THEME) {
@@ -1707,7 +1793,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR lpCmd, int nShow) {
             else g_theme_pref = THEME_SYSTEM;
         } else if (wcscmp(__wargv[i], L"--section") == 0 && i + 1 < __argc) {
             int sec = _wtoi(__wargv[++i]);
-            if (sec >= 0 && sec <= 5) g_section = sec;
+            if (sec >= 0 && sec <= 6) g_section = sec;
         } else if (wcscmp(__wargv[i], L"--screenshot-bmp") == 0 && i + 1 < __argc) {
             screenshot_path = __wargv[++i];
         }

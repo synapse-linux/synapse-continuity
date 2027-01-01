@@ -205,7 +205,7 @@ ApplicationWindow {
                                 anchors.margins: 2
                                 asynchronous: true
                                 fillMode: Image.PreserveAspectFit
-                                source: rowCard.modelData.spoolPath
+                                source: (rowCard.modelData.kind === "image" && rowCard.modelData.spoolPath)
                                     ? ("file://" + rowCard.modelData.spoolPath) : ""
                             }
                         }
