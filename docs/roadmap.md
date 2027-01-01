@@ -119,7 +119,7 @@ links are maintained in [`../data/continuity-capability-matrix.json`](../data/co
   - **`M09-WIN-05` (`AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING`)**: Cross-platform system media session probe (`sc_probe_media_players`) & allowlisted transport dispatch (`sc_media_transport_command` using Win32 `SendInput` `VK_MEDIA_*` with zero external DLLs) wired into `media players|command|send` and Windows GUI Section 4.
   - **`M09-WIN-06` (`DEFERRED`, optional)**: MSIX / Sparse Package registration for native Windows 11 Share Target sheet integration (optional future Store/MSIX packaging slice).
 - **`M10` — Android Companion Protocol, QR Pairing & Document Scan Architecture** (`DEFERRED` by owner — postponed in favor of Linux ↔ Windows 10/11)
-- **`M11` — Context-Aware Touch Dashboards vs Wireless Extended Display Architecture**
-- **`M12` — Authenticated Media & Screen Streaming Architecture (PipeWire)**
+- **`M11` — Context-Aware Touch Dashboards vs Wireless Extended Display Architecture** (`DONE` — ADR-0015 cleanly separates `SYN-04` [`IMPLEMENTED`, `touch-display/v1`] from `CONT-05` [`DESIGN`, PipeWire/XDG `ScreenCast` `wireless-display/v1`])
+- **`M12` — Authenticated Media & Screen Streaming Architecture (PipeWire)** (`DONE` — ADR-0016 cleanly separates Tier 1 `media-control/v1` [`IMPLEMENTED` on Linux MPRIS2 + Windows `M09-WIN-05`] from Tier 2 `av-stream/v1` [`DESIGN`, PipeWire authenticated A/V receiver])
 - **`M13` — Optional First-Party Synapse Ecosystem & Developer/AI Agent Integrations** (`synapse-files`, `synapse-doc`/`editor`/`chart`, `synapse-knowledge`, `synapse-settings`, `sdm`, Paranoid IDE)
 - **`M14` — Full Regression Qualification, `arc42`/C4/ADR/Manual Refresh & Public Interactive Website Matrix**
