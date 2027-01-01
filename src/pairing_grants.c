@@ -1064,6 +1064,10 @@ bool continuity_grant_scope_for_mime(const char *mime,
         *out = CONTINUITY_SCOPE_FILES;
         return true;
     }
+    if (strcmp(m, "application/x-synapse-clipboard-sync+v2") == 0) {
+        *out = CONTINUITY_SCOPE_CLIPBOARD_SYNC;
+        return true;
+    }
     if (strcmp(m, "application/x-synapse-input-stream+v1") == 0) { *out = CONTINUITY_SCOPE_INPUT; return true; }
     if (has_file_name) { *out = CONTINUITY_SCOPE_FILES; return true; }
     if (strncmp(m, "text/", 5) == 0 || strncmp(m, "image/", 6) == 0) {

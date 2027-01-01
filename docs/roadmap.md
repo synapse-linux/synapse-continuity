@@ -4,10 +4,9 @@
 ## Current work / Resume here
 
 - **Active branch:** `feature/continuity-reengineering-and-handoff` (branched from `develop@0611b45`)
-- **Completed milestones:** `M00` (`a85d7a3`), `M01` (`2a167a9`), `M02`+`M03` (`e7ce7a3`), `M04` (`79de440`), **`M07` (`5bdf05f`, Activity Handoff v2 + public C17 SDK)**, **`M05` (`d9d5ec5`, ADR-0012: Constant-memory 64 KiB chunked streaming large-file & directory transfer v2)**, matrix v2 sync (`32ce1f4`), native **Windows 10/11 Fluent Design** Win32 GUI (`174a5c6`)
-- **Pending minor cleanup:** finish Qt6 QML `DropArea` + `--share-file` hookup matching the two uncommitted `continuity.share.dropHint` `.ts` entries from `M05`
-- **Active milestone:** `M06` (Universal opt-in multi-MIME clipboard sync)
-- **Next milestones in sequence:** `M06` → `M08`–`M14`
+- **Completed milestones:** `M00` (`a85d7a3`), `M01` (`2a167a9`), `M02`+`M03` (`e7ce7a3`), `M04` (`79de440`), **`M07` (`5bdf05f`, Activity Handoff v2 + public C17 SDK)**, **`M05` (`d9d5ec5` + `04c71b6`, ADR-0012 + Qt6 DropArea & `--share-file`)**, **`M06` (ADR-0013: Universal opt-in multi-MIME clipboard sync v2)**, matrix v2 sync (`32ce1f4`), native **Windows 10/11 Fluent Design** Win32 GUI (`174a5c6`)
+- **Deferred by owner:** Android companion (`M10`) and macOS packaging/qualification (`M09` macOS) — active track focused on **Linux ↔ Windows 10/11**
+- **Next milestones in sequence:** `M08` → `M09` (Linux ↔ Windows) → `M11`–`M14`
 - **Structured single source of truth:** [`../data/continuity-capability-matrix.json`](../data/continuity-capability-matrix.json) (`synapse.continuity.capability-matrix/v2`)
 
 ---
@@ -75,7 +74,7 @@ links are maintained in [`../data/continuity-capability-matrix.json`](../data/co
 | ID | Capability | Implementation | Qualification | Primary Milestone |
 | :--- | :--- | :--- | :--- | :--- |
 | **`CONT-01`** | Peer-to-Peer File & Directory Transfer | `IMPLEMENTED` (streaming `file-stream/v2` in `M05`) | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | `M05` (`P2-01`) |
-| **`CONT-02`** | Shared & Synchronized Multi-Format Clipboard | `IMPLEMENTED` (explicit v1; opt-in sync v2 in `M06`) | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | `M06` (`P2-02`) |
+| **`CONT-02`** | Shared & Synchronized Multi-Format Clipboard | `IMPLEMENTED` (`clipboard-sync/v2` in `M06`) | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | `M06` (`P2-02`) |
 | **`CONT-03`** | **Cross-Platform Application Activity Handoff** | `IMPLEMENTED` (`activity-handoff/v2` + SDK in `M07`) | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | **`M07` (`P2-03`)** |
 | **`CONT-04`** | Cross-Node Keyboard & Pointer Sharing | `IMPLEMENTED` (`libei`/portals + Deskflow) | `AUTOMATED TESTS PASSED` · `PHYSICAL TEST PENDING` | `M01`/`M04`/`M08` |
 | **`CONT-05`** | Wireless Extended & Mirrored Secondary Display | `DESIGN` (distinct from local `SYN-04` touch deck) | `TODO` | `M11` (`P3-03`) |
@@ -109,17 +108,17 @@ links are maintained in [`../data/continuity-capability-matrix.json`](../data/co
 - **`M03` — Reactive Persistent IPC / Aggregated Non-Blocking Snapshot GUI** (`DONE` — `tests/benchmark-gui-reactivity.py`: `15 -> 1` processes per refresh [`35.01 ms -> 5.45 ms`, **6.43x** Linux; `19.30 ms -> 3.98 ms`, **4.85x** Portable], `360 -> 0` child processes/minute idle via NDJSON `watch` [`183.1 ms` push latency, `9.1 MiB` / `6.4 MiB` RSS, `85.51 ms` Qt6 GUI startup])
 - **`M04` — Graphical Pairing (QR/URI + SAS), Per-Capability Grants & Encrypted Input Transport** (`DONE` — `tests/pairing-grants.c` [URI, 9 hostile URIs, QR oracle 5/5 symbols, grants, MIME routing; GCC + Clang + ASan/UBSan], `tests/test-m04-pairing-grants.py` [both engines, both directions: deny/allow/revoke, refusal code reaches portable sender, `peer-receive-denied/v1` on Linux], QtTest `testGraphicalPairingQrAndCapabilityGrantsM04`, Linux ↔ Windows `.exe` under Wine pairing with matching SAS. Physical two-machine pairing: `PHYSICAL TEST PENDING`)
 - **`M05` — Streaming Large-File & Directory Transfer (`file-stream/v2`)** (`DONE` — ADR-0012, `src/file_stream_v2.{h,c}`, `tests/file-stream-v2.c` [GCC + Clang + ASan/UBSan PASS], `tests/test-m05-file-stream.py` [24 MiB bidirectional `rss_delta_portable=1208KiB`, `rss_delta_linux=1180KiB`, 6 MiB -> 16 MiB disconnect resume, low-space guard, directory tree, M04 grant deny]. Physical two-machine test: `PHYSICAL TEST PENDING`)
-- **`M06` — Universal Opt-In Multi-MIME Clipboard (`clipboard-sync/v2`)** (text, URL, PNG image, HTML, file references, sensitive-hint exclusion, loop/hash deduplication, configurable direction, temporary pause)
+- **`M06` — Universal Opt-In Multi-MIME Clipboard (`clipboard-sync/v2`)** (`DONE` — ADR-0013, `src/clipboard_sync_v2.{h,c}`, wired into `pairing_grants.c`, `daemon.c`, `sc_wire.c`, `Makefile`, `CMakeLists.txt`; verified via `tests/clipboard-sync-v2.c` under GCC+Clang ASan/UBSan. Physical two-machine test: `PHYSICAL TEST PENDING`)
 - **`M07` — Rich Cross-Platform Application Activity Handoff & Public SDK (`activity-handoff/v2`)** (`DONE` — ADR-0011, `include/synapse/continuity_handoff_sdk.h`, `src/activity_handoff_v2.c`, `tests/activity-handoff-v2.c` [GCC + Clang + ASan/UBSan PASS], `tests/test-m07-activity-handoff.py` [`linux-vs-portable` PASS + `linux-vs-windows-wine` PASS covering code anchor resume, revision-mismatch abort & side-by-side resolution, document/media launch via non-shell `execv`, and M04 grant denial]. Physical two-machine test: `PHYSICAL TEST PENDING`)
 - **`M08` — Universal Keyboard & Pointer Topology (`input-topology/v2`)** (2D screen arrangement, multi-monitor & DPI normalization, emergency local-return hotkey, modifier release guarantee, reconnect & file drag-and-drop handoff)
-- **`M09` — Multi-OS Qualification Matrix (Linux, Windows 10/11, macOS)**
+- **`M09` — Multi-OS Qualification Matrix (Linux ↔ Windows 10/11 active; macOS `DEFERRED` by owner)**
   - **`M09-WIN-01` (`TODO`)**: System Tray (`Shell_NotifyIconW`) + native Windows AUMID Toast notifications (Accept / Open / Reject).
   - **`M09-WIN-02` (`TODO`)**: File Explorer right-click context menu ("Send with Synapse Continuity…") via user-scope `HKCU\Software\Classes\*\shell` and `Directory\shell` (zero UAC).
   - **`M09-WIN-03` (`TODO`)**: `synapse://` URL protocol handler registration (`HKCU\Software\Classes\synapse`) for one-click `synapse://pair/v1?...` pairing links.
   - **`M09-WIN-04` (`TODO`)**: Direct `ms-settings:` deep links from the Windows GUI (Private Network/Firewall, Clipboard, Startup Apps, Notifications).
   - **`M09-WIN-05` (`TODO`)**: Windows `GlobalSystemMediaTransportControls` (SMTC) backend for `CONT-06` parity with Linux MPRIS2.
   - **`M09-WIN-06` (`TODO`, optional)**: MSIX / Sparse Package registration for native Windows 11 Share Target sheet integration.
-- **`M10` — Android Companion Protocol, QR Pairing & Document Scan Architecture**
+- **`M10` — Android Companion Protocol, QR Pairing & Document Scan Architecture** (`DEFERRED` by owner — postponed in favor of Linux ↔ Windows 10/11)
 - **`M11` — Context-Aware Touch Dashboards vs Wireless Extended Display Architecture**
 - **`M12` — Authenticated Media & Screen Streaming Architecture (PipeWire)**
 - **`M13` — Optional First-Party Synapse Ecosystem & Developer/AI Agent Integrations** (`synapse-files`, `synapse-doc`/`editor`/`chart`, `synapse-knowledge`, `synapse-settings`, `sdm`, Paranoid IDE)

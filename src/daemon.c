@@ -7,6 +7,7 @@
 #include "crypto_channel.h"
 #include "peer_suite.h"
 #include "pairing_grants.h"
+#include "clipboard_sync_v2.h"
 #include "synapse/continuity_handoff_sdk.h"
 
 #include <synapse/core.h>
@@ -1468,6 +1469,57 @@ static int handle_native_peer(int peer, const char *source_addr, bool crypto_req
         int hrc = try_record_peer_handoff(len, peer_id, pending, origin_proven, trust,
                                           encrypted, &handoff_handled);
         if (handoff_handled) return hrc;
+    }
+    if (strcmp(mime, SYNAPSE_CLIPSYNC_MIME_V2) == 0) {
+        if (len == 0U || len > (SYNAPSE_CLIPSYNC_MAX_BYTES * 2U + 4096U)) {
+            fprintf(stderr, "synapse-continuityd: clipboard sync v2 receive failed reason=payload-bounds\n");
+            unlink(pending);
+            return -1;
+        }
+        char *env_buf = (char *)malloc((size_t)len + 1U);
+        if (!env_buf) { unlink(pending); return -1; }
+        int dfd = open(pending, O_RDONLY | O_CLOEXEC);
+        if (dfd < 0) { free(env_buf); unlink(pending); return -1; }
+        size_t got_tot = 0U;
+        while (got_tot < (size_t)len) {
+            ssize_t r = read(dfd, env_buf + got_tot, (size_t)len - got_tot);
+            if (r <= 0) break;
+            got_tot += (size_t)r;
+        }
+        close(dfd);
+        env_buf[got_tot] = '\0';
+        (void)unlink(pending);
+        char sdir[SYNAPSE_PATH_MAX];
+        char local_id[64] = "";
+        char reason[64] = "";
+        synapse_clipsync_item item;
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            got_tot != (size_t)len) {
+            free(env_buf);
+            return -1;
+        }
+        continuity_identity local_ident;
+        if (continuity_identity_load_or_create(&local_ident) == 0) {
+            snprintf(local_id, sizeof(local_id), "%s", local_ident.peer_id);
+        }
+        int crc = synapse_clipsync_receive(sdir, local_id, peer_id, env_buf, got_tot,
+                                           origin_proven, trust, (uint64_t)time(NULL),
+                                           &item, reason, sizeof(reason));
+        free(env_buf);
+        if (crc != 0) {
+            fprintf(stderr, "synapse-continuityd: clipboard sync v2 receive failed reason=%s\n",
+                    reason[0] ? reason : "receive-failed");
+            return -1;
+        }
+        fprintf(stdout,
+                "{\"schema\":\"synapse.continuity.clipboard-sync-receive/v2\",\"id\":\"%s\","
+                "\"peer\":\"%s\",\"originPeer\":\"%s\",\"mime\":\"%s\","
+                "\"bytes\":%llu,\"sha256\":\"%s\",\"redacted\":true,\"encrypted\":%s}\n",
+                item.id, peer_id, item.origin_peer, item.mime,
+                (unsigned long long)item.bytes, item.sha256,
+                encrypted ? "true" : "false");
+        fflush(stdout);
+        return 0;
     }
     if (strcmp(mime, SYNAPSE_ACTIVITY_MIME_V2) == 0) {
         if (len == 0U || len > SYNAPSE_ACTIVITY_DOC_MAX) {

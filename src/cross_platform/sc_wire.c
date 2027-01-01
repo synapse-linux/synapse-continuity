@@ -7,6 +7,7 @@
 #include "sc_json.h"
 #include "pairing_grants.h"
 #include "file_stream_v2.h"
+#include "clipboard_sync_v2.h"
 #include "synapse/continuity_handoff_sdk.h"
 
 #include <inttypes.h>
@@ -961,6 +962,31 @@ bool sc_syc4_handle_incoming(const char *state_dir, sc_socket_t peer_sock,
             sc_json_free(st);
             sc_json_free(mdoc);
         }
+    } else if (strcmp(mime, SYNAPSE_CLIPSYNC_MIME_V2) == 0) {
+        synapse_clipsync_item item;
+        char rec_reason[64] = {0};
+        if (synapse_clipsync_receive(state_dir, local_id.peer_id, sess.remote_peer_id,
+                                     (const char *)payload, declared,
+                                     verified, trust_str, now,
+                                     &item, rec_reason, sizeof(rec_reason)) != 0) {
+            free(payload);
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, rec_reason[0] ? rec_reason : "clipsync-receive");
+            return false;
+        }
+        if (summary_json_out && summary_cap > 0U) {
+            snprintf(summary_json_out, summary_cap,
+                     "{\"schema\":\"synapse.continuity.clipboard-sync-receive/v2\","
+                     "\"id\":\"%s\",\"peer\":\"%s\",\"originPeer\":\"%s\","
+                     "\"mime\":\"%s\",\"bytes\":%llu,\"sha256\":\"%s\","
+                     "\"redacted\":true,\"encrypted\":true}",
+                     item.id, sess.remote_peer_id, item.origin_peer,
+                     item.mime, (unsigned long long)item.bytes, item.sha256);
+        }
+        free(payload);
+        set_reason(reason_out, reason_cap, "ok");
+        sc_secure_zero(&sess, sizeof(sess));
+        return true;
     } else if (strcmp(mime, SYNAPSE_ACTIVITY_MIME_V2) == 0) {
         synapse_activity_v2 item;
         char rec_reason[64] = {0};
