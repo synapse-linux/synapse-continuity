@@ -13,6 +13,7 @@
 #include "sc_wire.h"
 #include "../clipboard_sync_v2.h"
 #include "../input_topology_v2.h"
+#include "../agent_automation_v1.h"
 #include <time.h>
 
 #include <inttypes.h>
@@ -801,6 +802,60 @@ static int sc_cli_dispatch(int argc, char **argv) {
         }
     } else if (strcmp(cmd, "grants") == 0) {
         rc = sc_grants_cli(state_dir, argc, argv, as_json);
+    } else if (strcmp(cmd, "agent") == 0 && argc >= 3) {
+        const char *sub = argv[2];
+        uint64_t now = sc_now_epoch();
+        if (strcmp(sub, "integrations") == 0) {
+            synapse_agent_integration items[SYNAPSE_AGENT_MAX_INTEGRATIONS];
+            size_t count = synapse_agent_probe_integrations(items);
+            rc = (as_json ? synapse_agent_integrations_write_json(stdout, items, count)
+                          : synapse_agent_integrations_write_text(stdout, items, count)) == 0 ? 0 : 1;
+        } else if (strcmp(sub, "list") == 0) {
+            synapse_agent_store store;
+            if (synapse_agent_store_load(state_dir, &store) != 0) {
+                rc = print_err(as_json, "store-load-failed");
+            } else {
+                rc = (as_json ? synapse_agent_list_write_json(stdout, &store, now)
+                              : synapse_agent_list_write_text(stdout, &store, now)) == 0 ? 0 : 1;
+            }
+        } else if (strcmp(sub, "stage-handoff") == 0) {
+            const char *peer = opt_val(argc, argv, "--peer", NULL);
+            const char *agent_id = opt_val(argc, argv, "--agent", NULL);
+            const char *app_id = opt_val(argc, argv, "--app", NULL);
+            const char *uri = opt_val(argc, argv, "--uri", NULL);
+            const char *line_s = opt_val(argc, argv, "--line", NULL);
+            const char *col_s = opt_val(argc, argv, "--column", NULL);
+            const char *rev = opt_val(argc, argv, "--revision", NULL);
+            const char *summary = opt_val(argc, argv, "--summary", NULL);
+            const char *ttl_s = opt_val(argc, argv, "--ttl", NULL);
+            int64_t line = line_s ? strtoll(line_s, NULL, 10) : 0;
+            int64_t col = col_s ? strtoll(col_s, NULL, 10) : 0;
+            uint64_t ttl = ttl_s ? (uint64_t)strtoull(ttl_s, NULL, 10) : 900U;
+            synapse_agent_proposal prop;
+            char reason[64] = "";
+            if (synapse_agent_stage_handoff(state_dir, peer, agent_id, app_id, uri,
+                                            line, col, rev, summary, ttl, now,
+                                            &prop, reason, sizeof(reason)) != 0) {
+                rc = print_err(as_json, reason[0] ? reason : "stage-failed");
+            } else if (!as_json) {
+                printf("staged proposal %s for %s (status=%s)\n", prop.id, prop.peer_id, prop.status);
+            } else {
+                rc = synapse_agent_proposal_write_json(stdout, &prop, now) == 0 ? 0 : 1;
+            }
+        } else if ((strcmp(sub, "approve") == 0 || strcmp(sub, "reject") == 0) && argc >= 4) {
+            bool approve = (strcmp(sub, "approve") == 0);
+            synapse_agent_proposal prop;
+            char reason[64] = "";
+            if (synapse_agent_decide(state_dir, argv[3], approve, now, &prop, reason, sizeof(reason)) != 0) {
+                rc = print_err(as_json, reason[0] ? reason : "decide-failed");
+            } else if (!as_json) {
+                printf("proposal %s -> %s\n", prop.id, prop.status);
+            } else {
+                rc = synapse_agent_proposal_write_json(stdout, &prop, now) == 0 ? 0 : 1;
+            }
+        } else {
+            rc = print_err(as_json, "unknown-agent-subcommand");
+        }
     } else if (strcmp(cmd, "peers") == 0) {
         if (argc >= 3 && strcmp(argv[2], "status") == 0) {
             sc_json *st = load_store(state_dir, "state.json", "synapse.continuity.state/v1");

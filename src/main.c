@@ -5,6 +5,7 @@
 #include "capability_registry.h"
 #include "pairing_grants.h"
 #include "input_topology_v2.h"
+#include "agent_automation_v1.h"
 #include "clipboard_sync_v2.h"
 #include "synapse/continuity_handoff_sdk.h"
 #include "file_stream_v2.h"
@@ -2602,6 +2603,88 @@ static int cli_dispatch_command(int argc, char **argv) {
     }
     if (strcmp(argv[1], "grants") == 0) {
         return run_grants_cli(argc, argv);
+    }
+    if (strcmp(argv[1], "agent") == 0 && argc >= 3) {
+        const char *sub = argv[2];
+        output_format fmt = format_after(argc, argv, 3);
+        if (strcmp(sub, "integrations") == 0) {
+            synapse_agent_integration items[SYNAPSE_AGENT_MAX_INTEGRATIONS];
+            size_t count = synapse_agent_probe_integrations(items);
+            return (fmt == OUTPUT_TEXT
+                        ? synapse_agent_integrations_write_text(stdout, items, count)
+                        : synapse_agent_integrations_write_json(stdout, items, count)) == 0 ? 0 : 2;
+        }
+        char state_dir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(state_dir, sizeof(state_dir)) != 0) {
+            fputs("synapse-continuity: agent state dir failed\n", stderr);
+            return 2;
+        }
+        uint64_t now = (uint64_t)time(NULL);
+        if (strcmp(sub, "list") == 0) {
+            synapse_agent_store store;
+            if (synapse_agent_store_load(state_dir, &store) != 0) {
+                fputs("synapse-continuity: agent store load failed\n", stderr);
+                return 2;
+            }
+            return (fmt == OUTPUT_TEXT
+                        ? synapse_agent_list_write_text(stdout, &store, now)
+                        : synapse_agent_list_write_json(stdout, &store, now)) == 0 ? 0 : 2;
+        }
+        if (strcmp(sub, "stage-handoff") == 0) {
+            const char *peer = route_arg(argc, argv, 3, "--peer");
+            const char *agent_id = route_arg(argc, argv, 3, "--agent");
+            const char *app_id = route_arg(argc, argv, 3, "--app");
+            const char *uri = route_arg(argc, argv, 3, "--uri");
+            const char *line_s = route_arg(argc, argv, 3, "--line");
+            const char *col_s = route_arg(argc, argv, 3, "--column");
+            const char *rev = route_arg(argc, argv, 3, "--revision");
+            const char *summary = route_arg(argc, argv, 3, "--summary");
+            const char *ttl_s = route_arg(argc, argv, 3, "--ttl");
+            int64_t line = line_s ? strtoll(line_s, NULL, 10) : 0;
+            int64_t col = col_s ? strtoll(col_s, NULL, 10) : 0;
+            uint64_t ttl = ttl_s ? (uint64_t)strtoull(ttl_s, NULL, 10) : 900U;
+            synapse_agent_proposal prop;
+            char reason[64] = "";
+            if (synapse_agent_stage_handoff(state_dir, peer, agent_id, app_id, uri,
+                                            line, col, rev, summary, ttl, now,
+                                            &prop, reason, sizeof(reason)) != 0) {
+                if (fmt == OUTPUT_TEXT) {
+                    fprintf(stderr, "synapse-continuity: agent stage-handoff refused (%s)\n",
+                            reason[0] ? reason : "error");
+                } else {
+                    printf("{\"schema\":\"synapse.continuity.error/v1\",\"error\":\"%s\"}\n",
+                           reason[0] ? reason : "stage-failed");
+                }
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) {
+                printf("staged proposal %s for %s (status=%s)\n", prop.id, prop.peer_id, prop.status);
+                return 0;
+            }
+            return synapse_agent_proposal_write_json(stdout, &prop, now) == 0 ? 0 : 2;
+        }
+        if ((strcmp(sub, "approve") == 0 || strcmp(sub, "reject") == 0) && argc >= 4) {
+            bool approve = (strcmp(sub, "approve") == 0);
+            synapse_agent_proposal prop;
+            char reason[64] = "";
+            if (synapse_agent_decide(state_dir, argv[3], approve, now, &prop, reason, sizeof(reason)) != 0) {
+                if (fmt == OUTPUT_TEXT) {
+                    fprintf(stderr, "synapse-continuity: agent %s refused (%s)\n",
+                            sub, reason[0] ? reason : "error");
+                } else {
+                    printf("{\"schema\":\"synapse.continuity.error/v1\",\"error\":\"%s\"}\n",
+                           reason[0] ? reason : "decide-failed");
+                }
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) {
+                printf("proposal %s -> %s\n", prop.id, prop.status);
+                return 0;
+            }
+            return synapse_agent_proposal_write_json(stdout, &prop, now) == 0 ? 0 : 2;
+        }
+        fputs("synapse-continuity: unknown agent subcommand\n", stderr);
+        return 2;
     }
     if (strcmp(argv[1], "trust") == 0 && argc >= 3) {
         char state_dir[SYNAPSE_PATH_MAX];

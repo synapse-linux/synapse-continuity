@@ -27,6 +27,7 @@ set(SC_COMMON_SOURCES
     src/file_stream_v2.c
     src/clipboard_sync_v2.c
     src/input_topology_v2.c
+    src/agent_automation_v1.c
     src/cross_platform/sc_crypto.c
     src/cross_platform/sc_json.c
     src/cross_platform/sc_platform.c
