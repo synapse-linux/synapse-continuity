@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Share with Device (Synapse Continuity)
+Name[it]=Condividi con dispositivo (Synapse Continuity)
+Comment=Send a file or folder over encrypted SYC4 streaming to a paired device
+Exec=synapse-continuity-touch --surface panel --share-file %f
+Icon=org.synapse.continuity
+Terminal=false
+NoDisplay=true
+MimeType=application/octet-stream;inode/directory;
+Categories=Utility;Network;

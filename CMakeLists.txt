@@ -24,6 +24,7 @@ set(SC_COMMON_SOURCES
     src/capability_registry.c
     src/pairing_grants.c
     src/activity_handoff_v2.c
+    src/file_stream_v2.c
     src/cross_platform/sc_crypto.c
     src/cross_platform/sc_json.c
     src/cross_platform/sc_platform.c

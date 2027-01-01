@@ -7,6 +7,7 @@ PREFIX ?= /usr
 BINDIR ?= $(PREFIX)/bin
 DATADIR ?= $(PREFIX)/share
 LIBDIR ?= $(PREFIX)/lib
+INCLUDEDIR ?= $(PREFIX)/include
 BUILD_DIR ?= build
 BUILD_GUI ?= 0
 VERSION := 0.1.0-alpha.1
@@ -102,14 +103,14 @@ GENERATED_HEADERS = $(patsubst protocols/%.xml,$(BUILD_DIR)/gen/%-protocol.h,$(P
 GENERATED_CODE = $(patsubst protocols/%.xml,$(BUILD_DIR)/gen/%-protocol.c,$(PROTOCOLS))
 GEN_OBJECTS = $(patsubst $(BUILD_DIR)/gen/%.c,$(BUILD_DIR)/gen/%.o,$(GENERATED_CODE))
 .SECONDARY: $(GENERATED_HEADERS) $(GENERATED_CODE)
-SOURCES = src/main.c src/capability_registry.c src/pairing_grants.c src/activity_handoff_v2.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/input_portal.c src/input_lease.c src/input_ei.c src/input_capture_portal.c src/input_capture_ei.c src/input_session.c src/input_wire.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/client.c src/device.c src/notify.c src/media.c src/trust.c src/crypto_channel.c src/peer_suite.c src/touch_display.c src/touch_adapter.c src/touch_dashboard.c
-DAEMON_SOURCES = src/daemon.c src/capability_registry.c src/pairing_grants.c src/activity_handoff_v2.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/input_lease.c src/input_ei.c src/input_session.c src/input_wire.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/device.c src/trust.c src/crypto_channel.c src/peer_suite.c src/touch_display.c src/touch_adapter.c src/touch_dashboard.c
+SOURCES = src/main.c src/capability_registry.c src/pairing_grants.c src/activity_handoff_v2.c src/file_stream_v2.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/input_portal.c src/input_lease.c src/input_ei.c src/input_capture_portal.c src/input_capture_ei.c src/input_session.c src/input_wire.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/client.c src/device.c src/notify.c src/media.c src/trust.c src/crypto_channel.c src/peer_suite.c src/touch_display.c src/touch_adapter.c src/touch_dashboard.c
+DAEMON_SOURCES = src/daemon.c src/capability_registry.c src/pairing_grants.c src/activity_handoff_v2.c src/file_stream_v2.c src/inventory.c src/output.c src/state.c src/identity.c src/ipc.c src/input_lease.c src/input_ei.c src/input_session.c src/input_wire.c src/loopback.c src/route.c src/clipboard.c src/discovery.c src/ndiscovery.c src/nadvertise.c src/ntransport.c src/device.c src/trust.c src/crypto_channel.c src/peer_suite.c src/touch_display.c src/touch_adapter.c src/touch_dashboard.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 DAEMON_OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(DAEMON_SOURCES))
 TARGET = $(BUILD_DIR)/synapse-continuity
 DAEMON_TARGET = $(BUILD_DIR)/synapse-continuityd
 
-.PHONY: all gui-all clean test pairing-grants-test activity-handoff-v2-test mdns-test media-test trust-test suite-test display-test input-lease-test input-ei-test input-ei-capture-test input-wire-test input-native-handshake-test input-receiver-owner-test input-portal-test input-capture-portal-test clipboard-io-test gui-test test-plugin-manifest test-i18n build-directory-test check-mdns check-input-runtime check-input-ei check-input-portal install isa-check gate
+.PHONY: all gui-all clean test pairing-grants-test activity-handoff-v2-test file-stream-v2-test mdns-test media-test trust-test suite-test display-test input-lease-test input-ei-test input-ei-capture-test input-wire-test input-native-handshake-test input-receiver-owner-test input-portal-test input-capture-portal-test clipboard-io-test gui-test test-plugin-manifest test-i18n build-directory-test check-mdns check-input-runtime check-input-ei check-input-portal install isa-check gate
 all: $(TARGET) $(DAEMON_TARGET) | check-mdns
 
 check-mdns:
@@ -142,7 +143,7 @@ $(BUILD_DIR)/input_capture_ei.o: src/input_capture_ei.c src/input_capture_ei.h s
 $(BUILD_DIR)/input_capture_portal.o: src/input_capture_portal.c src/input_capture_portal.h src/continuity_internal.h $(MDNS_HEADER) $(GENERATED_HEADERS) | $(BUILD_DIR) check-mdns
 	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(CORE_CFLAGS) $(MDNS_CFLAGS) $(PKG_CFLAGS) -I"$(BUILD_DIR)/gen" -c -o "$@" "$<"
 
-$(BUILD_DIR)/%.o: src/%.c src/continuity_internal.h src/trust.h src/crypto_channel.h src/peer_suite.h src/touch_display.h src/touch_adapter.h src/touch_dashboard.h src/capability_registry.h src/pairing_grants.h include/synapse/continuity_handoff_sdk.h $(MDNS_HEADER) $(GENERATED_HEADERS) | $(BUILD_DIR) check-mdns
+$(BUILD_DIR)/%.o: src/%.c src/continuity_internal.h src/trust.h src/crypto_channel.h src/peer_suite.h src/touch_display.h src/touch_adapter.h src/touch_dashboard.h src/capability_registry.h src/pairing_grants.h include/synapse/continuity_handoff_sdk.h src/file_stream_v2.h $(MDNS_HEADER) $(GENERATED_HEADERS) | $(BUILD_DIR) check-mdns
 	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) $(CORE_CFLAGS) $(MDNS_CFLAGS) $(PKG_CFLAGS) -I"$(BUILD_DIR)/gen" -c -o "$@" "$<"
 
 $(TARGET): $(OBJECTS) $(GEN_OBJECTS)
@@ -308,6 +309,12 @@ $(BUILD_DIR)/activity-handoff-v2-test: tests/activity-handoff-v2.c src/activity_
 activity-handoff-v2-test: $(BUILD_DIR)/activity-handoff-v2-test
 	"$(BUILD_DIR)/activity-handoff-v2-test"
 
+$(BUILD_DIR)/file-stream-v2-test: tests/file-stream-v2.c src/file_stream_v2.c src/activity_handoff_v2.c src/file_stream_v2.h include/synapse/continuity_handoff_sdk.h | $(BUILD_DIR)
+	$(CC) $(BASE_CPPFLAGS) $(CPPFLAGS) $(BASE_CFLAGS) $(CFLAGS) -Isrc -o "$@" tests/file-stream-v2.c src/file_stream_v2.c src/activity_handoff_v2.c $(BASE_LDFLAGS) $(LDFLAGS) $(LDLIBS)
+
+file-stream-v2-test: $(BUILD_DIR)/file-stream-v2-test
+	"$(BUILD_DIR)/file-stream-v2-test"
+
 gui-test: test-plugin-manifest test-i18n $(TARGET) $(DAEMON_TARGET) $(TOUCH_GUI_TARGET) $(TOUCH_GUI_TEST)
 	"$(QMLLINT)" --max-warnings 0 $(GUI_QML) tests/qml/tst_continuity_plugin_lifecycle.qml
 	$(TEST_ENV) QT_QPA_PLATFORM=offscreen SYNAPSE_TEST_CLI_BIN="$(abspath $(TARGET))" SYNAPSE_TEST_DAEMON_BIN="$(abspath $(DAEMON_TARGET))" SYNAPSE_TEST_EXAMPLE_PROFILE="$(abspath examples/dashboards/mmorpg-companion.json)" "$(TOUCH_GUI_TEST)"
@@ -320,7 +327,7 @@ gui-test: test-plugin-manifest test-i18n $(TARGET) $(DAEMON_TARGET) $(TOUCH_GUI_
 build-directory-test: | check-mdns
 	CORE_ROOT="$(CORE_ROOT)" MDNS_ROOT="$(MDNS_ROOT)" CC="$(CC)" BASE_CFLAGS="$(BASE_CFLAGS)" BASE_ASFLAGS="$(BASE_ASFLAGS)" BASE_LDFLAGS="$(BASE_LDFLAGS)" CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS)" LDFLAGS="$(LDFLAGS)" $(TEST_ENV) python3 -I -B tests/build-directory.py
 
-test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-policy $(BUILD_DIR)/clipboard-io-test build-directory-test pairing-grants-test activity-handoff-v2-test input-lease-test input-ei-test input-ei-capture-test input-wire-test input-native-handshake-test input-receiver-owner-test input-portal-test input-capture-portal-test media-test trust-test display-test suite-test | check-mdns
+test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-policy $(BUILD_DIR)/clipboard-io-test build-directory-test pairing-grants-test activity-handoff-v2-test file-stream-v2-test input-lease-test input-ei-test input-ei-capture-test input-wire-test input-native-handshake-test input-receiver-owner-test input-portal-test input-capture-portal-test media-test trust-test display-test suite-test | check-mdns
 	$(TEST_ENV) "$(BUILD_DIR)/mdns-policy"
 	$(TEST_ENV) "$(BUILD_DIR)/clipboard-io-test"
 	$(TEST_ENV) ./tests/run.sh "$(abspath $(TARGET))" "$(abspath $(DAEMON_TARGET))" "$(abspath $(BUILD_DIR)/input-receiver-owner-test)"
@@ -328,6 +335,8 @@ test: $(TARGET) $(DAEMON_TARGET) $(BUILD_DIR)/mdns-policy $(BUILD_DIR)/clipboard
 install: $(TARGET) $(DAEMON_TARGET) $(if $(filter 1,$(BUILD_GUI)),$(TOUCH_GUI_TARGET) $(GUI_QM))
 	install -D -m 0755 "$(TARGET)" "$(DESTDIR)$(BINDIR)/synapse-continuity"
 	install -D -m 0755 "$(DAEMON_TARGET)" "$(DESTDIR)$(BINDIR)/synapse-continuityd"
+	install -D -m 0644 include/synapse/continuity_handoff_sdk.h "$(DESTDIR)$(INCLUDEDIR)/synapse/continuity_handoff_sdk.h"
+	install -D -m 0644 data/synapse-continuity-share.desktop "$(DESTDIR)$(DATADIR)/applications/synapse-continuity-share.desktop"
 ifeq ($(BUILD_GUI),1)
 	install -D -m 0755 "$(TOUCH_GUI_TARGET)" "$(DESTDIR)$(BINDIR)/synapse-continuity-touch"
 	install -D -m 0644 gui/plugin.json "$(DESTDIR)$(DATADIR)/synapse/plugins/synapse-continuity/plugin.json"

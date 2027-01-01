@@ -60,6 +60,18 @@ bool sc_syc4_handle_incoming(const char *state_dir, sc_socket_t peer_sock,
                              char *summary_json_out, size_t summary_cap,
                              char *reason_out, size_t reason_cap);
 
+/* M05: Constant-memory O(1)-RAM chunked SYC4 streaming file transfer (v2). */
+bool sc_syc4_file_stream_send(const char *state_dir, const char *host, uint16_t port,
+                              const char *src_path, const char *transfer_id,
+                              const char *batch_id, const char *relative_path,
+                              uint32_t file_index, uint32_t file_count,
+                              const char *dup_policy,
+                              char *peer_id_out, size_t peer_cap,
+                              char *sha256_out, size_t sha_cap,
+                              uint64_t *bytes_sent_out, uint64_t *resumed_from_out,
+                              uint64_t *speed_bps_out,
+                              char *reason_out, size_t reason_cap);
+
 #ifdef __cplusplus
 }
 #endif

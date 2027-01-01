@@ -541,3 +541,19 @@ unverified display data with `trust: "unattested"`.
   (`not-applicable|matched|revision-mismatch|local-missing`), `requiresResolution`,
   `canLaunch`, `keepPending`, `consumed`, `launched`, `localRevision`,
   `remoteRevision`, `resolvedFile`, `sidecarPath`, and expanded `argv[]`.
+
+## `synapse.continuity.file-stream/v2` (`file-streams/v2`, `file-stream-send/v2`, `file-stream-save/v2`)
+
+- Wire MIME: `application/x-synapse-file-stream+v2`, mode `file-stream-v2`
+  (mapped to M04 grant scope `files`; ADR-0012).
+- `file stream-send [--peer <id>|<host> <port>] --path <file|dir> [--transfer-id <id>] [--on-duplicate rename|skip|overwrite]`
+  streams 64 KiB `SYC4` AEAD records directly from disk with pre-flight free-space
+  check, byte-offset resume, and streaming SHA-256 verification.
+- `file streams [--format text|json]` returns `synapse.continuity.file-streams/v2`
+  (also included in `snapshot.fileStreamsV2`) with `transferId`, `batchId`,
+  `peer`, `relativePath`, `fileName`, `sha256`, `totalBytes`, `receivedBytes`,
+  `progressPercent`, `speedBps`, `etaSeconds`, `state`, and `duplicatePolicy`.
+- `file stream-save <id> --out <path> [--on-duplicate rename|skip|overwrite]`
+  verifies SHA-256 and returns `synapse.continuity.file-stream-save/v2`.
+- `file stream-pause <id>` preserves `.part` for resume; `file stream-cancel <id>`
+  deletes `.part`.

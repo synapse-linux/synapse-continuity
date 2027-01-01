@@ -5,6 +5,8 @@
 #include "capability_registry.h"
 #include "pairing_grants.h"
 #include "synapse/continuity_handoff_sdk.h"
+#include "file_stream_v2.h"
+#include <dirent.h>
 #include "input_capture_ei.h"
 #include "input_capture_portal.h"
 #include "input_lease.h"
@@ -474,6 +476,9 @@ static int emit_aggregated_snapshot_json(uint64_t seq, const char *proc_name,
     char *a_act[] = {"synapse-continuity", "handoff", "activities", "--format", "json", NULL};
     emit_snapshot_field(stdout, cap_fd, "activitiesV2", 5, a_act, true);
 
+    char *a_fst[] = {"synapse-continuity", "file", "streams", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "fileStreamsV2", 5, a_fst, true);
+
     char *a_pm[] = {"synapse-continuity", "peers", "media", "--format", "json", NULL};
     emit_snapshot_field(stdout, cap_fd, "peerMedia", 5, a_pm, true);
 
@@ -510,6 +515,7 @@ static uint64_t hash_state_dir_files(void) {
         "activity-handoffs.json",
         "activity-handoffs-v2.json",
         "activity-handlers.json",
+        "file-streams-v2.json",
         "find-ring.json",
         "peer-media.json",
         "touch-display.json",
@@ -4357,6 +4363,181 @@ static int cli_dispatch_command(int argc, char **argv) {
                    (unsigned long long)payload_len, sha256);
         }
         return 0;
+    }
+    if (strcmp(argv[1], "file") == 0 && argc >= 3 && strcmp(argv[2], "streams") == 0) {
+        output_format fmt = format_after(argc, argv, 3);
+        char sdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0) return 2;
+        synapse_file_stream_record items[SYNAPSE_FILE_STREAM_MAX_RECORDS];
+        size_t count = 0U;
+        if (synapse_fstr_load_all(sdir, items, &count) != 0) {
+            fputs("synapse-continuity: file stream store corrupt\n", stderr);
+            return 2;
+        }
+        return (fmt == OUTPUT_JSON ? synapse_fstr_write_list_json(stdout, items, count)
+                                   : synapse_fstr_write_list_text(stdout, items, count)) == 0 ? 0 : 2;
+    }
+    if (strcmp(argv[1], "file") == 0 && argc >= 4 &&
+        (strcmp(argv[2], "stream-pause") == 0 || strcmp(argv[2], "stream-cancel") == 0)) {
+        bool cancel = (strcmp(argv[2], "stream-cancel") == 0);
+        const char *tid = argv[3];
+        char sdir[SYNAPSE_PATH_MAX], reason[64] = "";
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            synapse_fstr_pause_or_cancel(sdir, tid, cancel, reason, sizeof(reason)) != 0) {
+            fprintf(stderr, "synapse-continuity: %s failed: %s\n", argv[2], reason);
+            return 2;
+        }
+        printf("{\"schema\":\"synapse.continuity.file-stream-control/v2\",\"transferId\":\"%s\",\"state\":\"%s\"}\n",
+               tid, cancel ? "cancelled" : "paused");
+        return 0;
+    }
+    if (strcmp(argv[1], "file") == 0 && argc >= 4 && strcmp(argv[2], "stream-save") == 0) {
+        const char *tid = argv[3];
+        const char *out_path = opt_value_after(argc, argv, 4, "--out");
+        const char *dup_s = opt_value_after(argc, argv, 4, "--on-duplicate");
+        synapse_dup_policy policy = SYNAPSE_DUP_RENAME;
+        if (!out_path || (dup_s && !synapse_fstr_dup_policy_parse(dup_s, &policy))) {
+            fputs("synapse-continuity: stream-save requires --out <path> [--on-duplicate rename|skip|overwrite]\n", stderr);
+            return 2;
+        }
+        char sdir[SYNAPSE_PATH_MAX], final_path[1024] = "", action[32] = "", reason[64] = "";
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            synapse_fstr_save(sdir, tid, out_path, policy, final_path, sizeof(final_path),
+                              action, sizeof(action), reason, sizeof(reason)) != 0) {
+            fprintf(stderr, "synapse-continuity: stream-save failed: %s\n", reason);
+            return 2;
+        }
+        fputs("{\"schema\":\"" SYNAPSE_FILE_STREAM_SAVE_SCHEMA_V2 "\",\"transferId\":", stdout);
+        synapse_json_string(stdout, tid);
+        fputs(",\"action\":", stdout);
+        synapse_json_string(stdout, action);
+        fputs(",\"savedPath\":", stdout);
+        synapse_json_string(stdout, final_path);
+        fputs("}\n", stdout);
+        return 0;
+    }
+    if (strcmp(argv[1], "file") == 0 && argc >= 3 && strcmp(argv[2], "stream-send") == 0) {
+        const char *peer_id = NULL, *host = NULL, *tid_opt = NULL, *dup_s = "rename";
+        const char *paths[32];
+        size_t npaths = 0U;
+        uint64_t port = 0U;
+        for (int i = 3; i < argc; ++i) {
+            if (strcmp(argv[i], "--peer") == 0 && i + 1 < argc) peer_id = argv[++i];
+            else if (strcmp(argv[i], "--path") == 0 && i + 1 < argc && npaths < 32U) paths[npaths++] = argv[++i];
+            else if (strcmp(argv[i], "--transfer-id") == 0 && i + 1 < argc) tid_opt = argv[++i];
+            else if (strcmp(argv[i], "--on-duplicate") == 0 && i + 1 < argc) dup_s = argv[++i];
+            else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+            else if (strcmp(argv[i], "--crypto") == 0) { /* always encrypted */ }
+            else if (!host) host = argv[i];
+            else if (port == 0U && parse_u64_strict(argv[i], &port)) { /* ok */ }
+            else { fputs("synapse-continuity: invalid stream-send arguments\n", stderr); return 2; }
+        }
+        if (npaths == 0U || (!peer_id && (!host || port == 0U || port > 65535U))) {
+            fputs("synapse-continuity: stream-send requires --path <file|dir> and target\n", stderr);
+            return 2;
+        }
+        char chost[256] = "";
+        uint16_t cport = (uint16_t)port;
+        if (host) snprintf(chost, sizeof(chost), "%s", host);
+        if (peer_id && resolve_peer_for_crypto(peer_id, chost, sizeof(chost), &cport) != 0) {
+            fputs("synapse-continuity: stream-send could not resolve peer\n", stderr);
+            return 2;
+        }
+        char sdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0) return 2;
+
+        /* Flatten files & directories recursively (skipping symlinks for safety). */
+        char file_abs[64][1024];
+        char file_rel[64][512];
+        size_t nfiles = 0U;
+        for (size_t pi = 0U; pi < npaths && nfiles < 64U; ++pi) {
+            struct stat st;
+            if (lstat(paths[pi], &st) != 0) {
+                fprintf(stderr, "synapse-continuity: cannot stat %s\n", paths[pi]);
+                return 2;
+            }
+            if (S_ISREG(st.st_mode)) {
+                const char *sl = strrchr(paths[pi], '/');
+                snprintf(file_abs[nfiles], sizeof(file_abs[0]), "%s", paths[pi]);
+                snprintf(file_rel[nfiles], sizeof(file_rel[0]), "%s", sl ? sl + 1 : paths[pi]);
+                ++nfiles;
+            } else if (S_ISDIR(st.st_mode)) {
+                char stack_abs[32][1024], stack_rel[32][512];
+                size_t top = 0U;
+                const char *sl = strrchr(paths[pi], '/');
+                snprintf(stack_abs[top], sizeof(stack_abs[0]), "%s", paths[pi]);
+                snprintf(stack_rel[top], sizeof(stack_rel[0]), "%s", sl ? sl + 1 : paths[pi]);
+                ++top;
+                while (top > 0U && nfiles < 64U) {
+                    --top;
+                    char cur_abs[1024], cur_rel[512];
+                    snprintf(cur_abs, sizeof(cur_abs), "%s", stack_abs[top]);
+                    snprintf(cur_rel, sizeof(cur_rel), "%s", stack_rel[top]);
+                    DIR *d = opendir(cur_abs);
+                    if (!d) continue;
+                    struct dirent *de;
+                    while ((de = readdir(d)) != NULL && nfiles < 64U) {
+                        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+                        char ca[1024], cr[512];
+                        int na = snprintf(ca, sizeof(ca), "%s/%s", cur_abs, de->d_name);
+                        int nr = snprintf(cr, sizeof(cr), "%s/%s", cur_rel, de->d_name);
+                        if (na <= 0 || (size_t)na >= sizeof(ca) || nr <= 0 || (size_t)nr >= sizeof(cr)) continue;
+                        struct stat est;
+                        if (lstat(ca, &est) != 0) continue;
+                        if (S_ISREG(est.st_mode)) {
+                            snprintf(file_abs[nfiles], sizeof(file_abs[0]), "%s", ca);
+                            snprintf(file_rel[nfiles], sizeof(file_rel[0]), "%s", cr);
+                            ++nfiles;
+                        } else if (S_ISDIR(est.st_mode) && top < 32U) {
+                            snprintf(stack_abs[top], sizeof(stack_abs[0]), "%s", ca);
+                            snprintf(stack_rel[top], sizeof(stack_rel[0]), "%s", cr);
+                            ++top;
+                        }
+                    }
+                    closedir(d);
+                }
+            }
+        }
+        if (nfiles == 0U) {
+            fputs("synapse-continuity: no regular files found to stream\n", stderr);
+            return 2;
+        }
+        char batch_id[48];
+        snprintf(batch_id, sizeof(batch_id), "batch-%llu-%04x",
+                 (unsigned long long)time(NULL), (unsigned)(getpid() & 0xFFFF));
+        uint64_t total_sent = 0U;
+        fputs("{\"schema\":\"" SYNAPSE_FILE_STREAM_SEND_SCHEMA_V2 "\",\"batchId\":", stdout);
+        synapse_json_string(stdout, batch_id);
+        fputs(",\"files\":[", stdout);
+        bool all_ok = true;
+        for (size_t fi = 0U; fi < nfiles; ++fi) {
+            char tid[48];
+            if (tid_opt && nfiles == 1U) snprintf(tid, sizeof(tid), "%s", tid_opt);
+            else snprintf(tid, sizeof(tid), "fstr-%llu-%02zu-%04x",
+                          (unsigned long long)time(NULL), fi, (unsigned)(getpid() & 0xFFFF));
+            char rpeer[64] = "", sha[65] = "", reason[64] = "";
+            uint64_t sent = 0U, resumed = 0U, speed = 0U;
+            int rc = continuity_crypto_file_stream_send(
+                chost, cport, sdir, file_abs[fi], tid, batch_id, file_rel[fi],
+                (uint32_t)fi, (uint32_t)nfiles, dup_s,
+                rpeer, sizeof(rpeer), sha, sizeof(sha),
+                &sent, &resumed, &speed, reason, sizeof(reason));
+            if (fi > 0U) fputc(',', stdout);
+            fputs("{\"transferId\":", stdout); synapse_json_string(stdout, tid);
+            fputs(",\"relativePath\":", stdout); synapse_json_string(stdout, file_rel[fi]);
+            printf(",\"ok\":%s,\"bytesSent\":%llu,\"resumedFrom\":%llu,\"speedBps\":%llu,\"sha256\":",
+                   rc == 0 ? "true" : "false",
+                   (unsigned long long)sent, (unsigned long long)resumed, (unsigned long long)speed);
+            synapse_json_string(stdout, sha);
+            fputs(",\"reason\":", stdout);
+            synapse_json_string(stdout, reason);
+            fputc('}', stdout);
+            if (rc != 0) { all_ok = false; break; }
+            total_sent += sent;
+        }
+        printf("],\"ok\":%s,\"totalBytesSent\":%llu}\n",
+               all_ok ? "true" : "false", (unsigned long long)total_sent);
+        return all_ok ? 0 : 2;
     }
     if (strcmp(argv[1], "file") == 0 && argc >= 3 && strcmp(argv[2], "send") == 0) {
         const char *peer_id = NULL;

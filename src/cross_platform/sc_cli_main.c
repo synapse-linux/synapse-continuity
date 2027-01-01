@@ -6,6 +6,7 @@
 #include "capability_registry.h"
 #include "pairing_grants.h"
 #include "synapse/continuity_handoff_sdk.h"
+#include "file_stream_v2.h"
 #include "sc_crypto.h"
 #include "sc_json.h"
 #include "sc_platform.h"
@@ -546,6 +547,9 @@ static void sc_emit_snapshot(const char *state_dir, uint64_t seq,
     char *a_act[] = {"synapse-continuity", "handoff", "activities", "--format", "json"};
     sc_emit_snap_kv(state_dir, "activitiesV2", 5, a_act, true);
 
+    char *a_fst[] = {"synapse-continuity", "file", "streams", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "fileStreamsV2", 5, a_fst, true);
+
     char *a_pm[] = {"synapse-continuity", "peers", "media", "--format", "json"};
     sc_emit_snap_kv(state_dir, "peerMedia", 5, a_pm, true);
 
@@ -579,6 +583,7 @@ static uint64_t sc_hash_state_files(const char *state_dir) {
         "activity-handoffs.json",
         "activity-handoffs-v2.json",
         "activity-handlers.json",
+        "file-streams-v2.json",
         "find-ring.json",
         "peer-media.json",
         "touch-display.json",
@@ -999,6 +1004,76 @@ static int sc_cli_dispatch(int argc, char **argv) {
         } else {
             sc_json_free(st);
             rc = print_err(as_json, "unknown-message-subcommand");
+        }
+    } else if (strcmp(cmd, "file") == 0 && argc >= 3 && strcmp(argv[2], "streams") == 0) {
+        synapse_file_stream_record items[SYNAPSE_FILE_STREAM_MAX_RECORDS];
+        size_t count = 0U;
+        if (synapse_fstr_load_all(state_dir, items, &count) != 0) rc = print_err(as_json, "file-stream-store-corrupt");
+        else if (as_json) (void)synapse_fstr_write_list_json(stdout, items, count);
+        else (void)synapse_fstr_write_list_text(stdout, items, count);
+    } else if (strcmp(cmd, "file") == 0 && argc >= 4 &&
+               (strcmp(argv[2], "stream-pause") == 0 || strcmp(argv[2], "stream-cancel") == 0)) {
+        bool cancel = (strcmp(argv[2], "stream-cancel") == 0);
+        char reason[64] = {0};
+        if (synapse_fstr_pause_or_cancel(state_dir, argv[3], cancel, reason, sizeof(reason)) != 0)
+            rc = print_err(as_json, reason[0] ? reason : "control-failed");
+        else
+            printf("{\"schema\":\"synapse.continuity.file-stream-control/v2\",\"transferId\":\"%s\",\"state\":\"%s\"}\n",
+                   argv[3], cancel ? "cancelled" : "paused");
+    } else if (strcmp(cmd, "file") == 0 && argc >= 4 && strcmp(argv[2], "stream-save") == 0) {
+        const char *out_path = opt_val(argc, argv, "--out", NULL);
+        const char *dup_s = opt_val(argc, argv, "--on-duplicate", "rename");
+        synapse_dup_policy policy = SYNAPSE_DUP_RENAME;
+        char final_path[1024] = {0}, action[32] = {0}, reason[64] = {0};
+        if (!out_path || !synapse_fstr_dup_policy_parse(dup_s, &policy)) {
+            rc = print_err(as_json, "invalid-stream-save-args");
+        } else if (synapse_fstr_save(state_dir, argv[3], out_path, policy,
+                                     final_path, sizeof(final_path),
+                                     action, sizeof(action), reason, sizeof(reason)) != 0) {
+            rc = print_err(as_json, reason[0] ? reason : "save-failed");
+        } else {
+            sc_json *doc = sc_json_new_object();
+            sc_json_object_set(doc, "schema", sc_json_new_string(SYNAPSE_FILE_STREAM_SAVE_SCHEMA_V2));
+            sc_json_object_set(doc, "transferId", sc_json_new_string(argv[3]));
+            sc_json_object_set(doc, "action", sc_json_new_string(action));
+            sc_json_object_set(doc, "savedPath", sc_json_new_string(final_path));
+            print_json_and_free(doc);
+        }
+    } else if (strcmp(cmd, "file") == 0 && argc >= 3 && strcmp(argv[2], "stream-send") == 0) {
+        const char *path = opt_val(argc, argv, "--path", NULL);
+        const char *tid_opt = opt_val(argc, argv, "--transfer-id", NULL);
+        const char *dup_s = opt_val(argc, argv, "--on-duplicate", "rename");
+        char host[64] = {0};
+        uint16_t port = 0U;
+        for (int i = 3; i + 1 < argc; ++i) {
+            if (argv[i][0] == '-') {
+                if (strcmp(argv[i], "--crypto") != 0) ++i;
+                continue;
+            }
+            long p = strtol(argv[i + 1], NULL, 10);
+            if (p > 0 && p <= 65535) { snprintf(host, sizeof(host), "%s", argv[i]); port = (uint16_t)p; break; }
+        }
+        if (!host[0] && opt_val(argc, argv, "--peer", NULL))
+            (void)sc_trust_resolve_endpoint(state_dir, opt_val(argc, argv, "--peer", ""), host, sizeof(host), &port);
+        if (!path || !host[0] || port == 0U) {
+            rc = print_err(as_json, "invalid-stream-send-args");
+        } else {
+            char tid[48], fname[256] = {0}, rpeer[48] = {0}, sha[65] = {0}, reason[64] = {0};
+            if (tid_opt && tid_opt[0]) snprintf(tid, sizeof(tid), "%s", tid_opt);
+            else snprintf(tid, sizeof(tid), "fstr-%" PRIu64 "-%04x", sc_now_epoch(), (unsigned)(sc_process_id() & 0xFFFF));
+            sc_sanitize_basename(path, fname, sizeof(fname));
+            uint64_t sent = 0U, resumed = 0U, speed = 0U;
+            bool ok = sc_syc4_file_stream_send(state_dir, host, port, path, tid, tid, fname,
+                                               0U, 1U, dup_s, rpeer, sizeof(rpeer),
+                                               sha, sizeof(sha), &sent, &resumed, &speed,
+                                               reason, sizeof(reason));
+            printf("{\"schema\":\"" SYNAPSE_FILE_STREAM_SEND_SCHEMA_V2 "\",\"batchId\":\"%s\","
+                   "\"files\":[{\"transferId\":\"%s\",\"relativePath\":\"%s\",\"ok\":%s,"
+                   "\"bytesSent\":%" PRIu64 ",\"resumedFrom\":%" PRIu64 ",\"speedBps\":%" PRIu64 ","
+                   "\"sha256\":\"%s\",\"reason\":\"%s\"}],\"ok\":%s,\"totalBytesSent\":%" PRIu64 "}\n",
+                   tid, tid, fname, ok ? "true" : "false", sent, resumed, speed, sha, reason,
+                   ok ? "true" : "false", sent);
+            if (!ok) rc = 1;
         }
     } else if (strcmp(cmd, "file") == 0 && argc >= 3 && strcmp(argv[2], "send") == 0) {
         const char *fpath = opt_val(argc, argv, "--file", NULL);

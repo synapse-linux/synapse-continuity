@@ -7,6 +7,9 @@
 #define _GNU_SOURCE
 
 #include "crypto_channel.h"
+#include "file_stream_v2.h"
+#include "pairing_grants.h"
+#include "synapse/continuity_handoff_sdk.h"
 #include "continuity_internal.h"
 #include "peer_suite.h"
 
@@ -960,6 +963,191 @@ int continuity_crypto_peer_receive_meta_or_stream(
         return 0;
     }
 
+    /* M05: Constant-memory O(1)-RAM chunked file-stream-v2 receive path */
+    if (strcmp(mime_str, SYNAPSE_FILE_STREAM_MIME_V2) == 0 &&
+        json_object_object_get_ex(meta, "mode", &j_mode) &&
+        json_object_is_type(j_mode, json_type_string) &&
+        strcmp(json_object_get_string(j_mode), SYNAPSE_FILE_STREAM_MODE_V2) == 0) {
+        if (sess.trust_verdict != CONTINUITY_TRUST_VERIFIED) {
+            const char nack[] = "{\"ok\":false,\"error\":\"peer-untrusted\"}";
+            (void)continuity_crypto_send_record(&sess, peer_fd, (const uint8_t *)nack, sizeof(nack) - 1U);
+            json_object_put(meta);
+            set_reason(reason_out, reason_cap, "peer-untrusted");
+            continuity_crypto_session_wipe(&sess);
+            continuity_trust_wipe_identity(&local_id);
+            return -1;
+        }
+        const char *greason = "authorized";
+        if (!continuity_grants_check(state_dir, sess.remote_peer_id, CONTINUITY_SCOPE_FILES,
+                                     (uint64_t)time(NULL), &greason)) {
+            char nack[128];
+            int nl = snprintf(nack, sizeof(nack), "{\"ok\":false,\"error\":\"%s\",\"scope\":\"files\"}", greason);
+            if (nl > 0 && (size_t)nl < sizeof(nack)) {
+                (void)continuity_crypto_send_record(&sess, peer_fd, (const uint8_t *)nack, (size_t)nl);
+            }
+            json_object_put(meta);
+            set_reason(reason_out, reason_cap, greason);
+            continuity_crypto_session_wipe(&sess);
+            continuity_trust_wipe_identity(&local_id);
+            return -1;
+        }
+
+        synapse_file_stream_record offer;
+        memset(&offer, 0, sizeof(offer));
+        json_object *jo = NULL;
+        if (json_object_object_get_ex(meta, "transferId", &jo) && json_object_is_type(jo, json_type_string))
+            copy_bounded_str(offer.transfer_id, sizeof(offer.transfer_id), json_object_get_string(jo));
+        if (json_object_object_get_ex(meta, "batchId", &jo) && json_object_is_type(jo, json_type_string))
+            copy_bounded_str(offer.batch_id, sizeof(offer.batch_id), json_object_get_string(jo));
+        if (json_object_object_get_ex(meta, "relativePath", &jo) && json_object_is_type(jo, json_type_string))
+            copy_bounded_str(offer.relative_path, sizeof(offer.relative_path), json_object_get_string(jo));
+        if (json_object_object_get_ex(meta, "fileName", &jo) && json_object_is_type(jo, json_type_string))
+            copy_bounded_str(offer.file_name, sizeof(offer.file_name), json_object_get_string(jo));
+        if (json_object_object_get_ex(meta, "sha256", &jo) && json_object_is_type(jo, json_type_string))
+            copy_bounded_str(offer.sha256, sizeof(offer.sha256), json_object_get_string(jo));
+        if (json_object_object_get_ex(meta, "totalBytes", &jo) && json_object_is_type(jo, json_type_int))
+            offer.total_bytes = (uint64_t)json_object_get_int64(jo);
+        if (json_object_object_get_ex(meta, "fileIndex", &jo) && json_object_is_type(jo, json_type_int))
+            offer.file_index = (uint32_t)json_object_get_int64(jo);
+        if (json_object_object_get_ex(meta, "fileCount", &jo) && json_object_is_type(jo, json_type_int))
+            offer.file_count = (uint32_t)json_object_get_int64(jo);
+        if (json_object_object_get_ex(meta, "duplicatePolicy", &jo) && json_object_is_type(jo, json_type_string))
+            (void)synapse_fstr_dup_policy_parse(json_object_get_string(jo), &offer.dup_policy);
+        json_object_put(meta);
+
+        uint64_t resume_offset = 0U;
+        synapse_file_stream_record rec;
+        char prep_reason[64] = "";
+        if (synapse_fstr_prepare_receive(state_dir, sess.remote_peer_id, &offer,
+                                         true, "verified", (uint64_t)time(NULL),
+                                         &resume_offset, &rec,
+                                         prep_reason, sizeof(prep_reason)) != 0) {
+            char nack[160];
+            int nl = snprintf(nack, sizeof(nack), "{\"ok\":false,\"error\":\"%s\"}",
+                              prep_reason[0] ? prep_reason : "stream-prepare-failed");
+            if (nl > 0 && (size_t)nl < sizeof(nack)) {
+                (void)continuity_crypto_send_record(&sess, peer_fd, (const uint8_t *)nack, (size_t)nl);
+            }
+            set_reason(reason_out, reason_cap, prep_reason[0] ? prep_reason : "stream-prepare-failed");
+            continuity_crypto_session_wipe(&sess);
+            continuity_trust_wipe_identity(&local_id);
+            return -1;
+        }
+
+        char grant_msg[160];
+        int gl = snprintf(grant_msg, sizeof(grant_msg),
+                          "{\"ok\":true,\"resumeOffset\":%llu,\"maxChunk\":%u}",
+                          (unsigned long long)resume_offset, (unsigned)SYNAPSE_FILE_STREAM_CHUNK_SIZE);
+        if (gl <= 0 || continuity_crypto_send_record(&sess, peer_fd, (const uint8_t *)grant_msg, (size_t)gl) != 0) {
+            (void)synapse_fstr_update_progress(state_dir, rec.transfer_id, resume_offset, 0U, 0U,
+                                               SYNAPSE_STREAM_PAUSED, (uint64_t)time(NULL));
+            set_reason(reason_out, reason_cap, "stream-grant-send");
+            continuity_crypto_session_wipe(&sess);
+            continuity_trust_wipe_identity(&local_id);
+            return -1;
+        }
+
+        int pfd = open(rec.part_path, O_WRONLY | O_CREAT, 0600);
+        if (pfd < 0 || ftruncate(pfd, (off_t)resume_offset) != 0 ||
+            lseek(pfd, (off_t)resume_offset, SEEK_SET) < 0) {
+            if (pfd >= 0) close(pfd);
+            (void)synapse_fstr_update_progress(state_dir, rec.transfer_id, resume_offset, 0U, 0U,
+                                               SYNAPSE_STREAM_PAUSED, (uint64_t)time(NULL));
+            set_reason(reason_out, reason_cap, "spool-open-failed");
+            continuity_crypto_session_wipe(&sess);
+            continuity_trust_wipe_identity(&local_id);
+            return -1;
+        }
+
+        uint8_t *chunk = malloc(CONTINUITY_CRYPTO_MAX_RECORD);
+        if (!chunk) {
+            close(pfd);
+            set_reason(reason_out, reason_cap, "no-memory");
+            continuity_crypto_session_wipe(&sess);
+            continuity_trust_wipe_identity(&local_id);
+            return -1;
+        }
+
+        uint64_t received = resume_offset;
+        uint64_t last_progress = received;
+        uint64_t t_start = (uint64_t)time(NULL);
+        bool stream_ok = true;
+        while (received < rec.total_bytes) {
+            size_t got = 0U;
+            if (continuity_crypto_recv_record(&sess, peer_fd, chunk, CONTINUITY_CRYPTO_MAX_RECORD, &got) != 0 ||
+                got == 0U || received + got > rec.total_bytes) {
+                stream_ok = false;
+                break;
+            }
+            size_t off = 0U;
+            while (off < got) {
+                ssize_t w = write(pfd, chunk + off, got - off);
+                if (w <= 0) { stream_ok = false; break; }
+                off += (size_t)w;
+            }
+            if (!stream_ok) break;
+            received += got;
+            if (received - last_progress >= (512U * 1024U)) {
+                uint64_t elapsed = (uint64_t)time(NULL) - t_start;
+                uint64_t speed = (received - resume_offset) / (elapsed > 0U ? elapsed : 1U);
+                uint64_t eta = speed > 0U ? (rec.total_bytes - received) / speed : 0U;
+                (void)synapse_fstr_update_progress(state_dir, rec.transfer_id, received, speed, eta,
+                                                   SYNAPSE_STREAM_TRANSFERRING, (uint64_t)time(NULL));
+                last_progress = received;
+            }
+        }
+        free(chunk);
+        (void)fsync(pfd);
+        close(pfd);
+
+        if (!stream_ok) {
+            (void)synapse_fstr_update_progress(state_dir, rec.transfer_id, received, 0U, 0U,
+                                               SYNAPSE_STREAM_PAUSED, (uint64_t)time(NULL));
+            set_reason(reason_out, reason_cap, "stream-interrupted-paused");
+            continuity_crypto_session_wipe(&sess);
+            continuity_trust_wipe_identity(&local_id);
+            return -1;
+        }
+
+        char fin_reason[64] = "";
+        if (synapse_fstr_finalize_receive(state_dir, rec.transfer_id, (uint64_t)time(NULL),
+                                          &rec, fin_reason, sizeof(fin_reason)) != 0) {
+            char nack[128];
+            int nl = snprintf(nack, sizeof(nack), "{\"ok\":false,\"error\":\"%s\"}",
+                              fin_reason[0] ? fin_reason : "sha256-mismatch");
+            if (nl > 0 && (size_t)nl < sizeof(nack)) {
+                (void)continuity_crypto_send_record(&sess, peer_fd, (const uint8_t *)nack, (size_t)nl);
+            }
+            set_reason(reason_out, reason_cap, fin_reason[0] ? fin_reason : "sha256-mismatch");
+            continuity_crypto_session_wipe(&sess);
+            continuity_trust_wipe_identity(&local_id);
+            return -1;
+        }
+
+        char ack[256];
+        int al = snprintf(ack, sizeof(ack),
+                          "{\"ok\":true,\"transferId\":\"%s\",\"sha256\":\"%s\",\"bytes\":%llu}",
+                          rec.transfer_id, rec.sha256, (unsigned long long)rec.total_bytes);
+        if (al > 0 && (size_t)al < sizeof(ack)) {
+            (void)continuity_crypto_send_record(&sess, peer_fd, (const uint8_t *)ack, (size_t)al);
+        }
+        printf("{\"schema\":\"synapse.continuity.file-stream-receive/v2\",\"transferId\":\"%s\","
+               "\"batchId\":\"%s\",\"peer\":\"%s\",\"relativePath\":\"%s\",\"fileName\":\"%s\","
+               "\"bytes\":%llu,\"resumedFrom\":%llu,\"sha256\":\"%s\",\"trust\":\"verified\","
+               "\"originProven\":true,\"encrypted\":true}\n",
+               rec.transfer_id, rec.batch_id, sess.remote_peer_id,
+               rec.relative_path, rec.file_name,
+               (unsigned long long)rec.total_bytes, (unsigned long long)resume_offset,
+               rec.sha256);
+        fflush(stdout);
+        close(peer_fd);
+        if (stream_upgraded_out) *stream_upgraded_out = true;
+        set_reason(reason_out, reason_cap, "ok");
+        continuity_crypto_session_wipe(&sess);
+        continuity_trust_wipe_identity(&local_id);
+        return 0;
+    }
+
     if (!json_object_object_get_ex(meta, "bytes", &j_bytes) ||
         !json_object_is_type(j_bytes, json_type_int)) {
         json_object_put(meta);
@@ -1108,6 +1296,209 @@ int continuity_crypto_peer_receive_meta_or_stream(
 
     continuity_crypto_session_wipe(&sess);
     continuity_trust_wipe_identity(&local_id);
+    return 0;
+}
+
+int continuity_crypto_file_stream_send(
+    const char *host, uint16_t port, const char *state_dir,
+    const char *src_path, const char *transfer_id, const char *batch_id,
+    const char *relative_path, uint32_t file_index, uint32_t file_count,
+    const char *dup_policy,
+    char *peer_id_out, size_t peer_cap,
+    char *sha256_out, size_t sha_cap,
+    uint64_t *bytes_sent_out, uint64_t *resumed_from_out,
+    uint64_t *speed_bps_out,
+    char *reason_out, size_t reason_cap) {
+    if (!host || port == 0U || !state_dir || !src_path || !transfer_id) {
+        set_reason(reason_out, reason_cap, "stream-send-args");
+        return -1;
+    }
+    uint64_t total_bytes = 0U;
+    if (synapse_fstr_file_size(src_path, &total_bytes) != 0 || total_bytes == 0U) {
+        set_reason(reason_out, reason_cap, "stream-file-invalid");
+        return -1;
+    }
+    char rev[96] = {0};
+    if (synapse_activity_hash_file_sha256(src_path, rev) != 0 || strncmp(rev, "sha256:", 7) != 0) {
+        set_reason(reason_out, reason_cap, "sha256-compute");
+        return -1;
+    }
+    const char *sha64 = rev + 7;
+    if (sha256_out && sha_cap > 0U) copy_bounded_str(sha256_out, sha_cap, sha64);
+
+    char fname[256] = {0};
+    const char *slash = strrchr(src_path, '/');
+    copy_bounded_str(fname, sizeof(fname), slash ? slash + 1 : src_path);
+
+    continuity_identity_key local_id;
+    continuity_trust_store store;
+    if (continuity_trust_load_or_create_identity(state_dir, &local_id) != 0 ||
+        continuity_trust_store_load(state_dir, &store) != 0) {
+        set_reason(reason_out, reason_cap, "trust-load");
+        return -1;
+    }
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        continuity_trust_wipe_identity(&local_id);
+        set_reason(reason_out, reason_cap, "socket");
+        return -1;
+    }
+    struct timeval tv = { .tv_sec = 10, .tv_usec = 0 };
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (inet_pton(AF_INET, host, &addr.sin_addr) != 1 ||
+        connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        continuity_trust_wipe_identity(&local_id);
+        set_reason(reason_out, reason_cap, "connect");
+        return -1;
+    }
+
+    continuity_crypto_session sess;
+    int hrc = continuity_crypto_handshake(fd, true, &local_id, &store, true,
+                                          &sess, reason_out, reason_cap);
+    continuity_trust_wipe_identity(&local_id);
+    if (hrc != 0) {
+        close(fd);
+        return -1;
+    }
+    if (peer_id_out && peer_cap > 0U) copy_bounded_str(peer_id_out, peer_cap, sess.remote_peer_id);
+
+    json_object *offer = json_object_new_object();
+    json_object_object_add(offer, "mime", json_object_new_string(SYNAPSE_FILE_STREAM_MIME_V2));
+    json_object_object_add(offer, "mode", json_object_new_string(SYNAPSE_FILE_STREAM_MODE_V2));
+    json_object_object_add(offer, "transferId", json_object_new_string(transfer_id));
+    json_object_object_add(offer, "batchId", json_object_new_string(batch_id ? batch_id : transfer_id));
+    json_object_object_add(offer, "relativePath", json_object_new_string(relative_path ? relative_path : fname));
+    json_object_object_add(offer, "fileName", json_object_new_string(fname));
+    json_object_object_add(offer, "totalBytes", json_object_new_int64((int64_t)total_bytes));
+    json_object_object_add(offer, "sha256", json_object_new_string(sha64));
+    json_object_object_add(offer, "fileIndex", json_object_new_int((int)file_index));
+    json_object_object_add(offer, "fileCount", json_object_new_int((int)file_count));
+    json_object_object_add(offer, "duplicatePolicy", json_object_new_string(dup_policy ? dup_policy : "rename"));
+    const char *offer_str = json_object_to_json_string_ext(offer, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE);
+    int src_rc = offer_str ? continuity_crypto_send_record(&sess, fd, (const uint8_t *)offer_str, strlen(offer_str)) : -1;
+    json_object_put(offer);
+    if (src_rc != 0) {
+        continuity_crypto_session_wipe(&sess);
+        close(fd);
+        set_reason(reason_out, reason_cap, "offer-send");
+        return -1;
+    }
+
+    uint8_t resp[512];
+    size_t rlen = 0U;
+    if (continuity_crypto_recv_record(&sess, fd, resp, sizeof(resp) - 1U, &rlen) != 0) {
+        continuity_crypto_session_wipe(&sess);
+        close(fd);
+        set_reason(reason_out, reason_cap, "grant-missing");
+        return -1;
+    }
+    resp[rlen] = '\0';
+    json_object *gr = json_tokener_parse((const char *)resp);
+    json_object *jok = NULL, *joff = NULL, *jerr = NULL;
+    if (!gr || !json_object_object_get_ex(gr, "ok", &jok) || !json_object_get_boolean(jok)) {
+        if (gr && json_object_object_get_ex(gr, "error", &jerr) && json_object_is_type(jerr, json_type_string))
+            set_reason(reason_out, reason_cap, json_object_get_string(jerr));
+        else
+            set_reason(reason_out, reason_cap, "grant-rejected");
+        if (gr) json_object_put(gr);
+        continuity_crypto_session_wipe(&sess);
+        close(fd);
+        return -1;
+    }
+    uint64_t resume_offset = 0U;
+    if (json_object_object_get_ex(gr, "resumeOffset", &joff) && json_object_is_type(joff, json_type_int)) {
+        int64_t ro = json_object_get_int64(joff);
+        if (ro > 0 && (uint64_t)ro <= total_bytes) resume_offset = (uint64_t)ro;
+    }
+    json_object_put(gr);
+    if (resumed_from_out) *resumed_from_out = resume_offset;
+
+    int sfd = open(src_path, O_RDONLY);
+    if (sfd < 0 || lseek(sfd, (off_t)resume_offset, SEEK_SET) < 0) {
+        if (sfd >= 0) close(sfd);
+        continuity_crypto_session_wipe(&sess);
+        close(fd);
+        set_reason(reason_out, reason_cap, "source-seek-failed");
+        return -1;
+    }
+
+    uint64_t abort_after = 0U;
+    const char *env_abort = getenv("SYNAPSE_TEST_ABORT_AFTER_BYTES");
+    if (env_abort && env_abort[0]) abort_after = strtoull(env_abort, NULL, 10);
+
+    uint8_t *chunk = malloc(SYNAPSE_FILE_STREAM_CHUNK_SIZE);
+    if (!chunk) {
+        close(sfd);
+        continuity_crypto_session_wipe(&sess);
+        close(fd);
+        set_reason(reason_out, reason_cap, "no-memory");
+        return -1;
+    }
+
+    uint64_t sent = 0U;
+    uint64_t t_start = (uint64_t)time(NULL);
+    while (resume_offset + sent < total_bytes) {
+        size_t to_read = SYNAPSE_FILE_STREAM_CHUNK_SIZE;
+        if (abort_after > 0U && sent + to_read > abort_after) {
+            to_read = (size_t)(abort_after - sent);
+        }
+        if (to_read == 0U) {
+            free(chunk);
+            close(sfd);
+            continuity_crypto_session_wipe(&sess);
+            close(fd);
+            set_reason(reason_out, reason_cap, "test-aborted-mid-stream");
+            return -1;
+        }
+        ssize_t n = read(sfd, chunk, to_read);
+        if (n <= 0 || continuity_crypto_send_record(&sess, fd, chunk, (size_t)n) != 0) {
+            free(chunk);
+            close(sfd);
+            continuity_crypto_session_wipe(&sess);
+            close(fd);
+            set_reason(reason_out, reason_cap, "chunk-send-failed");
+            return -1;
+        }
+        sent += (uint64_t)n;
+        if (abort_after > 0U && sent >= abort_after) {
+            free(chunk);
+            close(sfd);
+            continuity_crypto_session_wipe(&sess);
+            close(fd);
+            set_reason(reason_out, reason_cap, "test-aborted-mid-stream");
+            return -1;
+        }
+    }
+    free(chunk);
+    close(sfd);
+
+    uint8_t ack[256];
+    size_t ack_len = 0U;
+    if (continuity_crypto_recv_record(&sess, fd, ack, sizeof(ack) - 1U, &ack_len) != 0) {
+        continuity_crypto_session_wipe(&sess);
+        close(fd);
+        set_reason(reason_out, reason_cap, "ack-missing");
+        return -1;
+    }
+    ack[ack_len] = '\0';
+    bool ack_ok = (strstr((const char *)ack, "\"ok\":true") != NULL);
+    continuity_crypto_session_wipe(&sess);
+    close(fd);
+    if (!ack_ok) {
+        set_reason(reason_out, reason_cap, "ack-rejected");
+        return -1;
+    }
+    uint64_t elapsed = (uint64_t)time(NULL) - t_start;
+    if (bytes_sent_out) *bytes_sent_out = sent;
+    if (speed_bps_out) *speed_bps_out = sent / (elapsed > 0U ? elapsed : 1U);
+    set_reason(reason_out, reason_cap, "ok");
     return 0;
 }
 
