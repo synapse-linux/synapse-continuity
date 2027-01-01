@@ -869,6 +869,42 @@ Item {
                                     }
                                 }
 
+                                // M05: Drag-and-drop file/folder target
+                                Rectangle {
+                                    id: shareDropZone
+                                    objectName: "continuityShareDropZone"
+                                    Layout.fillWidth: true
+                                    implicitHeight: 38
+                                    radius: root.pal.radius
+                                    color: shareDropArea.containsDrag ? root.pal.accentSoft : root.pal.background
+                                    border.width: 1
+                                    border.color: shareDropArea.containsDrag ? root.pal.accent : root.pal.border
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: qsTrId("continuity.share.dropHint")
+                                        color: shareDropArea.containsDrag ? root.pal.accent : root.pal.muted
+                                        font.family: root.pal.fontFamily
+                                        font.pixelSize: 11
+                                    }
+
+                                    DropArea {
+                                        id: shareDropArea
+                                        anchors.fill: parent
+                                        keys: ["text/uri-list"]
+                                        onDropped: function(drop) {
+                                            if (!root.surfaceCompatible || !drop.hasUrls || drop.urls.length === 0) {
+                                                return;
+                                            }
+                                            var raw = drop.urls[0].toString();
+                                            if (raw.indexOf("file://") === 0) {
+                                                root.surfaceAdapter.draftFilePath = decodeURIComponent(raw.substring(7));
+                                                drop.acceptProposedAction();
+                                            }
+                                        }
+                                    }
+                                }
+
                                 // Inline Themed File Browser with per-row Folder & File-Type Icons
                                 Rectangle {
                                     Layout.fillWidth: true

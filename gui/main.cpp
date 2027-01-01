@@ -136,6 +136,10 @@ int main(int argc, char *argv[]) {
         QStringLiteral("screenshot-png"),
         QStringLiteral("Render surface, write PNG screenshot to path, and exit cleanly"),
         QStringLiteral("path"));
+    QCommandLineOption shareFileOpt(
+        QStringLiteral("share-file"),
+        QStringLiteral("Pre-populate the share file draft path (for .desktop Send-To actions)"),
+        QStringLiteral("path"));
 
     parser.addOption(backendOpt);
     parser.addOption(themeProviderOpt);
@@ -147,6 +151,7 @@ int main(int argc, char *argv[]) {
     parser.addOption(pollOpt);
     parser.addOption(smokeOpt);
     parser.addOption(screenshotOpt);
+    parser.addOption(shareFileOpt);
     parser.process(app);
 
     const QString surfaceKind = parser.value(surfaceOpt);
@@ -177,6 +182,9 @@ int main(int argc, char *argv[]) {
     const bool initialRefreshOk = adapter.refresh();
     if (!initialRefreshOk && adapter.lastError().isEmpty()) {
         qWarning("synapse-continuity-touch: initial backend refresh returned false without error tag");
+    }
+    if (parser.isSet(shareFileOpt)) {
+        adapter.setDraftFilePath(parser.value(shareFileOpt));
     }
 
     QQmlApplicationEngine engine;

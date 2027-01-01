@@ -627,5 +627,9 @@
       <source>Permissions</source>
       <translation>Autorizzazioni</translation>
     </message>
+    <message id="continuity.share.dropHint">
+      <source>Drop a file or folder here to share</source>
+      <translation>Trascina qui un file o una cartella da condividere</translation>
+    </message>
   </context>
 </TS>
