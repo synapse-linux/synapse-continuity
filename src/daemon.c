@@ -7,6 +7,7 @@
 #include "crypto_channel.h"
 #include "peer_suite.h"
 #include "pairing_grants.h"
+#include "synapse/continuity_handoff_sdk.h"
 
 #include <synapse/core.h>
 
@@ -1467,6 +1468,51 @@ static int handle_native_peer(int peer, const char *source_addr, bool crypto_req
         int hrc = try_record_peer_handoff(len, peer_id, pending, origin_proven, trust,
                                           encrypted, &handoff_handled);
         if (handoff_handled) return hrc;
+    }
+    if (strcmp(mime, SYNAPSE_ACTIVITY_MIME_V2) == 0) {
+        if (len == 0U || len > SYNAPSE_ACTIVITY_DOC_MAX) {
+            fprintf(stderr, "synapse-continuityd: activity v2 receive failed reason=activity-bounds\n");
+            unlink(pending);
+            return -1;
+        }
+        char doc[SYNAPSE_ACTIVITY_DOC_MAX + 1U];
+        int dfd = open(pending, O_RDONLY | O_CLOEXEC);
+        if (dfd < 0) { unlink(pending); return -1; }
+        ssize_t got = read(dfd, doc, sizeof(doc) - 1U);
+        close(dfd);
+        if (got <= 0 || (uint64_t)got != len) { unlink(pending); return -1; }
+        doc[got] = '\0';
+        char sdir[SYNAPSE_PATH_MAX];
+        char reason[64] = "";
+        synapse_activity_v2 item;
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            synapse_activity_record(sdir, peer_id, doc, (size_t)got,
+                                    origin_proven, trust, (uint64_t)time(NULL),
+                                    &item, reason, sizeof(reason)) != 0) {
+            fprintf(stderr, "synapse-continuityd: activity v2 receive failed reason=%s\n",
+                    reason[0] ? reason : "activity-record");
+            unlink(pending);
+            return -1;
+        }
+        (void)unlink(pending);
+        fputs("{\"schema\":\"synapse.continuity.activity-receive/v2\",\"id\":", stdout);
+        synapse_json_string(stdout, item.id);
+        fputs(",\"peer\":", stdout);
+        synapse_json_string(stdout, peer_id);
+        fputs(",\"appId\":", stdout);
+        synapse_json_string(stdout, item.app_id);
+        fputs(",\"family\":", stdout);
+        synapse_json_string(stdout, synapse_activity_family_name(item.family));
+        fputs(",\"resourceId\":", stdout);
+        synapse_json_string(stdout, item.resource_id);
+        fputs(",\"documentRevision\":", stdout);
+        synapse_json_string(stdout, item.document_revision);
+        printf(",\"bytes\":%llu,\"expiresAt\":%llu,\"trust\":\"%s\",\"originProven\":%s,\"encrypted\":%s}\n",
+               (unsigned long long)len, (unsigned long long)item.expires_at,
+               item.trust, item.origin_proven ? "true" : "false",
+               encrypted ? "true" : "false");
+        fflush(stdout);
+        return 0;
     }
     /* The declared MIME is stored so consent can show what will be applied and
      * so the apply path can validate it. Authenticated peers carry verified trust. */

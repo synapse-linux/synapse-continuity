@@ -23,6 +23,7 @@ option(SYNAPSE_BUILD_TESTS "Enable CTest crypto and SYC4 selftest suite" ON)
 set(SC_COMMON_SOURCES
     src/capability_registry.c
     src/pairing_grants.c
+    src/activity_handoff_v2.c
     src/cross_platform/sc_crypto.c
     src/cross_platform/sc_json.c
     src/cross_platform/sc_platform.c
@@ -52,6 +53,7 @@ endif()
 
 add_library(synapse_continuity_portable STATIC ${SC_COMMON_SOURCES})
 target_include_directories(synapse_continuity_portable PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/cross_platform"
 )

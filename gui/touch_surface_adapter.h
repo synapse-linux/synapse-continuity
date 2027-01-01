@@ -72,6 +72,9 @@ class SynapseTouchSurfaceAdapter : public QObject {
     // Registered Activity Handoff (activity-handoff/v1)
     Q_PROPERTY(QVariantList handoffOffers READ handoffOffers NOTIFY suiteChanged)
     Q_PROPERTY(int handoffOfferCount READ handoffOfferCount NOTIFY suiteChanged)
+    Q_PROPERTY(QVariantList activitiesV2 READ activitiesV2 NOTIFY suiteChanged)
+    Q_PROPERTY(int activityV2Count READ activityV2Count NOTIFY suiteChanged)
+    Q_PROPERTY(QVariantMap lastActivityResume READ lastActivityResume NOTIFY suiteChanged)
 
     // Opt-in Peer Attention Ring (find-ring/v1)
     Q_PROPERTY(bool ringArmed READ ringArmed NOTIFY suiteChanged)
@@ -191,6 +194,9 @@ public:
 
     QVariantList handoffOffers() const { return m_handoffOffers; }
     int handoffOfferCount() const { return m_handoffOffers.size(); }
+    QVariantList activitiesV2() const { return m_activitiesV2; }
+    int activityV2Count() const { return m_activitiesV2.size(); }
+    QVariantMap lastActivityResume() const { return m_lastActivityResume; }
 
     bool ringArmed() const { return m_ringArmed; }
     bool ringRequireVerified() const { return m_ringRequireVerified; }
@@ -340,6 +346,13 @@ public:
                                            const QString &uri, const QString &title,
                                            int ttlSeconds = 300, bool requireCrypto = true);
     Q_INVOKABLE bool dismissHandoff(const QString &handoffId);
+    // M07: Rich Cross-Platform Activity Handoff v2
+    Q_INVOKABLE bool inspectActivityV2(const QString &activityId, const QString &localFile = QString());
+    Q_INVOKABLE bool resumeActivityV2(const QString &activityId,
+                                      const QString &conflictPolicy = QStringLiteral("abort"),
+                                      bool launch = true,
+                                      const QString &localFile = QString());
+    Q_INVOKABLE bool dismissActivityV2(const QString &activityId);
 
     // Peer Attention Ring
     Q_INVOKABLE bool armRing(int durationSeconds = 900, bool requireVerified = true);
@@ -430,6 +443,8 @@ private:
     QVariantList m_localMediaPlayers;
     QVariantList m_peerMediaReports;
     QVariantList m_handoffOffers;
+    QVariantList m_activitiesV2;
+    QVariantMap m_lastActivityResume;
 
     bool m_ringArmed = false;
     bool m_ringRequireVerified = true;

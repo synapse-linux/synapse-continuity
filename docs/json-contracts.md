@@ -518,3 +518,26 @@ unverified display data with `trust: "unattested"`.
   the portable receiver answers the sender with `{"ok":false,"error":"<reason>","scope":"<scope>"}`
   and the sending CLI reports that reason. Reasons: `capability-denied-by-user`,
   `capability-grant-expired`, `explicit-grant-required`, `grant-store-corrupt`.
+
+## `synapse.continuity.activity-handoff/v2`, `activities/v2`, `activity-handler/v1`, `activity-resume/v2`
+
+- Wire MIME: `application/x-synapse-activity-handoff+v2` (mapped to M04 grant scope
+  `handoff`). Public C17 SDK header: `include/synapse/continuity_handoff_sdk.h`
+  (ADR-0011).
+- `handoff publish`: sends a TTL-bounded (`30..3600` s) activity carrying
+  `resourceId`, `appId`, `family` (`code-ide|document|media|synapse-workspace|web`),
+  `uri` (allowlisted `https://|http://|synapse://|workspace://` or empty),
+  `relativePath` (no leading slash, no `..`, no `:`), `documentRevision`
+  (`sha256:<64hex>` computed automatically when `--local-file` is passed),
+  `openMode` (`view|edit|resume-playback`), `page`, `cursorLine`, `cursorColumn`,
+  selection span, `playbackPositionMs`, and flat `logicalState`.
+- `handoff activities [--format text|json]` returns `synapse.continuity.activities/v2`
+  (also included in `snapshot.activitiesV2`).
+- `handoff handler register|list|remove` manages declarative local handlers
+  (`synapse.continuity.activity-handler/v1`). Remote payloads never supply
+  executables or shell strings.
+- `handoff resume <id> [--local-file <path>] [--on-conflict abort|open-local-at-anchor|open-side-by-side|transfer-latest-first] [--dry-run] [--launch] [--yes]`
+  returns `synapse.continuity.activity-resume/v2` with `conflictStatus`
+  (`not-applicable|matched|revision-mismatch|local-missing`), `requiresResolution`,
+  `canLaunch`, `keepPending`, `consumed`, `launched`, `localRevision`,
+  `remoteRevision`, `resolvedFile`, `sidecarPath`, and expanded `argv[]`.

@@ -6,6 +6,7 @@
 #include "sc_crypto.h"
 #include "sc_json.h"
 #include "pairing_grants.h"
+#include "synapse/continuity_handoff_sdk.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -812,6 +813,34 @@ bool sc_syc4_handle_incoming(const char *state_dir, sc_socket_t peer_sock,
             sc_json_free(st);
             sc_json_free(mdoc);
         }
+    } else if (strcmp(mime, SYNAPSE_ACTIVITY_MIME_V2) == 0) {
+        synapse_activity_v2 item;
+        char rec_reason[64] = {0};
+        if (synapse_activity_record(state_dir, sess.remote_peer_id,
+                                    (const char *)payload, declared,
+                                    verified, trust_str, now,
+                                    &item, rec_reason, sizeof(rec_reason)) != 0) {
+            free(payload);
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, rec_reason[0] ? rec_reason : "activity-record");
+            return false;
+        }
+        if (summary_json_out && summary_cap > 0U) {
+            snprintf(summary_json_out, summary_cap,
+                     "{\"schema\":\"synapse.continuity.activity-receive/v2\","
+                     "\"id\":\"%s\",\"peer\":\"%s\",\"appId\":\"%s\","
+                     "\"family\":\"%s\",\"resourceId\":\"%s\","
+                     "\"documentRevision\":\"%s\",\"trust\":\"%s\","
+                     "\"originProven\":%s,\"encrypted\":true}",
+                     item.id, sess.remote_peer_id, item.app_id,
+                     synapse_activity_family_name(item.family),
+                     item.resource_id, item.document_revision,
+                     item.trust, item.origin_proven ? "true" : "false");
+        }
+        free(payload);
+        set_reason(reason_out, reason_cap, "ok");
+        sc_secure_zero(&sess, sizeof(sess));
+        return true;
     } else if (strcmp(mime, SC_MIME_HANDOFF) == 0) {
         sc_json *hdoc = sc_json_parse((const char *)payload, declared);
         const char *uri = sc_json_obj_str(hdoc, "uri", "");

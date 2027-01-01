@@ -5,6 +5,7 @@
 
 #include "capability_registry.h"
 #include "pairing_grants.h"
+#include "synapse/continuity_handoff_sdk.h"
 #include "sc_crypto.h"
 #include "sc_json.h"
 #include "sc_platform.h"
@@ -542,6 +543,9 @@ static void sc_emit_snapshot(const char *state_dir, uint64_t seq,
     char *a_ho[] = {"synapse-continuity", "handoff", "list", "--format", "json"};
     sc_emit_snap_kv(state_dir, "handoffs", 5, a_ho, true);
 
+    char *a_act[] = {"synapse-continuity", "handoff", "activities", "--format", "json"};
+    sc_emit_snap_kv(state_dir, "activitiesV2", 5, a_act, true);
+
     char *a_pm[] = {"synapse-continuity", "peers", "media", "--format", "json"};
     sc_emit_snap_kv(state_dir, "peerMedia", 5, a_pm, true);
 
@@ -573,6 +577,8 @@ static uint64_t sc_hash_state_files(const char *state_dir) {
         "state.json",
         "trusted-peers.json",
         "activity-handoffs.json",
+        "activity-handoffs-v2.json",
+        "activity-handlers.json",
         "find-ring.json",
         "peer-media.json",
         "touch-display.json",
@@ -1104,7 +1110,188 @@ static int sc_cli_dispatch(int argc, char **argv) {
         }
     } else if (strcmp(cmd, "handoff") == 0 && argc >= 3) {
         const char *sub = argv[2];
-        if (strcmp(sub, "list") == 0) {
+        if (strcmp(sub, "activities") == 0) {
+            synapse_activity_v2 items[SYNAPSE_ACTIVITY_MAX_RECORDS];
+            size_t count = 0U;
+            if (synapse_activity_load_all(state_dir, items, &count) != 0) {
+                rc = print_err(as_json, "activity-store-corrupt");
+            } else if (as_json) {
+                (void)synapse_activity_write_list_json(stdout, items, count, sc_now_epoch());
+            } else {
+                (void)synapse_activity_write_list_text(stdout, items, count, sc_now_epoch());
+            }
+        } else if (strcmp(sub, "dismiss-v2") == 0 && argc >= 4) {
+            char reason[64] = {0};
+            if (synapse_activity_remove(state_dir, argv[3], reason, sizeof(reason)) != 0) {
+                rc = print_err(as_json, reason[0] ? reason : "remove-failed");
+            } else {
+                printf("{\"schema\":\"synapse.continuity.activity-dismiss/v2\",\"ok\":true,\"id\":\"%s\"}\n", argv[3]);
+            }
+        } else if (strcmp(sub, "handler") == 0 && argc >= 4) {
+            const char *gsub = argv[3];
+            if (strcmp(gsub, "list") == 0) {
+                synapse_activity_handler hs[SYNAPSE_ACTIVITY_MAX_HANDLERS];
+                size_t count = 0U;
+                if (synapse_activity_handler_load_all(state_dir, hs, &count) != 0) {
+                    rc = print_err(as_json, "handler-store-corrupt");
+                } else {
+                    (void)synapse_activity_handlers_write_json(stdout, hs, count);
+                }
+            } else if (strcmp(gsub, "remove") == 0) {
+                const char *app = opt_val(argc, argv, "--app", "");
+                if (synapse_activity_handler_remove(state_dir, app) != 0) {
+                    rc = print_err(as_json, "handler-remove-failed");
+                } else {
+                    printf("{\"schema\":\"synapse.continuity.activity-handler-remove/v1\",\"removed\":true}\n");
+                }
+            } else if (strcmp(gsub, "register") == 0) {
+                synapse_activity_handler h;
+                memset(&h, 0, sizeof(h));
+                for (int i = 4; i < argc; ++i) {
+                    if (strcmp(argv[i], "--app") == 0 && i + 1 < argc) snprintf(h.app_id, sizeof(h.app_id), "%s", argv[++i]);
+                    else if (strcmp(argv[i], "--family") == 0 && i + 1 < argc) {
+                        if (synapse_activity_family_parse(argv[++i], &h.family)) h.match_family = true;
+                        else { rc = print_err(as_json, "handler-family"); break; }
+                    } else if (strcmp(argv[i], "--exec") == 0 && i + 1 < argc) snprintf(h.executable, sizeof(h.executable), "%s", argv[++i]);
+                    else if (strcmp(argv[i], "--workspace-root") == 0 && i + 1 < argc) snprintf(h.workspace_root, sizeof(h.workspace_root), "%s", argv[++i]);
+                    else if (strcmp(argv[i], "--arg") == 0 && i + 1 < argc) {
+                        if (h.arg_count < SYNAPSE_ACTIVITY_MAX_ARGS) snprintf(h.args[h.arg_count++], sizeof(h.args[0]), "%s", argv[++i]);
+                        else { rc = print_err(as_json, "handler-arg-count"); break; }
+                    }
+                }
+                if (rc == 0) {
+                    char reason[64] = {0};
+                    if (synapse_activity_handler_register(state_dir, &h, reason, sizeof(reason)) != 0) {
+                        rc = print_err(as_json, reason[0] ? reason : "handler-register-failed");
+                    } else {
+                        printf("{\"schema\":\"synapse.continuity.activity-handler-register/v1\",\"status\":\"%s\",\"appId\":\"%s\"}\n",
+                               reason, h.app_id);
+                    }
+                }
+            } else {
+                rc = print_err(as_json, "unknown-handler-subcommand");
+            }
+        } else if (strcmp(sub, "resume") == 0 && argc >= 4) {
+            const char *aid = argv[3];
+            const char *local_file = opt_val(argc, argv, "--local-file", NULL);
+            const char *pol_s = opt_val(argc, argv, "--on-conflict", "abort");
+            bool dry_run = has_flag(argc, argv, "--dry-run");
+            bool do_launch = has_flag(argc, argv, "--launch");
+            bool assume_yes = has_flag(argc, argv, "--yes");
+            synapse_conflict_policy policy = SYNAPSE_CONFLICT_POLICY_ABORT;
+            synapse_activity_v2 item;
+            if (!synapse_conflict_policy_parse(pol_s, &policy)) {
+                rc = print_err(as_json, "invalid-conflict-policy");
+            } else if (synapse_activity_find(state_dir, aid, &item) != 0) {
+                rc = print_err(as_json, "unknown-activity");
+            } else if (sc_now_epoch() >= item.expires_at) {
+                rc = print_err(as_json, "activity-expired");
+            } else {
+                synapse_activity_resume_plan plan;
+                (void)synapse_activity_plan_resume(state_dir, &item, local_file, policy, &plan);
+                if (dry_run || plan.requires_resolution) {
+                    (void)synapse_activity_resume_plan_write_json(stdout, &item, &plan, false, false);
+                    if (plan.requires_resolution) rc = 1;
+                } else {
+                    bool confirmed = assume_yes;
+                    if (!confirmed) {
+                        fprintf(stderr, "synapse-continuity: resume activity %s (app %s)? [y/N]: ",
+                                item.id, item.app_id);
+                        char ans[8];
+                        confirmed = (fgets(ans, sizeof(ans), stdin) != NULL && (ans[0] == 'y' || ans[0] == 'Y'));
+                    }
+                    if (!confirmed) {
+                        rc = print_err(as_json, "declined");
+                    } else {
+                        bool launched = (do_launch && plan.can_launch) ? (synapse_activity_execute_plan(&plan) == 0) : false;
+                        bool consumed = false;
+                        if (!plan.keep_pending) {
+                            char r[64] = {0};
+                            consumed = (synapse_activity_remove(state_dir, aid, r, sizeof(r)) == 0);
+                        }
+                        (void)synapse_activity_resume_plan_write_json(stdout, &item, &plan, consumed, launched);
+                    }
+                }
+            }
+        } else if (strcmp(sub, "publish") == 0) {
+            synapse_activity_v2 item;
+            memset(&item, 0, sizeof(item));
+            item.ttl_seconds = SYNAPSE_ACTIVITY_TTL_DEFAULT_SEC;
+            item.open_mode = SYNAPSE_OPEN_MODE_EDIT;
+            const char *fam_s = opt_val(argc, argv, "--family", "code-ide");
+            const char *mode_s = opt_val(argc, argv, "--open-mode", "edit");
+            const char *local_file = opt_val(argc, argv, "--local-file", NULL);
+            const char *sel_s = opt_val(argc, argv, "--sel", NULL);
+            char host[64] = {0};
+            uint16_t port = 0U;
+            if (!synapse_activity_family_parse(fam_s, &item.family) ||
+                !synapse_activity_open_mode_parse(mode_s, &item.open_mode)) {
+                rc = print_err(as_json, "invalid-activity-enum");
+            } else {
+                snprintf(item.app_id, sizeof(item.app_id), "%s", opt_val(argc, argv, "--app", "org.synapse.editor"));
+                snprintf(item.resource_id, sizeof(item.resource_id), "%s", opt_val(argc, argv, "--resource", ""));
+                snprintf(item.uri, sizeof(item.uri), "%s", opt_val(argc, argv, "--uri", ""));
+                snprintf(item.relative_path, sizeof(item.relative_path), "%s", opt_val(argc, argv, "--relative-path", ""));
+                snprintf(item.document_revision, sizeof(item.document_revision), "%s", opt_val(argc, argv, "--revision", ""));
+                snprintf(item.title, sizeof(item.title), "%s", opt_val(argc, argv, "--title", ""));
+                snprintf(item.logical_state_json, sizeof(item.logical_state_json), "%s", opt_val(argc, argv, "--state-json", "{}"));
+                item.page = (int32_t)strtol(opt_val(argc, argv, "--page", "0"), NULL, 10);
+                item.cursor_line = (int32_t)strtol(opt_val(argc, argv, "--line", "0"), NULL, 10);
+                item.cursor_column = (int32_t)strtol(opt_val(argc, argv, "--col", "0"), NULL, 10);
+                item.playback_position_ms = (int64_t)strtoll(opt_val(argc, argv, "--pos-ms", "0"), NULL, 10);
+                item.ttl_seconds = (uint32_t)strtoul(opt_val(argc, argv, "--ttl", "600"), NULL, 10);
+                if (sel_s) {
+                    int sl = 0, sc = 0, el = 0, ec = 0;
+                    if (sscanf(sel_s, "%d:%d-%d:%d", &sl, &sc, &el, &ec) == 4) {
+                        item.selection_start_line = sl; item.selection_start_col = sc;
+                        item.selection_end_line = el; item.selection_end_col = ec;
+                    }
+                }
+                if (local_file && !item.document_revision[0] &&
+                    synapse_activity_hash_file_sha256(local_file, item.document_revision) != 0) {
+                    rc = print_err(as_json, "local-file-hash-failed");
+                } else {
+                    /* Skip known option values when locating positional <host> <port>. */
+                    for (int i = 3; i + 1 < argc; ++i) {
+                        if (argv[i][0] == '-') {
+                            if (strcmp(argv[i], "--crypto") != 0) ++i;
+                            continue;
+                        }
+                        long p = strtol(argv[i + 1], NULL, 10);
+                        if (p > 0 && p <= 65535) {
+                            snprintf(host, sizeof(host), "%s", argv[i]);
+                            port = (uint16_t)p;
+                            break;
+                        }
+                    }
+                    if (!host[0] && opt_val(argc, argv, "--peer", NULL)) {
+                        (void)sc_trust_resolve_endpoint(state_dir, opt_val(argc, argv, "--peer", ""),
+                                                        host, sizeof(host), &port);
+                    }
+                    uint64_t now = sc_now_epoch();
+                    item.created_at = now;
+                    item.expires_at = now + item.ttl_seconds;
+                    char doc_buf[SYNAPSE_ACTIVITY_DOC_MAX];
+                    if (!host[0] || port == 0U) {
+                        rc = print_err(as_json, "peer-unaddressable");
+                    } else if (synapse_activity_to_wire_json(&item, doc_buf, sizeof(doc_buf)) != 0) {
+                        rc = print_err(as_json, "invalid-activity-v2");
+                    } else {
+                        char rpeer[48] = {0}, reason[64] = {0};
+                        size_t dlen = strlen(doc_buf);
+                        bool ok = sc_syc4_send_payload(state_dir, host, port, SYNAPSE_ACTIVITY_MIME_V2, NULL,
+                                                       (const uint8_t *)doc_buf, dlen, true,
+                                                       rpeer, sizeof(rpeer), reason, sizeof(reason));
+                        if (!ok) rc = print_err(as_json, reason);
+                        else printf("{\"schema\":\"synapse.continuity.activity-publish/v2\",\"sent\":true,"
+                                    "\"encrypted\":true,\"appId\":\"%s\",\"family\":\"%s\","
+                                    "\"resourceId\":\"%s\",\"documentRevision\":\"%s\",\"bytes\":%zu}\n",
+                                    item.app_id, synapse_activity_family_name(item.family),
+                                    item.resource_id, item.document_revision, dlen);
+                    }
+                }
+            }
+        } else if (strcmp(sub, "list") == 0) {
             uint64_t now = sc_now_epoch();
             sc_json *store = load_store(state_dir, "activity-handoffs.json",
                                         "synapse.continuity.handoff-store/v1");

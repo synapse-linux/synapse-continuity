@@ -1053,6 +1053,15 @@ bool SynapseTouchSurfaceAdapter::applyAggregatedSnapshot(const QVariantMap &snap
         m_handoffOffers.append(h);
     }
 
+    m_activitiesV2.clear();
+    const QVariantMap actV2Doc = snap.value(QStringLiteral("activitiesV2")).toMap();
+    for (const QVariant &v : actV2Doc.value(QStringLiteral("activities")).toList()) {
+        QVariantMap a = v.toMap();
+        a.insert(QStringLiteral("peerName"),
+                 peerDisplayName(a.value(QStringLiteral("peer")).toString()));
+        m_activitiesV2.append(a);
+    }
+
     m_peerMediaReports.clear();
     const QVariantMap pmediaDoc = snap.value(QStringLiteral("peerMedia")).toMap();
     for (const QVariant &v : pmediaDoc.value(QStringLiteral("reports")).toList()) {
@@ -1902,6 +1911,63 @@ bool SynapseTouchSurfaceAdapter::pairTrustedPeer(const QString &peerId, const QS
     emit draftsChanged();
     setStatus(QStringLiteral("peer-paired"));
     refreshFleet();
+    return true;
+}
+
+// ---- M07: Rich Cross-Platform Activity Handoff v2 ----
+bool SynapseTouchSurfaceAdapter::inspectActivityV2(const QString &activityId, const QString &localFile) {
+    if (activityId.isEmpty() || !activityId.startsWith(QStringLiteral("act-"))) {
+        setError(QStringLiteral("invalid-activity-id"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("handoff"), QStringLiteral("resume"), activityId,
+                        QStringLiteral("--dry-run"), QStringLiteral("--format"), QStringLiteral("json")};
+    if (!localFile.isEmpty()) args << QStringLiteral("--local-file") << localFile;
+    QVariantMap doc;
+    /* Dry-run conflict returns non-zero with a valid JSON plan; parse stdout via QProcess when needed. */
+    runBackendJson(args, &doc);
+    if (!doc.isEmpty()) {
+        m_lastActivityResume = doc;
+        emit suiteChanged();
+        return true;
+    }
+    return false;
+}
+
+bool SynapseTouchSurfaceAdapter::resumeActivityV2(const QString &activityId,
+                                                  const QString &conflictPolicy,
+                                                  bool launch,
+                                                  const QString &localFile) {
+    if (activityId.isEmpty() || !activityId.startsWith(QStringLiteral("act-"))) {
+        setError(QStringLiteral("invalid-activity-id"));
+        return false;
+    }
+    QStringList args = {QStringLiteral("handoff"), QStringLiteral("resume"), activityId,
+                        QStringLiteral("--on-conflict"), conflictPolicy,
+                        QStringLiteral("--yes"), QStringLiteral("--format"), QStringLiteral("json")};
+    if (launch) args << QStringLiteral("--launch");
+    if (!localFile.isEmpty()) args << QStringLiteral("--local-file") << localFile;
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    m_lastActivityResume = doc;
+    setStatus(QStringLiteral("activity-resumed"));
+    emit suiteChanged();
+    refresh();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::dismissActivityV2(const QString &activityId) {
+    if (activityId.isEmpty() || !activityId.startsWith(QStringLiteral("act-"))) {
+        setError(QStringLiteral("invalid-activity-id"));
+        return false;
+    }
+    QVariantMap doc;
+    if (!runBackendJson({QStringLiteral("handoff"), QStringLiteral("dismiss-v2"), activityId,
+                         QStringLiteral("--format"), QStringLiteral("json")}, &doc)) {
+        return false;
+    }
+    setStatus(QStringLiteral("activity-dismissed"));
+    refresh();
     return true;
 }
 
