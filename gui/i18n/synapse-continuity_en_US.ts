@@ -551,5 +551,225 @@
       <source>Synapse Auxiliary Touch Screen</source>
       <translation>Synapse Auxiliary Touch Screen</translation>
     </message>
-  </context>
+    <message id="continuity.pairing.qrHeading">
+      <source>Pair with a QR Code</source>
+      <translation>Pair with a QR Code</translation>
+    </message>
+    <message id="continuity.pairing.qrHint">
+      <source>Show this code on this device and scan or paste it on the other one. Compare the six-digit code on both screens before sharing anything.</source>
+      <translation>Show this code on this device and scan or paste it on the other one. Compare the six-digit code on both screens before sharing anything.</translation>
+    </message>
+    <message id="continuity.pairing.showInvite">
+      <source>Show My Pairing Code</source>
+      <translation>Show My Pairing Code</translation>
+    </message>
+    <message id="continuity.pairing.copyInvite">
+      <source>Copy Link</source>
+      <translation>Copy Link</translation>
+    </message>
+    <message id="continuity.pairing.uriPlaceholder">
+      <source>Paste a synapse://pair link</source>
+      <translation>Paste a synapse://pair link</translation>
+    </message>
+    <message id="continuity.pairing.acceptAction">
+      <source>Pair from Link</source>
+      <translation>Pair from Link</translation>
+    </message>
+    <message id="continuity.pairing.sasLabel">
+      <source>Verification code: %1 — it must match on both devices.</source>
+      <translation>Verification code: %1 — it must match on both devices.</translation>
+    </message>
+    <message id="continuity.grants.heading">
+      <source>Permissions for %1</source>
+      <translation>Permissions for %1</translation>
+    </message>
+    <message id="continuity.grants.files">
+      <source>Receive files</source>
+      <translation>Receive files</translation>
+    </message>
+    <message id="continuity.grants.clipboard">
+      <source>Receive clipboard and messages</source>
+      <translation>Receive clipboard and messages</translation>
+    </message>
+    <message id="continuity.grants.clipboard-sync">
+      <source>Automatic clipboard sync</source>
+      <translation>Automatic clipboard sync</translation>
+    </message>
+    <message id="continuity.grants.handoff">
+      <source>Continue activities</source>
+      <translation>Continue activities</translation>
+    </message>
+    <message id="continuity.grants.input">
+      <source>Control this keyboard and pointer</source>
+      <translation>Control this keyboard and pointer</translation>
+    </message>
+    <message id="continuity.grants.media">
+      <source>Media status and controls</source>
+      <translation>Media status and controls</translation>
+    </message>
+    <message id="continuity.grants.ring">
+      <source>Ring this device</source>
+      <translation>Ring this device</translation>
+    </message>
+    <message id="continuity.grants.ai-agent">
+      <source>Local automation and AI agents</source>
+      <translation>Local automation and AI agents</translation>
+    </message>
+    <message id="continuity.grants.on">
+      <source>Allowed</source>
+      <translation>Allowed</translation>
+    </message>
+    <message id="continuity.grants.off">
+      <source>Blocked</source>
+      <translation>Blocked</translation>
+    </message>
+    <message id="continuity.grants.manage">
+      <source>Permissions</source>
+      <translation>Permissions</translation>
+    </message>
+    <message id="continuity.share.dropHint">
+      <source>Drop a file or folder here to share</source>
+      <translation>Drop a file or folder here to share</translation>
+    </message>
+    <message id="continuity.cliphist.title">
+    <source>Clipboard History</source>
+    <translation>Clipboard History</translation>
+  </message>
+  <message id="continuity.cliphist.searchPlaceholder">
+    <source>Search text, images, links, colors, or device…</source>
+    <translation>Search text, images, links, colors, or device…</translation>
+  </message>
+  <message id="continuity.cliphist.filterAll">
+    <source>All</source>
+    <translation>All</translation>
+  </message>
+  <message id="continuity.cliphist.filterImages">
+    <source>Images</source>
+    <translation>Images</translation>
+  </message>
+  <message id="continuity.cliphist.filterText">
+    <source>Text</source>
+    <translation>Text</translation>
+  </message>
+  <message id="continuity.cliphist.filterLinks">
+    <source>Links</source>
+    <translation>Links</translation>
+  </message>
+  <message id="continuity.cliphist.filterColors">
+    <source>Colors</source>
+    <translation>Colors</translation>
+  </message>
+  <message id="continuity.cliphist.filterFiles">
+    <source>Files</source>
+    <translation>Files</translation>
+  </message>
+  <message id="continuity.cliphist.filterPinned">
+    <source>Pinned</source>
+    <translation>Pinned</translation>
+  </message>
+  <message id="continuity.cliphist.empty">
+    <source>No clipboard items match the current filter.</source>
+    <translation>No clipboard items match the current filter.</translation>
+  </message>
+  <message id="continuity.cliphist.pinnedBadge">
+    <source>PIN</source>
+    <translation>PIN</translation>
+  </message>
+  <message id="continuity.cliphist.pinToggle">
+    <source>Pin / Unpin</source>
+    <translation>Pin / Unpin</translation>
+  </message>
+  <message id="continuity.cliphist.delete">
+    <source>Delete</source>
+    <translation>Delete</translation>
+  </message>
+  <message id="continuity.cliphist.previewTitle">
+    <source>Preview</source>
+    <translation>Preview</translation>
+  </message>
+  <message id="continuity.cliphist.emptyHint">
+    <source>Copy text, links, colors, or images to populate history.</source>
+    <translation>Copy text, links, colors, or images to populate history.</translation>
+  </message>
+  <message id="continuity.cliphist.paste">
+    <source>Paste</source>
+    <translation>Paste</translation>
+  </message>
+  <message id="continuity.cliphist.copyOnly">
+    <source>Copy</source>
+    <translation>Copy</translation>
+  </message>
+  <message id="continuity.cliphist.open">
+    <source>Open</source>
+    <translation>Open</translation>
+  </message>
+  <message id="continuity.cliphist.keyPaste">
+    <source>↵ Paste</source>
+    <translation>↵ Paste</translation>
+  </message>
+  <message id="continuity.cliphist.keyCopy">
+    <source>⇧↵ Copy</source>
+    <translation>⇧↵ Copy</translation>
+  </message>
+  <message id="continuity.cliphist.keyOpen">
+    <source>⌥↵ Open</source>
+    <translation>⌥↵ Open</translation>
+  </message>
+  <message id="continuity.cliphist.keyDelete">
+    <source>^D Delete</source>
+    <translation>^D Delete</translation>
+  </message>
+  <message id="continuity.cliphist.keyClear">
+    <source>⇧^D Clear</source>
+    <translation>⇧^D Clear</translation>
+  </message>
+  <message id="continuity.cliphist.keyPin">
+    <source>^P Pin</source>
+    <translation>^P Pin</translation>
+  </message>
+  <message id="continuity.cliphist.keyFilter">
+    <source>Tab Filter</source>
+    <translation>Tab Filter</translation>
+  </message>
+  <message id="continuity.cliphist.keyClose">
+    <source>Esc Close</source>
+    <translation>Esc Close</translation>
+  </message>
+  <message id="continuity.cliphist.metaDevice">
+    <source>Device</source>
+    <translation>Device</translation>
+  </message>
+  <message id="continuity.cliphist.metaSize">
+    <source>Size</source>
+    <translation>Size</translation>
+  </message>
+  <message id="continuity.cliphist.metaType">
+    <source>Type</source>
+    <translation>Type</translation>
+  </message>
+  <message id="continuity.input.topologyHeading">
+    <source>2D Screen Arrangement</source>
+    <translation>2D Screen Arrangement</translation>
+  </message>
+  <message id="continuity.input.topologyHint">
+    <source>Place peers around your local display. Pointer crossing normalizes DPI scale automatically.</source>
+    <translation>Place peers around your local display. Pointer crossing normalizes DPI scale automatically.</translation>
+  </message>
+  <message id="continuity.input.placeAction">
+    <source>Place Peer on Edge</source>
+    <translation>Place Peer on Edge</translation>
+  </message>
+  <message id="continuity.input.localHostBadge">
+    <source>THIS PC</source>
+    <translation>THIS PC</translation>
+  </message>
+  <message id="continuity.input.emergencyHotkeyLabel">
+    <source>Emergency return:</source>
+    <translation>Emergency return:</translation>
+  </message>
+  <message id="continuity.input.emergencyReturnAction">
+    <source>Emergency Return</source>
+    <translation>Emergency Return</translation>
+  </message>
+</context>
 </TS>

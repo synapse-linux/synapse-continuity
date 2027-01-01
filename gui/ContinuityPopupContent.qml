@@ -71,6 +71,30 @@ Item {
         : (Application.layoutDirection === Qt.RightToLeft)
     LayoutMirroring.childrenInherit: true
 
+    // M04 pairing projections (tolerate hosts/mocks that predate the pairing API)
+    readonly property string pairInviteUri: root.surfaceCompatible && root.surfaceAdapter.pairInviteUri
+        ? root.surfaceAdapter.pairInviteUri : ""
+    readonly property string pairInviteQr: root.surfaceCompatible && root.surfaceAdapter.pairInviteQrDataUri
+        ? root.surfaceAdapter.pairInviteQrDataUri : ""
+    readonly property string pairSas: root.surfaceCompatible && root.surfaceAdapter.lastPairSas
+        ? root.surfaceAdapter.lastPairSas : ""
+    readonly property string grantsPeerId: root.surfaceCompatible && root.surfaceAdapter.peerGrantsPeerId
+        ? root.surfaceAdapter.peerGrantsPeerId : ""
+
+    function grantScopeLabel(scope) {
+        switch (scope) {
+        case "files": return qsTrId("continuity.grants.files");
+        case "clipboard": return qsTrId("continuity.grants.clipboard");
+        case "clipboard-sync": return qsTrId("continuity.grants.clipboard-sync");
+        case "handoff": return qsTrId("continuity.grants.handoff");
+        case "input": return qsTrId("continuity.grants.input");
+        case "media": return qsTrId("continuity.grants.media");
+        case "ring": return qsTrId("continuity.grants.ring");
+        case "ai-agent": return qsTrId("continuity.grants.ai-agent");
+        default: return scope;
+        }
+    }
+
     function requestHide() {
         return root.gestureOwners.length === 0
             && (!root.surfaceCompatible || root.surfaceAdapter.requestHide() === true);
@@ -845,6 +869,42 @@ Item {
                                     }
                                 }
 
+                                // M05: Drag-and-drop file/folder target
+                                Rectangle {
+                                    id: shareDropZone
+                                    objectName: "continuityShareDropZone"
+                                    Layout.fillWidth: true
+                                    implicitHeight: 38
+                                    radius: root.pal.radius
+                                    color: shareDropArea.containsDrag ? root.pal.accentSoft : root.pal.background
+                                    border.width: 1
+                                    border.color: shareDropArea.containsDrag ? root.pal.accent : root.pal.border
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: qsTrId("continuity.share.dropHint")
+                                        color: shareDropArea.containsDrag ? root.pal.accent : root.pal.muted
+                                        font.family: root.pal.fontFamily
+                                        font.pixelSize: 11
+                                    }
+
+                                    DropArea {
+                                        id: shareDropArea
+                                        anchors.fill: parent
+                                        keys: ["text/uri-list"]
+                                        onDropped: function(drop) {
+                                            if (!root.surfaceCompatible || !drop.hasUrls || drop.urls.length === 0) {
+                                                return;
+                                            }
+                                            var raw = drop.urls[0].toString();
+                                            if (raw.indexOf("file://") === 0) {
+                                                root.surfaceAdapter.draftFilePath = decodeURIComponent(raw.substring(7));
+                                                drop.acceptProposedAction();
+                                            }
+                                        }
+                                    }
+                                }
+
                                 // Inline Themed File Browser with per-row Folder & File-Type Icons
                                 Rectangle {
                                     Layout.fillWidth: true
@@ -1147,6 +1207,165 @@ Item {
                                         Accessible.name: qsTrId("continuity.input.stopAction")
                                         onClicked: if (root.surfaceCompatible) root.surfaceAdapter.stopInputSession()
                                     }
+                                }
+                            }
+                        }
+
+                        // M08: 2D Screen Arrangement & Emergency Return
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: topoCol.implicitHeight + 28
+                            radius: root.pal.radius
+                            color: root.pal.surface
+                            border.width: 1
+                            border.color: root.pal.border
+
+                            ColumnLayout {
+                                id: topoCol
+                                anchors.fill: parent
+                                anchors.margins: 14
+                                spacing: 8
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    Text {
+                                        text: qsTrId("continuity.input.topologyHeading")
+                                        color: root.pal.text
+                                        font.family: root.pal.fontFamily
+                                        font.pixelSize: 13
+                                        font.bold: true
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+
+                                    Text {
+                                        text: qsTrId("continuity.input.emergencyHotkeyLabel")
+                                        color: root.pal.muted
+                                        font.family: root.pal.fontFamily
+                                        font.pixelSize: 11
+                                    }
+
+                                    Rectangle {
+                                        implicitWidth: hkText.implicitWidth + 12
+                                        implicitHeight: 22
+                                        radius: 4
+                                        color: root.pal.accentSoft
+                                        border.width: 1
+                                        border.color: root.pal.accent
+
+                                        Text {
+                                            id: hkText
+                                            anchors.centerIn: parent
+                                            text: root.surfaceCompatible ? root.surfaceAdapter.inputEmergencyHotkey : "Ctrl+Alt+Shift+Escape"
+                                            color: root.pal.accent
+                                            font.family: root.pal.fontFamily
+                                            font.pixelSize: 10
+                                            font.bold: true
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    text: qsTrId("continuity.input.topologyHint")
+                                    color: root.pal.muted
+                                    font.family: root.pal.fontFamily
+                                    font.pixelSize: 11
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 110
+                                    radius: Math.max(4, root.pal.radius - 2)
+                                    color: root.pal.background
+                                    border.width: 1
+                                    border.color: root.pal.border
+                                    clip: true
+
+                                    RowLayout {
+                                        anchors.centerIn: parent
+                                        spacing: 8
+
+                                        Repeater {
+                                            model: root.surfaceCompatible ? root.surfaceAdapter.inputTopologyDevices : []
+                                            delegate: Rectangle {
+                                                id: topoCard
+                                                required property var modelData
+                                                Layout.preferredWidth: 140
+                                                Layout.preferredHeight: 68
+                                                radius: Math.max(4, root.pal.radius - 2)
+                                                color: topoCard.modelData.isLocal ? root.pal.accentSoft : root.pal.surface
+                                                border.width: topoCard.modelData.isLocal ? 2 : 1
+                                                border.color: topoCard.modelData.isLocal ? root.pal.accent : root.pal.border
+
+                                                ColumnLayout {
+                                                    anchors.fill: parent
+                                                    anchors.margins: 8
+                                                    spacing: 2
+
+                                                    Text {
+                                                        visible: Boolean(topoCard.modelData.isLocal)
+                                                        text: qsTrId("continuity.input.localHostBadge")
+                                                        color: root.pal.accent
+                                                        font.family: root.pal.fontFamily
+                                                        font.pixelSize: 9
+                                                        font.bold: true
+                                                    }
+
+                                                    Text {
+                                                        Layout.fillWidth: true
+                                                        elide: Text.ElideRight
+                                                        text: topoCard.modelData.label || topoCard.modelData.peerId || ""
+                                                        color: root.pal.text
+                                                        font.family: root.pal.fontFamily
+                                                        font.pixelSize: 11
+                                                        font.bold: true
+                                                    }
+
+                                                    Text {
+                                                        text: topoCard.modelData.width + "×" + topoCard.modelData.height + " · " + topoCard.modelData.dpiScale + "x"
+                                                        color: root.pal.muted
+                                                        font.family: root.pal.fontFamily
+                                                        font.pixelSize: 9
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    ContinuityButton {
+                                        theme: root.pal
+                                        enabled: root.hasTargetDevice
+                                        text: qsTrId("continuity.input.placeAction")
+                                        Accessible.name: qsTrId("continuity.input.placeAction")
+                                        onClicked: {
+                                            if (root.surfaceCompatible) {
+                                                root.surfaceAdapter.placeInputPeer(
+                                                    root.surfaceAdapter.selectedPeerId,
+                                                    root.surfaceAdapter.selectedInputEdge,
+                                                    root.surfaceAdapter.selectedPeerName);
+                                            }
+                                        }
+                                    }
+
+                                    ContinuityButton {
+                                        theme: root.pal
+                                        danger: true
+                                        visible: root.surfaceCompatible && root.surfaceAdapter.inputSessionActive
+                                        text: qsTrId("continuity.input.emergencyReturnAction")
+                                        Accessible.name: qsTrId("continuity.input.emergencyReturnAction")
+                                        onClicked: if (root.surfaceCompatible) root.surfaceAdapter.triggerEmergencyInputReturn()
+                                    }
+
+                                    Item { Layout.fillWidth: true }
                                 }
                             }
                         }
@@ -2148,6 +2367,18 @@ Item {
 
                                             ContinuityButton {
                                                 theme: root.pal
+                                                visible: Boolean(peerRowCard.modelData.verified)
+                                                text: qsTrId("continuity.grants.manage")
+                                                Accessible.name: qsTrId("continuity.grants.manage")
+                                                onClicked: {
+                                                    if (root.surfaceCompatible) {
+                                                        root.surfaceAdapter.refreshPeerGrants(peerRowCard.modelData.peerId);
+                                                    }
+                                                }
+                                            }
+
+                                            ContinuityButton {
+                                                theme: root.pal
                                                 danger: true
                                                 visible: Boolean(peerRowCard.modelData.verified)
                                                 text: qsTrId("continuity.devices.revokeAction")
@@ -2250,6 +2481,171 @@ Item {
                                                     root.surfaceAdapter.draftPairPubkey,
                                                     root.surfaceAdapter.draftPairLabel);
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // D. M04: Pair with a QR code / link, SAS confirmation and per-peer permissions
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: qrPairCol.implicitHeight + 24
+                            radius: root.pal.radius
+                            color: root.pal.surface
+                            border.color: root.pal.border
+                            border.width: 1
+
+                            ColumnLayout {
+                                id: qrPairCol
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                spacing: 8
+
+                                Text {
+                                    text: qsTrId("continuity.pairing.qrHeading")
+                                    color: root.pal.text
+                                    font.family: root.pal.fontFamily
+                                    font.pixelSize: 14
+                                    font.bold: true
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    text: qsTrId("continuity.pairing.qrHint")
+                                    color: root.pal.muted
+                                    font.family: root.pal.fontFamily
+                                    font.pixelSize: 11
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    ContinuityButton {
+                                        theme: root.pal
+                                        emphasized: true
+                                        enabled: root.surfaceCompatible
+                                        text: qsTrId("continuity.pairing.showInvite")
+                                        Accessible.name: qsTrId("continuity.pairing.showInvite")
+                                        onClicked: if (root.surfaceCompatible) root.surfaceAdapter.createPairInvite("", 0, "")
+                                    }
+
+                                    ContinuityButton {
+                                        theme: root.pal
+                                        visible: root.pairInviteUri.length > 0
+                                        text: qsTrId("continuity.pairing.copyInvite")
+                                        Accessible.name: qsTrId("continuity.pairing.copyInvite")
+                                        onClicked: {
+                                            inviteUriField.selectAll();
+                                            inviteUriField.copy();
+                                            inviteUriField.deselect();
+                                        }
+                                    }
+                                }
+
+                                Image {
+                                    id: inviteQr
+                                    Layout.alignment: Qt.AlignHCenter
+                                    Layout.preferredWidth: 196
+                                    Layout.preferredHeight: 196
+                                    visible: root.pairInviteQr.length > 0
+                                    source: root.pairInviteQr
+                                    sourceSize.width: 392
+                                    sourceSize.height: 392
+                                    smooth: false
+                                    fillMode: Image.PreserveAspectFit
+                                    Accessible.role: Accessible.Graphic
+                                    Accessible.name: qsTrId("continuity.pairing.qrHeading")
+                                }
+
+                                ContinuityTextField {
+                                    id: inviteUriField
+                                    Layout.fillWidth: true
+                                    theme: root.pal
+                                    visible: root.pairInviteUri.length > 0
+                                    readOnly: true
+                                    text: root.pairInviteUri
+                                    Accessible.name: qsTrId("continuity.pairing.copyInvite")
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    ContinuityTextField {
+                                        id: acceptUriField
+                                        Layout.fillWidth: true
+                                        theme: root.pal
+                                        placeholderText: qsTrId("continuity.pairing.uriPlaceholder")
+                                        Accessible.name: qsTrId("continuity.pairing.uriPlaceholder")
+                                    }
+
+                                    ContinuityButton {
+                                        theme: root.pal
+                                        emphasized: true
+                                        enabled: root.surfaceCompatible && acceptUriField.text.length > 0
+                                        text: qsTrId("continuity.pairing.acceptAction")
+                                        Accessible.name: qsTrId("continuity.pairing.acceptAction")
+                                        onClicked: {
+                                            if (root.surfaceCompatible
+                                                    && root.surfaceAdapter.acceptPairUri(acceptUriField.text, "")) {
+                                                acceptUriField.text = "";
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    visible: root.pairSas.length > 0
+                                    text: qsTrId("continuity.pairing.sasLabel").arg(root.pairSas)
+                                    color: root.pal.accent
+                                    font.family: root.pal.fontFamily
+                                    font.pixelSize: 13
+                                    font.bold: true
+                                }
+
+                                Text {
+                                    visible: root.grantsPeerId.length > 0
+                                    text: qsTrId("continuity.grants.heading").arg(root.grantsPeerId)
+                                    color: root.pal.text
+                                    font.family: root.pal.fontFamily
+                                    font.pixelSize: 13
+                                    font.bold: true
+                                }
+
+                                Repeater {
+                                    model: root.grantsPeerId.length > 0
+                                        ? ["files", "clipboard", "handoff", "media", "ring", "clipboard-sync", "input", "ai-agent"]
+                                        : []
+
+                                    delegate: RowLayout {
+                                        id: grantRow
+                                        required property string modelData
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                            text: root.grantScopeLabel(grantRow.modelData)
+                                            color: root.pal.text
+                                            font.family: root.pal.fontFamily
+                                            font.pixelSize: 12
+                                        }
+
+                                        ContinuityButton {
+                                            readonly property var grantEntry: root.surfaceAdapter.peerGrants ? root.surfaceAdapter.peerGrants[grantRow.modelData] : undefined
+                                            readonly property bool grantOn: Boolean(grantEntry && grantEntry.effective)
+                                            theme: root.pal
+                                            emphasized: grantOn
+                                            text: grantOn ? qsTrId("continuity.grants.on") : qsTrId("continuity.grants.off")
+                                            Accessible.name: root.grantScopeLabel(grantRow.modelData)
+                                            onClicked: root.surfaceAdapter.setPeerGrant(
+                                                root.grantsPeerId, grantRow.modelData, !grantOn, 0)
                                         }
                                     }
                                 }

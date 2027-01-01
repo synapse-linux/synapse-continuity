@@ -1191,6 +1191,14 @@ int continuity_ring_disarm(const char *state_dir) {
     return save_ring_store(state_dir, &store);
 }
 
+bool continuity_ring_is_armed(const char *state_dir, uint64_t now_epoch) {
+    if (!state_dir) return false;
+    ring_store_data store;
+    if (load_ring_store(state_dir, &store) != 0) return false;
+    uint64_t now = now_epoch > 0U ? now_epoch : (uint64_t)time(NULL);
+    return store.armed && store.armed_until > now;
+}
+
 int continuity_ring_print_status(const char *state_dir, uint64_t now_epoch, output_format format) {
     ring_store_data store;
     if (load_ring_store(state_dir, &store) != 0) return -1;

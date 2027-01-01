@@ -2,6 +2,14 @@
 #define _GNU_SOURCE
 
 #include "continuity_internal.h"
+#include "capability_registry.h"
+#include "pairing_grants.h"
+#include "input_topology_v2.h"
+#include "agent_automation_v1.h"
+#include "clipboard_sync_v2.h"
+#include "synapse/continuity_handoff_sdk.h"
+#include "file_stream_v2.h"
+#include <dirent.h>
 #include "input_capture_ei.h"
 #include "input_capture_portal.h"
 #include "input_lease.h"
@@ -22,12 +30,519 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <signal.h>
 #include <poll.h>
+#include <sys/syscall.h>
+#ifdef __linux__
+#include <linux/memfd.h>
+#endif
+
+static int cli_dispatch_command(int argc, char **argv);
+static bool parse_u64_strict(const char *s, uint64_t *out);
+
+static const char *opt_value_after(int argc, char **argv, int start, const char *key) {
+    for (int i = start; i + 1 < argc; ++i) {
+        if (strcmp(argv[i], key) == 0) return argv[i + 1];
+    }
+    return NULL;
+}
+
+static bool opt_known_only(int argc, char **argv, int start, const char *const *keys, size_t nkeys) {
+    for (int i = start; i < argc; ++i) {
+        bool ok = false;
+        for (size_t k = 0; k < nkeys; ++k) {
+            if (strcmp(argv[i], keys[k]) == 0 && i + 1 < argc) {
+                ok = true;
+                ++i;
+                break;
+            }
+        }
+        if (!ok) return false;
+    }
+    return true;
+}
+
+/* M04: `trust invite` emits a pairing URI (+ optional QR); `trust accept-uri` imports
+ * one after local confirmation, records default capability grants and prints the SAS. */
+static int run_trust_invite_or_accept(const char *state_dir, const char *sub,
+                                      int argc, char **argv, output_format fmt) {
+    continuity_identity_key local_id;
+    if (continuity_trust_load_or_create_identity(state_dir, &local_id) != 0) {
+        fputs("synapse-continuity: identity unavailable\n", stderr);
+        return 2;
+    }
+    if (strcmp(sub, "invite") == 0) {
+        static const char *const keys[] = {"--host", "--port", "--label", "--qr", "--format"};
+        if (!opt_known_only(argc, argv, 3, keys, sizeof(keys) / sizeof(keys[0]))) {
+            continuity_trust_wipe_identity(&local_id);
+            fputs("synapse-continuity: invalid trust invite arguments\n", stderr);
+            return 2;
+        }
+        const char *host = opt_value_after(argc, argv, 3, "--host");
+        const char *port_s = opt_value_after(argc, argv, 3, "--port");
+        const char *label = opt_value_after(argc, argv, 3, "--label");
+        const char *qr = opt_value_after(argc, argv, 3, "--qr");
+        uint64_t port = 0U;
+        if (port_s && (!parse_u64_strict(port_s, &port) || port == 0U || port > 65535U)) {
+            continuity_trust_wipe_identity(&local_id);
+            fputs("synapse-continuity: invalid --port\n", stderr);
+            return 2;
+        }
+        if (qr && strcmp(qr, "svg") != 0 && strcmp(qr, "utf8") != 0 && strcmp(qr, "none") != 0) {
+            continuity_trust_wipe_identity(&local_id);
+            fputs("synapse-continuity: --qr accepts svg|utf8|none\n", stderr);
+            return 2;
+        }
+        char uri[CONTINUITY_PAIR_URI_MAX];
+        int brc = continuity_pair_uri_build(local_id.peer_id, local_id.pub, host, (uint16_t)port,
+                                            label, uri, sizeof(uri));
+        char fingerprint[CONTINUITY_FINGERPRINT_LEN];
+        snprintf(fingerprint, sizeof(fingerprint), "%s", local_id.fingerprint);
+        char peer_id[64];
+        snprintf(peer_id, sizeof(peer_id), "%s", local_id.peer_id);
+        continuity_trust_wipe_identity(&local_id);
+        if (brc != 0) {
+            fputs("synapse-continuity: invite build failed\n", stderr);
+            return 2;
+        }
+        uint8_t modules[CONTINUITY_QR_MAX_SIZE * CONTINUITY_QR_MAX_SIZE];
+        int dim = continuity_qr_encode_bytes((const uint8_t *)uri, strlen(uri), modules);
+        if (fmt == OUTPUT_TEXT) {
+            printf("pairing invite for %s (%s)\n%s\n", peer_id, fingerprint, uri);
+            if (dim > 0 && (!qr || strcmp(qr, "none") != 0)) (void)continuity_qr_render_utf8(modules, dim, stdout);
+            return 0;
+        }
+        fputs("{\"schema\":\"" CONTINUITY_PAIR_URI_SCHEMA "\",\"peerId\":", stdout);
+        synapse_json_string(stdout, peer_id);
+        fputs(",\"fingerprint\":", stdout);
+        synapse_json_string(stdout, fingerprint);
+        fputs(",\"uri\":", stdout);
+        synapse_json_string(stdout, uri);
+        printf(",\"qrModules\":%d", dim > 0 ? dim : 0);
+        if (qr && strcmp(qr, "svg") == 0 && dim > 0) {
+            static char svg[96 * 1024];
+            if (continuity_qr_render_svg(modules, dim, svg, sizeof(svg)) == 0) {
+                fputs(",\"qrSvg\":", stdout);
+                synapse_json_string(stdout, svg);
+            }
+        }
+        fputs("}\n", stdout);
+        return 0;
+    }
+
+    static const char *const akeys[] = {"--uri", "--label", "--format"};
+    const char *uri = opt_value_after(argc, argv, 3, "--uri");
+    const char *label_override = opt_value_after(argc, argv, 3, "--label");
+    if (!uri || !opt_known_only(argc, argv, 3, akeys, sizeof(akeys) / sizeof(akeys[0]))) {
+        continuity_trust_wipe_identity(&local_id);
+        fputs("synapse-continuity: trust accept-uri requires --uri <synapse://pair/v1?...>\n", stderr);
+        return 2;
+    }
+    continuity_pair_invite inv;
+    char reason[64] = {0};
+    if (continuity_pair_uri_parse(uri, local_id.peer_id, &inv, reason, sizeof(reason)) != 0 ||
+        !continuity_peer_id_valid(inv.peer_id)) {
+        continuity_trust_wipe_identity(&local_id);
+        if (fmt == OUTPUT_JSON) {
+            printf("{\"schema\":\"synapse.continuity.trust-mutation/v1\",\"action\":\"accept-uri\","
+                   "\"status\":\"rejected\",\"reason\":\"%s\"}\n", reason[0] ? reason : "invalid-uri");
+        } else {
+            fprintf(stderr, "synapse-continuity: pairing URI rejected: %s\n", reason[0] ? reason : "invalid-uri");
+        }
+        return 2;
+    }
+    continuity_trusted_peer added;
+    char sas[CONTINUITY_SAS_LEN];
+    const char *lbl = label_override ? label_override : inv.label;
+    if (continuity_trust_peer_add(state_dir, inv.peer_id, inv.pub_hex, lbl, &added) != 0 ||
+        !continuity_trust_compute_sas(local_id.peer_id, local_id.pub, added.peer_id, added.pub, sas)) {
+        continuity_trust_wipe_identity(&local_id);
+        fputs("synapse-continuity: trust accept-uri rejected\n", stderr);
+        return 2;
+    }
+    continuity_trust_wipe_identity(&local_id);
+    (void)continuity_grants_init_peer_defaults(state_dir, added.peer_id, (uint64_t)time(NULL));
+    if (fmt == OUTPUT_TEXT) {
+        printf("trusted %s (%s) sas=%s endpoint=%s:%u\n", added.peer_id, added.fingerprint, sas,
+               inv.host[0] ? inv.host : "-", (unsigned)inv.port);
+        return 0;
+    }
+    fputs("{\"schema\":\"synapse.continuity.trust-mutation/v1\",\"action\":\"accept-uri\","
+          "\"status\":\"trusted\",\"peerId\":", stdout);
+    synapse_json_string(stdout, added.peer_id);
+    fputs(",\"fingerprint\":", stdout);
+    synapse_json_string(stdout, added.fingerprint);
+    fputs(",\"sas\":", stdout);
+    synapse_json_string(stdout, sas);
+    fputs(",\"host\":", stdout);
+    synapse_json_string(stdout, inv.host);
+    printf(",\"port\":%u}\n", (unsigned)inv.port);
+    return 0;
+}
+
+/* M04: `grants list [--peer id]`, `grants set --peer id --scope s --allow|--deny [--ttl sec]`,
+ * `grants revoke --peer id`. */
+static int run_grants_cli(int argc, char **argv) {
+    char state_dir[SYNAPSE_PATH_MAX];
+    if (continuity_trust_state_dir(state_dir, sizeof(state_dir)) != 0) {
+        fputs("synapse-continuity: state dir failed\n", stderr);
+        return 2;
+    }
+    const char *sub = argc >= 3 ? argv[2] : "list";
+    output_format fmt = OUTPUT_TEXT;
+    const char *peer = NULL, *scope_s = NULL, *ttl_s = NULL;
+    int decision = -1;
+    for (int i = 3; i < argc; ++i) {
+        if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
+            const char *f = argv[++i];
+            if (strcmp(f, "json") == 0) fmt = OUTPUT_JSON;
+            else if (strcmp(f, "text") != 0) return 2;
+        } else if (strcmp(argv[i], "--peer") == 0 && i + 1 < argc) peer = argv[++i];
+        else if (strcmp(argv[i], "--scope") == 0 && i + 1 < argc) scope_s = argv[++i];
+        else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc) ttl_s = argv[++i];
+        else if (strcmp(argv[i], "--allow") == 0) decision = 1;
+        else if (strcmp(argv[i], "--deny") == 0) decision = 0;
+        else {
+            fputs("synapse-continuity: invalid grants arguments\n", stderr);
+            return 2;
+        }
+    }
+    uint64_t now = (uint64_t)time(NULL);
+    if (strcmp(sub, "list") == 0) {
+        continuity_grants_store store;
+        if (continuity_grants_load(state_dir, &store) != 0) {
+            fputs("synapse-continuity: grants store corrupt\n", stderr);
+            return 2;
+        }
+        return (fmt == OUTPUT_JSON ? continuity_grants_write_json(stdout, &store, peer, now)
+                                   : continuity_grants_write_text(stdout, &store, peer, now)) == 0 ? 0 : 2;
+    }
+    if (!peer || !continuity_peer_id_valid(peer)) {
+        fputs("synapse-continuity: grants requires a valid --peer\n", stderr);
+        return 2;
+    }
+    if (strcmp(sub, "set") == 0) {
+        continuity_grant_scope scope;
+        uint64_t ttl = 0U;
+        if (!scope_s || !continuity_grant_scope_parse(scope_s, &scope) || decision < 0 ||
+            (ttl_s && (!parse_u64_strict(ttl_s, &ttl) || ttl > 31536000ULL))) {
+            fputs("synapse-continuity: grants set requires --scope <name> --allow|--deny [--ttl sec]\n", stderr);
+            return 2;
+        }
+        if (continuity_grants_set(state_dir, peer, scope, decision == 1, ttl, now) != 0) {
+            fputs("synapse-continuity: grants set failed\n", stderr);
+            return 2;
+        }
+    } else if (strcmp(sub, "revoke") == 0) {
+        if (continuity_grants_revoke_all(state_dir, peer, now) != 0) {
+            fputs("synapse-continuity: grants revoke failed\n", stderr);
+            return 2;
+        }
+    } else {
+        fputs("synapse-continuity: unknown grants subcommand\n", stderr);
+        return 2;
+    }
+    continuity_grants_store store;
+    if (continuity_grants_load(state_dir, &store) != 0) return 2;
+    return (fmt == OUTPUT_JSON ? continuity_grants_write_json(stdout, &store, peer, now)
+                               : continuity_grants_write_text(stdout, &store, peer, now)) == 0 ? 0 : 2;
+}
+
+static uint64_t now_epoch_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0 && ts.tv_sec > 0) {
+        return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+    }
+    return (uint64_t)time(NULL) * 1000ULL;
+}
+
+static int run_capabilities_v2_cli(const char *selected_peer, output_format format) {
+    continuity_inventory inv;
+    continuity_inventory_probe(&inv);
+
+    bool clip_ready = false, input_ready = false;
+    for (size_t i = 0; i < inv.provider_count; ++i) {
+        if (strcmp(inv.providers[i].id, "clipboard-wayland") == 0 && inv.providers[i].ready)
+            clip_ready = true;
+        if (strcmp(inv.providers[i].id, "deskflow") == 0 && inv.providers[i].installed)
+            input_ready = true;
+    }
+#ifdef __linux__
+    /* Native libei + XDG portal support is compiled into this binary */
+    input_ready = true;
+#endif
+    bool media_ready = (getenv("DBUS_SESSION_BUS_ADDRESS") != NULL);
+
+    char sdir[SYNAPSE_PATH_MAX] = {0};
+    bool has_id = false;
+    size_t trusted_count = 0U;
+    bool sel_trusted = false;
+    char sel_os[64] = {0};
+    bool touch_cfg = false;
+    bool touch_lease = false;
+    bool ring_armed = false;
+
+    if (continuity_trust_state_dir(sdir, sizeof(sdir)) == 0) {
+        continuity_identity_key idk;
+        if (continuity_trust_load_or_create_identity(sdir, &idk) == 0) {
+            has_id = true;
+            continuity_trust_wipe_identity(&idk);
+        }
+        continuity_trust_store store;
+        if (continuity_trust_store_load(sdir, &store) == 0) {
+            for (size_t i = 0; i < store.count; ++i) {
+                if (!store.peers[i].revoked) {
+                    ++trusted_count;
+                    if (selected_peer && selected_peer[0] &&
+                        strcmp(store.peers[i].peer_id, selected_peer) == 0) {
+                        sel_trusted = true;
+                    }
+                }
+            }
+        }
+        continuity_touch_display tds;
+        if (continuity_touch_display_load(sdir, &tds) == 0) {
+            touch_cfg = tds.configured;
+            touch_lease = (tds.lease_expires_at > (uint64_t)time(NULL)) &&
+                          (tds.pointer_enabled || tds.keyboard_enabled);
+        }
+        ring_armed = continuity_ring_is_armed(sdir, (uint64_t)time(NULL));
+    }
+    char spath[SYNAPSE_PATH_MAX] = {0};
+    if (selected_peer && selected_peer[0] && continuity_state_path(spath, sizeof(spath)) == 0) {
+        continuity_state st;
+        if (continuity_state_load_or_init(&st, spath) == 0) {
+            for (size_t i = 0; i < st.peer_status_count; ++i) {
+                if (strcmp(st.peer_status[i].peer, selected_peer) == 0) {
+                    snprintf(sel_os, sizeof(sel_os), "%s", st.peer_status[i].os);
+                    break;
+                }
+            }
+        }
+    }
+
+    continuity_capability_probe probe = {
+        .platform_id = "linux-synapse",
+        .has_crypto_identity = has_id,
+        .trusted_peer_count = trusted_count,
+        .clipboard_ready = clip_ready,
+        .input_ready = input_ready,
+        .media_ready = media_ready,
+        .touch_display_configured = touch_cfg,
+        .ring_armed = ring_armed,
+        .input_session_active = false,
+        .touch_lease_active = touch_lease,
+        .clipboard_sync_active = false,
+        .selected_peer_id = selected_peer,
+        .selected_peer_trusted = sel_trusted,
+        .selected_peer_os = sel_os,
+    };
+    continuity_capability_entry entries[CONTINUITY_REGISTRY_COUNT];
+    size_t n = continuity_capability_registry_evaluate(&probe, entries);
+    if (format == OUTPUT_TEXT) {
+        return continuity_capability_registry_write_text(stdout, &probe, entries, n) == 0 ? 0 : 2;
+    }
+    return continuity_capability_registry_write_json(stdout, &probe, entries, n) == 0 ? 0 : 2;
+}
+
+static char *capture_inproc_json(int cap_fd, int sub_argc, char **sub_argv) {
+    fflush(stdout);
+    int saved_out = dup(STDOUT_FILENO);
+    int saved_err = dup(STDERR_FILENO);
+    if (saved_out < 0) {
+        if (saved_err >= 0) close(saved_err);
+        return NULL;
+    }
+    int devnull = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    if (ftruncate(cap_fd, 0) < 0 || lseek(cap_fd, 0, SEEK_SET) < 0) {
+        if (devnull >= 0) close(devnull);
+        close(saved_out);
+        if (saved_err >= 0) close(saved_err);
+        return NULL;
+    }
+
+    if (dup2(cap_fd, STDOUT_FILENO) < 0) {
+        if (devnull >= 0) close(devnull);
+        close(saved_out);
+        if (saved_err >= 0) close(saved_err);
+        return NULL;
+    }
+    if (devnull >= 0 && saved_err >= 0) {
+        (void)dup2(devnull, STDERR_FILENO);
+    }
+
+    int rc = cli_dispatch_command(sub_argc, sub_argv);
+    fflush(stdout);
+    fflush(stderr);
+
+    (void)dup2(saved_out, STDOUT_FILENO);
+    close(saved_out);
+    if (saved_err >= 0) {
+        (void)dup2(saved_err, STDERR_FILENO);
+        close(saved_err);
+    }
+    if (devnull >= 0) close(devnull);
+
+    if (rc != 0) return NULL;
+    off_t sz = lseek(cap_fd, 0, SEEK_END);
+    if (sz <= 0 || sz > 256 * 1024) return NULL;
+    (void)lseek(cap_fd, 0, SEEK_SET);
+    char *buf = malloc((size_t)sz + 1U);
+    if (!buf) return NULL;
+    ssize_t got = read(cap_fd, buf, (size_t)sz);
+    if (got <= 0) {
+        free(buf);
+        return NULL;
+    }
+    while (got > 0 && (buf[got - 1] == '\n' || buf[got - 1] == '\r' || buf[got - 1] == ' ')) {
+        --got;
+    }
+    buf[got] = '\0';
+    if (got < 2 || buf[0] != '{') {
+        free(buf);
+        return NULL;
+    }
+    return buf;
+}
+
+static void emit_snapshot_field(FILE *out, int cap_fd, const char *key,
+                                int sub_argc, char **sub_argv, bool comma_before) {
+    if (comma_before) fputc(',', out);
+    synapse_json_string(out, key);
+    fputc(':', out);
+    char *raw = capture_inproc_json(cap_fd, sub_argc, sub_argv);
+    if (raw) {
+        fputs(raw, out);
+        free(raw);
+    } else {
+        fputs("null", out);
+    }
+}
+
+static int emit_aggregated_snapshot_json(uint64_t seq, const char *proc_name,
+                                         const char *win_title, const char *sel_peer) {
+    int cap_fd = (int)syscall(SYS_memfd_create, "synapse-snap-cap", MFD_CLOEXEC);
+    if (cap_fd < 0) return 2;
+
+    printf("{\"schema\":\"synapse.continuity.snapshot/v1\",\"seq\":%llu,\"generatedAtMs\":%llu,",
+           (unsigned long long)seq, (unsigned long long)now_epoch_ms());
+
+    char *a_disp[] = {"synapse-continuity", "display", "status", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "display", 5, a_disp, false);
+
+    char *a_dash[] = {"synapse-continuity", "display", "dashboard", "list", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "dashboards", 6, a_dash, true);
+
+    char *a_res[11];
+    int n_res = 0;
+    a_res[n_res++] = "synapse-continuity";
+    a_res[n_res++] = "display";
+    a_res[n_res++] = "dashboard";
+    a_res[n_res++] = "resolve";
+    if (proc_name && proc_name[0]) { a_res[n_res++] = "--process"; a_res[n_res++] = (char *)proc_name; }
+    if (win_title && win_title[0]) { a_res[n_res++] = "--title"; a_res[n_res++] = (char *)win_title; }
+    a_res[n_res++] = "--format";
+    a_res[n_res++] = "json";
+    a_res[n_res] = NULL;
+    emit_snapshot_field(stdout, cap_fd, "dashboardResolve", n_res, a_res, true);
+
+    char *a_id[] = {"synapse-continuity", "identity", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "identity", 4, a_id, true);
+
+    char *a_dev[] = {"synapse-continuity", "device", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "device", 4, a_dev, true);
+
+    char *a_prov[] = {"synapse-continuity", "providers", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "providers", 4, a_prov, true);
+
+    char *a_tr[] = {"synapse-continuity", "trust", "list", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "trust", 5, a_tr, true);
+
+    char *a_ps[] = {"synapse-continuity", "peers", "status", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "peersStatus", 5, a_ps, true);
+
+    char *a_pend[] = {"synapse-continuity", "transfer", "pending", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "transfers", 5, a_pend, true);
+
+    char *a_msg[] = {"synapse-continuity", "messages", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "messages", 4, a_msg, true);
+
+    char *a_ho[] = {"synapse-continuity", "handoff", "list", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "handoffs", 5, a_ho, true);
+
+    char *a_act[] = {"synapse-continuity", "handoff", "activities", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "activitiesV2", 5, a_act, true);
+
+    char *a_fst[] = {"synapse-continuity", "file", "streams", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "fileStreamsV2", 5, a_fst, true);
+
+    char *a_pm[] = {"synapse-continuity", "peers", "media", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "peerMedia", 5, a_pm, true);
+
+    char *a_rs[] = {"synapse-continuity", "ring", "status", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "ringStatus", 5, a_rs, true);
+
+    char *a_rl[] = {"synapse-continuity", "ring", "list", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "rings", 5, a_rl, true);
+
+    char *a_lm[] = {"synapse-continuity", "media", "players", "--format", "json", NULL};
+    emit_snapshot_field(stdout, cap_fd, "localMedia", 5, a_lm, true);
+
+    char *a_cap[8];
+    int n_cap = 0;
+    a_cap[n_cap++] = "synapse-continuity";
+    a_cap[n_cap++] = "capabilities";
+    a_cap[n_cap++] = "registry";
+    if (sel_peer && sel_peer[0]) { a_cap[n_cap++] = "--peer"; a_cap[n_cap++] = (char *)sel_peer; }
+    a_cap[n_cap++] = "--format";
+    a_cap[n_cap++] = "json";
+    a_cap[n_cap] = NULL;
+    emit_snapshot_field(stdout, cap_fd, "capabilityRegistry", n_cap, a_cap, true);
+
+    fputs("}\n", stdout);
+    fflush(stdout);
+    close(cap_fd);
+    return 0;
+}
+
+static uint64_t hash_state_dir_files(void) {
+    static const char *const files[] = {
+        "state.json",
+        "trusted-peers.json",
+        "activity-handoffs.json",
+        "activity-handoffs-v2.json",
+        "activity-handlers.json",
+        "file-streams-v2.json",
+        "find-ring.json",
+        "peer-media.json",
+        "touch-display.json",
+        "endpoints.json",
+    };
+    char sdir[SYNAPSE_PATH_MAX] = {0};
+    if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0) return 0ULL;
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+        char p[SYNAPSE_PATH_MAX];
+        if (snprintf(p, sizeof(p), "%s/%s", sdir, files[i]) >= (int)sizeof(p)) continue;
+        struct stat st;
+        uint64_t v1 = 0ULL, v2 = 0ULL, v3 = 0ULL;
+        if (stat(p, &st) == 0) {
+            v1 = (uint64_t)st.st_size;
+            v2 = (uint64_t)st.st_mtim.tv_sec;
+            v3 = (uint64_t)st.st_mtim.tv_nsec;
+        }
+        h ^= v1 + (i + 1U); h *= 1099511628211ULL;
+        h ^= v2; h *= 1099511628211ULL;
+        h ^= v3; h *= 1099511628211ULL;
+    }
+    return h;
+}
 
 #define CLI_MIME_DEFAULT "text/plain;charset=utf-8"
 
@@ -499,9 +1014,43 @@ static int input_share_session_loop(
     return 0;
 }
 
+static int connect_direct_tcp_endpoint(const char *host, uint16_t port, int *fd_out) {
+    if (!host || !host[0] || port == 0U || !fd_out) return -1;
+    struct sockaddr_in v4;
+    struct sockaddr_in6 v6;
+    memset(&v4, 0, sizeof(v4));
+    memset(&v6, 0, sizeof(v6));
+    int fd = -1;
+    if (inet_pton(AF_INET, host, &v4.sin_addr) == 1) {
+        v4.sin_family = AF_INET;
+        v4.sin_port = htons(port);
+        fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0 || connect(fd, (struct sockaddr *)&v4, sizeof(v4)) != 0) {
+            if (fd >= 0) close(fd);
+            return -1;
+        }
+        *fd_out = fd;
+        return 0;
+    }
+    if (inet_pton(AF_INET6, host, &v6.sin6_addr) == 1) {
+        v6.sin6_family = AF_INET6;
+        v6.sin6_port = htons(port);
+        fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0 || connect(fd, (struct sockaddr *)&v6, sizeof(v6)) != 0) {
+            if (fd >= 0) close(fd);
+            return -1;
+        }
+        *fd_out = fd;
+        return 0;
+    }
+    return -1;
+}
+
 static int input_share_run(const char *selected_peer_id,
                            continuity_input_capture_edge edge,
-                           uint32_t lease_ms, output_format format) {
+                           uint32_t lease_ms, output_format format,
+                           const char *explicit_host, uint16_t explicit_port,
+                           bool require_crypto) {
     if (!continuity_peer_id_valid(selected_peer_id)) {
         fputs("synapse-continuity: invalid selected peer ID\n", stderr);
         return 2;
@@ -524,7 +1073,8 @@ static int input_share_run(const char *selected_peer_id,
     bool ready_announced = false;
     const char *reason = "setup-failed";
 
-    if (input_share_peer_preflight(selected_peer_id) != 0) {
+    if (!(explicit_host && explicit_host[0] && explicit_port > 0U) &&
+        input_share_peer_preflight(selected_peer_id) != 0) {
         fputs("synapse-continuity: selected peer is not currently discoverable or addressable\n", stderr);
         return 2;
     }
@@ -576,7 +1126,15 @@ static int input_share_run(const char *selected_peer_id,
     }
 
     char connect_reason[64] = {0};
-    if (continuity_native_connect_to_peer(selected_peer_id, &peer_fd,
+    if (explicit_host && explicit_host[0] && explicit_port > 0U) {
+        if (connect_direct_tcp_endpoint(explicit_host, explicit_port, &peer_fd) != 0) {
+            snprintf(connect_reason, sizeof(connect_reason), "direct-connect-failed");
+            fprintf(stderr, "synapse-continuity: cannot connect to %s:%u (%s)\n",
+                    explicit_host, (unsigned)explicit_port, connect_reason);
+            reason = "peer-unreachable";
+            goto cleanup;
+        }
+    } else if (continuity_native_connect_to_peer(selected_peer_id, &peer_fd,
             NULL, 0, NULL, connect_reason, sizeof(connect_reason)) != 0) {
         fprintf(stderr, "synapse-continuity: cannot connect to selected peer (%s)\n",
                 connect_reason[0] ? connect_reason : "connect-failed");
@@ -599,7 +1157,23 @@ static int input_share_run(const char *selected_peer_id,
     }
 
     char declared_peer_id[CONTINUITY_PEER_ID_LEN] = {0};
-    if (continuity_native_input_handshake_client(
+    if (require_crypto) {
+        char sdir[SYNAPSE_PATH_MAX] = {0};
+        char stream_reason[64] = {0};
+        int stream_fd = -1;
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            continuity_crypto_input_stream_open_fd(peer_fd, sdir, selected_peer_id,
+                                                   &stream_fd, declared_peer_id,
+                                                   sizeof(declared_peer_id),
+                                                   stream_reason, sizeof(stream_reason)) != 0) {
+            fprintf(stderr, "synapse-continuity: encrypted SYC4 input stream refused (%s)\n",
+                    stream_reason[0] ? stream_reason : "crypto-handshake-failed");
+            reason = "handshake-refused";
+            goto cleanup;
+        }
+        /* peer_fd is now owned by the detached SYC4 AEAD pump; replace with local stream_fd. */
+        peer_fd = stream_fd;
+    } else if (continuity_native_input_handshake_client(
             peer_fd, local_peer_id, selected_peer_id, declared_peer_id,
             sizeof(declared_peer_id)) != 0) {
         fprintf(stderr, "synapse-continuity: input/v1 handshake refused (%s)\n",
@@ -1095,6 +1669,16 @@ static bool parse_bool_strict(const char *s, bool *out) {
 }
 
 int main(int argc, char **argv) {
+    return cli_dispatch_command(argc, argv);
+}
+
+static volatile sig_atomic_t g_watch_stop = 0;
+static void watch_sig_handler(int sig) {
+    (void)sig;
+    g_watch_stop = 1;
+}
+
+static int cli_dispatch_command(int argc, char **argv) {
     uint32_t mdns_major = synapse_mdns_api_major();
     if (mdns_major != SYNAPSE_MDNS_API_MAJOR) {
         fprintf(stderr, "synapse-continuity: unsupported libsynapse-mdns API major=%u (expected=1)\n",
@@ -1158,6 +1742,89 @@ int main(int argc, char **argv) {
     }
 
     if (strcmp(argv[1], "input") == 0) {
+        if (argc >= 3 && strcmp(argv[2], "topology") == 0) {
+            char sdir[SYNAPSE_PATH_MAX];
+            if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0) {
+                fputs("{\"error\":\"state-dir\"}\n", stderr);
+                return 2;
+            }
+            const char *sub = (argc >= 4) ? argv[3] : "show";
+            if (strcmp(sub, "show") == 0) {
+                synapse_input_topology topo;
+                synapse_input_topo_load(sdir, &topo);
+                return synapse_input_topo_write_json(stdout, &topo) == 0 ? 0 : 2;
+            }
+            if (strcmp(sub, "place") == 0) {
+                const char *peer = route_arg(argc, argv, 4, "--peer");
+                const char *label = route_arg(argc, argv, 4, "--label");
+                const char *edge_s = route_arg(argc, argv, 4, "--edge");
+                const char *w_s = route_arg(argc, argv, 4, "--width");
+                const char *h_s = route_arg(argc, argv, 4, "--height");
+                const char *dpi_s = route_arg(argc, argv, 4, "--dpi");
+                const char *layout = route_arg(argc, argv, 4, "--layout");
+                synapse_topo_edge edge = SYNAPSE_TOPO_EDGE_RIGHT;
+                if (!peer || !edge_s || !synapse_topo_edge_parse(edge_s, &edge)) {
+                    fputs("{\"error\":\"invalid-arguments\"}\n", stderr);
+                    return 2;
+                }
+                int32_t w = w_s ? (int32_t)strtol(w_s, NULL, 10) : 1920;
+                int32_t h = h_s ? (int32_t)strtol(h_s, NULL, 10) : 1080;
+                double dpi = dpi_s ? strtod(dpi_s, NULL) : 1.0;
+                char reason[64] = "";
+                if (synapse_input_topo_place_relative(sdir, peer, label, edge, w, h, dpi, layout,
+                                                      (uint64_t)time(NULL), reason, sizeof(reason)) != 0) {
+                    fprintf(stderr, "{\"error\":\"%s\"}\n", reason[0] ? reason : "place-failed");
+                    return 2;
+                }
+                synapse_input_topology topo;
+                synapse_input_topo_load(sdir, &topo);
+                return synapse_input_topo_write_json(stdout, &topo) == 0 ? 0 : 2;
+            }
+            if (strcmp(sub, "remove-device") == 0) {
+                const char *peer = route_arg(argc, argv, 4, "--peer");
+                if (!peer || synapse_input_topo_remove_device(sdir, peer) != 0) {
+                    fputs("{\"error\":\"not-found\"}\n", stderr);
+                    return 2;
+                }
+                synapse_input_topology topo;
+                synapse_input_topo_load(sdir, &topo);
+                return synapse_input_topo_write_json(stdout, &topo) == 0 ? 0 : 2;
+            }
+            if (strcmp(sub, "set-hotkey") == 0) {
+                const char *chord = route_arg(argc, argv, 4, "--chord");
+                if (!chord || synapse_input_topo_set_hotkey(sdir, chord, (uint64_t)time(NULL)) != 0) {
+                    fputs("{\"error\":\"invalid-hotkey\"}\n", stderr);
+                    return 2;
+                }
+                synapse_input_topology topo;
+                synapse_input_topo_load(sdir, &topo);
+                return synapse_input_topo_write_json(stdout, &topo) == 0 ? 0 : 2;
+            }
+            if (strcmp(sub, "resolve") == 0) {
+                const char *from = route_arg(argc, argv, 4, "--from");
+                const char *edge_s = route_arg(argc, argv, 4, "--edge");
+                const char *pos_s = route_arg(argc, argv, 4, "--pos");
+                const char *drag = route_arg(argc, argv, 4, "--drag-file");
+                synapse_topo_edge edge = SYNAPSE_TOPO_EDGE_RIGHT;
+                if (!edge_s || !synapse_topo_edge_parse(edge_s, &edge)) {
+                    fputs("{\"error\":\"invalid-edge\"}\n", stderr);
+                    return 2;
+                }
+                double pos = pos_s ? strtod(pos_s, NULL) : 0.0;
+                synapse_input_topology topo;
+                synapse_input_topo_load(sdir, &topo);
+                synapse_topo_crossing_result res;
+                synapse_input_topo_resolve_crossing(&topo, from ? from : "local", edge, pos, &res);
+                return synapse_input_topo_write_crossing_json(stdout, &res, drag) == 0 ? 0 : 2;
+            }
+            if (strcmp(sub, "emergency-return") == 0) {
+                printf("{\"schema\":\"%s\",\"releasedAll\":true,\"state\":\"local\"}\n",
+                       SYNAPSE_INPUT_TOPO_SCHEMA_V2);
+                return 0;
+            }
+            fputs("{\"error\":\"unknown-topology-subcommand\"}\n", stderr);
+            return 2;
+        }
         if (argc < 3 || (strcmp(argv[2], "receive") != 0 &&
                          strcmp(argv[2], "share") != 0)) {
             fputs("synapse-continuity: input requires receive or share\n", stderr);
@@ -1177,13 +1844,26 @@ int main(int argc, char **argv) {
         if (strcmp(argv[2], "receive") == 0)
             return input_receive_run(selected_peer_id, lease_ms);
         const char *edge_text = route_arg(argc, argv, 3, "--edge");
+        const char *host_text = route_arg(argc, argv, 3, "--host");
+        const char *port_text = route_arg(argc, argv, 3, "--port");
+        bool require_crypto = arg_index(argc, argv, 3, "--crypto") >= 0;
+        uint16_t explicit_port = 0U;
+        if (port_text) {
+            long p = strtol(port_text, NULL, 10);
+            if (p <= 0 || p > 65535) {
+                fputs("synapse-continuity: --port must be 1 through 65535\n", stderr);
+                return 2;
+            }
+            explicit_port = (uint16_t)p;
+        }
         continuity_input_capture_edge edge;
         if (!edge_text || parse_input_edge(edge_text, &edge) != 0) {
             fputs("synapse-continuity: input share requires --edge left|right|top|bottom\n", stderr);
             return 2;
         }
         return input_share_run(selected_peer_id, edge, lease_ms,
-                               format_after(argc, argv, 3));
+                               format_after(argc, argv, 3),
+                               host_text, explicit_port, require_crypto);
     }
 
     if (strcmp(argv[1], "route") == 0) {
@@ -1283,6 +1963,90 @@ int main(int argc, char **argv) {
         (void)seconds;
         return continuity_print_native_advertise(&report, format_after(argc, argv, 2));
     }
+    if (argc >= 2 && strcmp(argv[1], "capabilities") == 0 &&
+        ((argc >= 3 && (strcmp(argv[2], "registry") == 0 || strcmp(argv[2], "--v2") == 0)) ||
+         arg_index(argc, argv, 2, "--v2") >= 0 || arg_index(argc, argv, 2, "--peer") >= 0)) {
+        const char *sel_peer = route_arg(argc, argv, 2, "--peer");
+        return run_capabilities_v2_cli(sel_peer, format_after(argc, argv, 2));
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "snapshot") == 0) {
+        const char *proc_name = route_arg(argc, argv, 2, "--process");
+        const char *win_title = route_arg(argc, argv, 2, "--title");
+        const char *sel_peer = route_arg(argc, argv, 2, "--peer");
+        return emit_aggregated_snapshot_json(1ULL, proc_name, win_title, sel_peer);
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "watch") == 0) {
+        const char *proc_name = route_arg(argc, argv, 2, "--process");
+        const char *win_title = route_arg(argc, argv, 2, "--title");
+        const char *sel_peer = route_arg(argc, argv, 2, "--peer");
+        const char *iv_str = route_arg(argc, argv, 2, "--interval-ms");
+        const char *hb_str = route_arg(argc, argv, 2, "--heartbeat-ms");
+        const char *max_ev_str = route_arg(argc, argv, 2, "--max-events");
+        long iv_ms = iv_str ? strtol(iv_str, NULL, 10) : 400L;
+        long hb_ms = hb_str ? strtol(hb_str, NULL, 10) : 5000L;
+        long max_ev = max_ev_str ? strtol(max_ev_str, NULL, 10) : 0L;
+        if (iv_ms < 100L) iv_ms = 100L;
+        if (iv_ms > 10000L) iv_ms = 10000L;
+        if (hb_ms < 500L) hb_ms = 500L;
+
+        g_watch_stop = 0;
+        struct sigaction sa = {0};
+        sa.sa_handler = watch_sig_handler;
+        (void)sigaction(SIGINT, &sa, NULL);
+        (void)sigaction(SIGTERM, &sa, NULL);
+
+        uint64_t seq = 1ULL;
+        uint64_t prev_hash = hash_state_dir_files();
+        (void)emit_aggregated_snapshot_json(seq, proc_name, win_title, sel_peer);
+        long emitted = 1L;
+        uint64_t last_hb_ms = now_epoch_ms();
+
+        while (!g_watch_stop && (max_ev <= 0L || emitted < max_ev)) {
+            struct pollfd pfd = {.fd = STDIN_FILENO, .events = POLLIN, .revents = 0};
+            int pr = poll(&pfd, 1, (int)iv_ms);
+            if (g_watch_stop) break;
+            bool force_refresh = false;
+            if (pr > 0 && (pfd.revents & (POLLIN | POLLHUP))) {
+                char cmd_buf[256] = {0};
+                ssize_t nr = read(STDIN_FILENO, cmd_buf, sizeof(cmd_buf) - 1U);
+                if (nr <= 0) {
+                    if (pfd.revents & POLLHUP) break;
+                } else if (strstr(cmd_buf, "quit") != NULL) {
+                    break;
+                } else if (strstr(cmd_buf, "refresh") != NULL) {
+                    force_refresh = true;
+                }
+            }
+            uint64_t cur_hash = hash_state_dir_files();
+            if (force_refresh || cur_hash != prev_hash) {
+                if (!force_refresh) {
+                    /* Coalesce rapid multi-file atomic writes (80 ms debounce) */
+                    struct timespec debounce = {.tv_sec = 0, .tv_nsec = 80000000L};
+                    nanosleep(&debounce, NULL);
+                    cur_hash = hash_state_dir_files();
+                }
+                prev_hash = cur_hash;
+                ++seq;
+                (void)emit_aggregated_snapshot_json(seq, proc_name, win_title, sel_peer);
+                ++emitted;
+                last_hb_ms = now_epoch_ms();
+                continue;
+            }
+            uint64_t now_m = now_epoch_ms();
+            if (now_m >= last_hb_ms + (uint64_t)hb_ms) {
+                ++seq;
+                printf("{\"schema\":\"synapse.continuity.watch-heartbeat/v1\",\"seq\":%llu,\"timestampMs\":%llu}\n",
+                       (unsigned long long)seq, (unsigned long long)now_m);
+                fflush(stdout);
+                ++emitted;
+                last_hb_ms = now_m;
+            }
+        }
+        return 0;
+    }
+
     if (strcmp(argv[1], "messages") == 0 && argc >= 2) {
         char state_path[SYNAPSE_PATH_MAX];
         if (continuity_state_path(state_path, sizeof(state_path)) != 0) {
@@ -1837,6 +2601,91 @@ int main(int argc, char **argv) {
         continuity_trust_wipe_identity(&id);
         return 0;
     }
+    if (strcmp(argv[1], "grants") == 0) {
+        return run_grants_cli(argc, argv);
+    }
+    if (strcmp(argv[1], "agent") == 0 && argc >= 3) {
+        const char *sub = argv[2];
+        output_format fmt = format_after(argc, argv, 3);
+        if (strcmp(sub, "integrations") == 0) {
+            synapse_agent_integration items[SYNAPSE_AGENT_MAX_INTEGRATIONS];
+            size_t count = synapse_agent_probe_integrations(items);
+            return (fmt == OUTPUT_TEXT
+                        ? synapse_agent_integrations_write_text(stdout, items, count)
+                        : synapse_agent_integrations_write_json(stdout, items, count)) == 0 ? 0 : 2;
+        }
+        char state_dir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(state_dir, sizeof(state_dir)) != 0) {
+            fputs("synapse-continuity: agent state dir failed\n", stderr);
+            return 2;
+        }
+        uint64_t now = (uint64_t)time(NULL);
+        if (strcmp(sub, "list") == 0) {
+            synapse_agent_store store;
+            if (synapse_agent_store_load(state_dir, &store) != 0) {
+                fputs("synapse-continuity: agent store load failed\n", stderr);
+                return 2;
+            }
+            return (fmt == OUTPUT_TEXT
+                        ? synapse_agent_list_write_text(stdout, &store, now)
+                        : synapse_agent_list_write_json(stdout, &store, now)) == 0 ? 0 : 2;
+        }
+        if (strcmp(sub, "stage-handoff") == 0) {
+            const char *peer = route_arg(argc, argv, 3, "--peer");
+            const char *agent_id = route_arg(argc, argv, 3, "--agent");
+            const char *app_id = route_arg(argc, argv, 3, "--app");
+            const char *uri = route_arg(argc, argv, 3, "--uri");
+            const char *line_s = route_arg(argc, argv, 3, "--line");
+            const char *col_s = route_arg(argc, argv, 3, "--column");
+            const char *rev = route_arg(argc, argv, 3, "--revision");
+            const char *summary = route_arg(argc, argv, 3, "--summary");
+            const char *ttl_s = route_arg(argc, argv, 3, "--ttl");
+            int64_t line = line_s ? strtoll(line_s, NULL, 10) : 0;
+            int64_t col = col_s ? strtoll(col_s, NULL, 10) : 0;
+            uint64_t ttl = ttl_s ? (uint64_t)strtoull(ttl_s, NULL, 10) : 900U;
+            synapse_agent_proposal prop;
+            char reason[64] = "";
+            if (synapse_agent_stage_handoff(state_dir, peer, agent_id, app_id, uri,
+                                            line, col, rev, summary, ttl, now,
+                                            &prop, reason, sizeof(reason)) != 0) {
+                if (fmt == OUTPUT_TEXT) {
+                    fprintf(stderr, "synapse-continuity: agent stage-handoff refused (%s)\n",
+                            reason[0] ? reason : "error");
+                } else {
+                    printf("{\"schema\":\"synapse.continuity.error/v1\",\"error\":\"%s\"}\n",
+                           reason[0] ? reason : "stage-failed");
+                }
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) {
+                printf("staged proposal %s for %s (status=%s)\n", prop.id, prop.peer_id, prop.status);
+                return 0;
+            }
+            return synapse_agent_proposal_write_json(stdout, &prop, now) == 0 ? 0 : 2;
+        }
+        if ((strcmp(sub, "approve") == 0 || strcmp(sub, "reject") == 0) && argc >= 4) {
+            bool approve = (strcmp(sub, "approve") == 0);
+            synapse_agent_proposal prop;
+            char reason[64] = "";
+            if (synapse_agent_decide(state_dir, argv[3], approve, now, &prop, reason, sizeof(reason)) != 0) {
+                if (fmt == OUTPUT_TEXT) {
+                    fprintf(stderr, "synapse-continuity: agent %s refused (%s)\n",
+                            sub, reason[0] ? reason : "error");
+                } else {
+                    printf("{\"schema\":\"synapse.continuity.error/v1\",\"error\":\"%s\"}\n",
+                           reason[0] ? reason : "decide-failed");
+                }
+                return 2;
+            }
+            if (fmt == OUTPUT_TEXT) {
+                printf("proposal %s -> %s\n", prop.id, prop.status);
+                return 0;
+            }
+            return synapse_agent_proposal_write_json(stdout, &prop, now) == 0 ? 0 : 2;
+        }
+        fputs("synapse-continuity: unknown agent subcommand\n", stderr);
+        return 2;
+    }
     if (strcmp(argv[1], "trust") == 0 && argc >= 3) {
         char state_dir[SYNAPSE_PATH_MAX];
         if (continuity_trust_state_dir(state_dir, sizeof(state_dir)) != 0) {
@@ -1880,6 +2729,9 @@ int main(int argc, char **argv) {
                 fputs("]}\n", stdout);
             }
             return 0;
+        }
+        if (strcmp(sub, "invite") == 0 || strcmp(sub, "accept-uri") == 0) {
+            return run_trust_invite_or_accept(state_dir, sub, argc, argv, fmt);
         }
         const char *peer_id = NULL, *pubkey = NULL, *label = "";
         for (int i = 3; i < argc; ++i) {
@@ -1925,6 +2777,7 @@ int main(int argc, char **argv) {
                        "\"status\":\"trusted\",\"peerId\":\"%s\",\"fingerprint\":\"%s\",\"sas\":\"%s\"}\n",
                        added.peer_id, added.fingerprint, sas);
             }
+            (void)continuity_grants_init_peer_defaults(state_dir, added.peer_id, (uint64_t)time(NULL));
             continuity_trust_wipe_identity(&local_id);
             return 0;
         }
@@ -1933,6 +2786,7 @@ int main(int argc, char **argv) {
                 fputs("synapse-continuity: trust revoke failed\n", stderr);
                 return 2;
             }
+            (void)continuity_grants_revoke_all(state_dir, peer_id, (uint64_t)time(NULL));
             if (fmt == OUTPUT_TEXT) printf("revoked %s\n", peer_id);
             else printf("{\"schema\":\"synapse.continuity.trust-mutation/v1\",\"action\":\"revoke\","
                         "\"status\":\"revoked\",\"peerId\":\"%s\"}\n", peer_id);
@@ -1943,6 +2797,279 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "handoff") == 0 && argc >= 3) {
         const char *hsub = argv[2];
+        if (strcmp(hsub, "activities") == 0) {
+            output_format fmt = format_after(argc, argv, 3);
+            char sdir[SYNAPSE_PATH_MAX];
+            if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0) return 2;
+            synapse_activity_v2 items[SYNAPSE_ACTIVITY_MAX_RECORDS];
+            size_t count = 0U;
+            if (synapse_activity_load_all(sdir, items, &count) != 0) {
+                fputs("synapse-continuity: activity store corrupt\n", stderr);
+                return 2;
+            }
+            return (fmt == OUTPUT_JSON
+                        ? synapse_activity_write_list_json(stdout, items, count, (uint64_t)time(NULL))
+                        : synapse_activity_write_list_text(stdout, items, count, (uint64_t)time(NULL))) == 0 ? 0 : 2;
+        }
+        if (strcmp(hsub, "dismiss-v2") == 0 && argc >= 4) {
+            const char *id = argv[3];
+            output_format fmt = format_after(argc, argv, 4);
+            char sdir[SYNAPSE_PATH_MAX], reason[64] = "";
+            if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+                synapse_activity_remove(sdir, id, reason, sizeof(reason)) != 0) {
+                if (fmt == OUTPUT_JSON) {
+                    printf("{\"schema\":\"synapse.continuity.activity-dismiss/v2\",\"ok\":false,\"reason\":\"%s\"}\n",
+                           reason[0] ? reason : "remove-failed");
+                } else {
+                    fprintf(stderr, "synapse-continuity: dismiss-v2 failed: %s\n", reason);
+                }
+                return 2;
+            }
+            if (fmt == OUTPUT_JSON) {
+                printf("{\"schema\":\"synapse.continuity.activity-dismiss/v2\",\"ok\":true,\"id\":\"%s\"}\n", id);
+            } else {
+                printf("dismissed %s\n", id);
+            }
+            return 0;
+        }
+        if (strcmp(hsub, "handler") == 0 && argc >= 4) {
+            const char *gsub = argv[3];
+            output_format fmt = format_after(argc, argv, 4);
+            char sdir[SYNAPSE_PATH_MAX];
+            if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0) return 2;
+            if (strcmp(gsub, "list") == 0) {
+                synapse_activity_handler hs[SYNAPSE_ACTIVITY_MAX_HANDLERS];
+                size_t count = 0U;
+                if (synapse_activity_handler_load_all(sdir, hs, &count) != 0) return 2;
+                return synapse_activity_handlers_write_json(stdout, hs, count) == 0 ? 0 : 2;
+            }
+            if (strcmp(gsub, "remove") == 0) {
+                const char *app = opt_value_after(argc, argv, 4, "--app");
+                if (!app || synapse_activity_handler_remove(sdir, app) != 0) return 2;
+                printf("{\"schema\":\"synapse.continuity.activity-handler-remove/v1\",\"removed\":true}\n");
+                return 0;
+            }
+            if (strcmp(gsub, "register") == 0) {
+                synapse_activity_handler h;
+                memset(&h, 0, sizeof(h));
+                for (int i = 4; i < argc; ++i) {
+                    if (strcmp(argv[i], "--app") == 0 && i + 1 < argc) snprintf(h.app_id, sizeof(h.app_id), "%s", argv[++i]);
+                    else if (strcmp(argv[i], "--family") == 0 && i + 1 < argc) {
+                        if (!synapse_activity_family_parse(argv[++i], &h.family)) return 2;
+                        h.match_family = true;
+                    } else if (strcmp(argv[i], "--exec") == 0 && i + 1 < argc) snprintf(h.executable, sizeof(h.executable), "%s", argv[++i]);
+                    else if (strcmp(argv[i], "--workspace-root") == 0 && i + 1 < argc) snprintf(h.workspace_root, sizeof(h.workspace_root), "%s", argv[++i]);
+                    else if (strcmp(argv[i], "--arg") == 0 && i + 1 < argc) {
+                        if (h.arg_count >= SYNAPSE_ACTIVITY_MAX_ARGS) return 2;
+                        snprintf(h.args[h.arg_count++], sizeof(h.args[0]), "%s", argv[++i]);
+                    } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                    else { fputs("synapse-continuity: invalid handler arguments\n", stderr); return 2; }
+                }
+                char reason[64] = "";
+                if (synapse_activity_handler_register(sdir, &h, reason, sizeof(reason)) != 0) {
+                    fprintf(stderr, "synapse-continuity: handler register failed: %s\n", reason);
+                    return 2;
+                }
+                if (fmt == OUTPUT_JSON) {
+                    printf("{\"schema\":\"synapse.continuity.activity-handler-register/v1\",\"status\":\"%s\",\"appId\":\"%s\"}\n",
+                           reason, h.app_id);
+                } else {
+                    printf("handler %s: %s\n", h.app_id, reason);
+                }
+                return 0;
+            }
+            return 2;
+        }
+        if (strcmp(hsub, "resume") == 0 && argc >= 4) {
+            const char *id = argv[3];
+            const char *local_file = NULL;
+            synapse_conflict_policy policy = SYNAPSE_CONFLICT_POLICY_ABORT;
+            bool dry_run = false, do_launch = false, assume_yes = false;
+            output_format fmt = format_after(argc, argv, 4);
+            for (int i = 4; i < argc; ++i) {
+                if (strcmp(argv[i], "--local-file") == 0 && i + 1 < argc) local_file = argv[++i];
+                else if (strcmp(argv[i], "--on-conflict") == 0 && i + 1 < argc) {
+                    if (!synapse_conflict_policy_parse(argv[++i], &policy)) {
+                        fputs("synapse-continuity: invalid --on-conflict policy\n", stderr);
+                        return 2;
+                    }
+                } else if (strcmp(argv[i], "--dry-run") == 0) dry_run = true;
+                else if (strcmp(argv[i], "--launch") == 0) do_launch = true;
+                else if (strcmp(argv[i], "--yes") == 0) assume_yes = true;
+                else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                else { fputs("synapse-continuity: invalid resume arguments\n", stderr); return 2; }
+            }
+            char sdir[SYNAPSE_PATH_MAX];
+            synapse_activity_v2 item;
+            if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+                synapse_activity_find(sdir, id, &item) != 0) {
+                fprintf(stderr, "synapse-continuity: unknown activity %s\n", id);
+                return 2;
+            }
+            if ((uint64_t)time(NULL) >= item.expires_at) {
+                fputs("synapse-continuity: activity expired\n", stderr);
+                return 2;
+            }
+            synapse_activity_resume_plan plan;
+            if (synapse_activity_plan_resume(sdir, &item, local_file, policy, &plan) != 0) {
+                return 2;
+            }
+            if (dry_run || plan.requires_resolution) {
+                (void)synapse_activity_resume_plan_write_json(stdout, &item, &plan, false, false);
+                return plan.requires_resolution ? 2 : 0;
+            }
+            if (!assume_yes) {
+                fprintf(stderr, "synapse-continuity: resume activity %s (app %s, conflict=%s)? [y/N]: ",
+                        item.id, item.app_id, synapse_conflict_status_name(plan.conflict_status));
+                char ans[8];
+                if (!fgets(ans, sizeof(ans), stdin) || (ans[0] != 'y' && ans[0] != 'Y')) {
+                    fputs("synapse-continuity: declined\n", stderr);
+                    return 2;
+                }
+            }
+            bool launched = false;
+            if (do_launch && plan.can_launch) {
+                launched = (synapse_activity_execute_plan(&plan) == 0);
+            }
+            bool consumed = false;
+            if (!plan.keep_pending) {
+                char r[64] = "";
+                consumed = (synapse_activity_remove(sdir, id, r, sizeof(r)) == 0);
+            }
+            (void)fmt;
+            (void)synapse_activity_resume_plan_write_json(stdout, &item, &plan, consumed, launched);
+            return 0;
+        }
+        if (strcmp(hsub, "publish") == 0) {
+            synapse_activity_v2 item;
+            memset(&item, 0, sizeof(item));
+            item.ttl_seconds = SYNAPSE_ACTIVITY_TTL_DEFAULT_SEC;
+            item.open_mode = SYNAPSE_OPEN_MODE_EDIT;
+            const char *peer_id = NULL, *host = NULL, *local_file = NULL;
+            uint64_t port = 0U;
+            bool use_crypto = false;
+            output_format fmt = format_after(argc, argv, 3);
+            for (int i = 3; i < argc; ++i) {
+                if (strcmp(argv[i], "--peer") == 0 && i + 1 < argc) peer_id = argv[++i];
+                else if (strcmp(argv[i], "--crypto") == 0) use_crypto = true;
+                else if (strcmp(argv[i], "--app") == 0 && i + 1 < argc) snprintf(item.app_id, sizeof(item.app_id), "%s", argv[++i]);
+                else if (strcmp(argv[i], "--family") == 0 && i + 1 < argc) {
+                    if (!synapse_activity_family_parse(argv[++i], &item.family)) return 2;
+                } else if (strcmp(argv[i], "--resource") == 0 && i + 1 < argc) snprintf(item.resource_id, sizeof(item.resource_id), "%s", argv[++i]);
+                else if (strcmp(argv[i], "--uri") == 0 && i + 1 < argc) snprintf(item.uri, sizeof(item.uri), "%s", argv[++i]);
+                else if (strcmp(argv[i], "--relative-path") == 0 && i + 1 < argc) snprintf(item.relative_path, sizeof(item.relative_path), "%s", argv[++i]);
+                else if (strcmp(argv[i], "--local-file") == 0 && i + 1 < argc) local_file = argv[++i];
+                else if (strcmp(argv[i], "--revision") == 0 && i + 1 < argc) snprintf(item.document_revision, sizeof(item.document_revision), "%s", argv[++i]);
+                else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) snprintf(item.title, sizeof(item.title), "%s", argv[++i]);
+                else if (strcmp(argv[i], "--page") == 0 && i + 1 < argc) item.page = (int32_t)strtol(argv[++i], NULL, 10);
+                else if (strcmp(argv[i], "--line") == 0 && i + 1 < argc) item.cursor_line = (int32_t)strtol(argv[++i], NULL, 10);
+                else if (strcmp(argv[i], "--col") == 0 && i + 1 < argc) item.cursor_column = (int32_t)strtol(argv[++i], NULL, 10);
+                else if (strcmp(argv[i], "--sel") == 0 && i + 1 < argc) {
+                    int sl = 0, sc = 0, el = 0, ec = 0;
+                    if (sscanf(argv[++i], "%d:%d-%d:%d", &sl, &sc, &el, &ec) == 4) {
+                        item.selection_start_line = sl; item.selection_start_col = sc;
+                        item.selection_end_line = el; item.selection_end_col = ec;
+                    }
+                } else if (strcmp(argv[i], "--pos-ms") == 0 && i + 1 < argc) item.playback_position_ms = (int64_t)strtoll(argv[++i], NULL, 10);
+                else if (strcmp(argv[i], "--open-mode") == 0 && i + 1 < argc) {
+                    if (!synapse_activity_open_mode_parse(argv[++i], &item.open_mode)) return 2;
+                } else if (strcmp(argv[i], "--state-json") == 0 && i + 1 < argc) snprintf(item.logical_state_json, sizeof(item.logical_state_json), "%s", argv[++i]);
+                else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc) {
+                    uint64_t tv = 0U;
+                    if (!parse_u64_strict(argv[++i], &tv)) return 2;
+                    item.ttl_seconds = (uint32_t)tv;
+                } else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+                else if (!host) host = argv[i];
+                else if (port == 0U && parse_u64_strict(argv[i], &port)) { /* ok */ }
+                else { fputs("synapse-continuity: invalid publish arguments\n", stderr); return 2; }
+            }
+            if (!peer_id && (!host || port == 0U || port > 65535U)) {
+                fputs("synapse-continuity: handoff publish requires --peer <id> or <host> <port>\n", stderr);
+                return 2;
+            }
+            if (local_file && !item.document_revision[0]) {
+                if (synapse_activity_hash_file_sha256(local_file, item.document_revision) != 0) {
+                    fputs("synapse-continuity: failed to hash --local-file\n", stderr);
+                    return 2;
+                }
+            }
+            uint64_t now = (uint64_t)time(NULL);
+            item.created_at = now;
+            item.expires_at = now + item.ttl_seconds;
+            char doc_buf[SYNAPSE_ACTIVITY_DOC_MAX];
+            if (synapse_activity_to_wire_json(&item, doc_buf, sizeof(doc_buf)) != 0) {
+                fputs("synapse-continuity: invalid activity v2 payload\n", stderr);
+                return 2;
+            }
+            int pfd = -1;
+            uint64_t plen = 0U;
+            char sha256[CONTINUITY_SHA256_HEX_LEN] = "";
+            if (continuity_clipboard_payload_create(doc_buf, strlen(doc_buf), &pfd, &plen) != 0 ||
+                continuity_fd_sha256_hex(pfd, plen, sha256) != 0) {
+                if (pfd >= 0) close(pfd);
+                fputs("synapse-continuity: activity payload descriptor failed\n", stderr);
+                return 2;
+            }
+            if (use_crypto) {
+                char chost[256] = "";
+                uint16_t cport = (uint16_t)port;
+                if (host) snprintf(chost, sizeof(chost), "%s", host);
+                if (peer_id && resolve_peer_for_crypto(peer_id, chost, sizeof(chost), &cport) != 0) {
+                    close(pfd);
+                    fputs("synapse-continuity: handoff publish --crypto could not resolve peer\n", stderr);
+                    return 2;
+                }
+                char sdir[SYNAPSE_PATH_MAX], rpeer[CONTINUITY_PEER_ID_LEN] = "";
+                char rfp[CONTINUITY_FINGERPRINT_LEN] = "", reason[64] = "";
+                uint64_t sent_bytes = 0U;
+                int crc = (continuity_trust_state_dir(sdir, sizeof(sdir)) == 0)
+                              ? continuity_crypto_client_send_fd(chost, cport, sdir, pfd, plen,
+                                                                 SYNAPSE_ACTIVITY_MIME_V2, NULL, sha256,
+                                                                 true, rpeer, sizeof(rpeer),
+                                                                 rfp, sizeof(rfp), &sent_bytes,
+                                                                 reason, sizeof(reason))
+                              : -1;
+                close(pfd);
+                if (crc != 0) {
+                    fprintf(stderr, "synapse-continuity: activity publish rejected reason=%s\n",
+                            reason[0] ? reason : "send-failed");
+                    return 2;
+                }
+                (void)fmt;
+                fputs("{\"schema\":\"synapse.continuity.activity-publish/v2\",\"sent\":true,"
+                      "\"encrypted\":true,\"trust\":\"verified\",\"appId\":", stdout);
+                synapse_json_string(stdout, item.app_id);
+                fputs(",\"family\":", stdout);
+                synapse_json_string(stdout, synapse_activity_family_name(item.family));
+                fputs(",\"resourceId\":", stdout);
+                synapse_json_string(stdout, item.resource_id);
+                fputs(",\"documentRevision\":", stdout);
+                synapse_json_string(stdout, item.document_revision);
+                printf(",\"bytes\":%llu}\n", (unsigned long long)sent_bytes);
+                return 0;
+            }
+            char target[CONTINUITY_ADDR_LEN] = "";
+            uint16_t dialed_port = (uint16_t)port;
+            char reason[64] = "";
+            int rc = peer_id
+                         ? continuity_native_send_fd_to_peer(peer_id, pfd, plen,
+                                                             SYNAPSE_ACTIVITY_MIME_V2, NULL, sha256,
+                                                             target, sizeof(target), &dialed_port,
+                                                             reason, sizeof(reason))
+                         : continuity_native_client_send_fd(host, (uint16_t)port, NULL, pfd, plen,
+                                                            SYNAPSE_ACTIVITY_MIME_V2, NULL, sha256);
+            close(pfd);
+            if (rc != 0) return 2;
+            fputs("{\"schema\":\"synapse.continuity.activity-publish/v2\",\"sent\":true,"
+                  "\"encrypted\":false,\"trust\":\"unattested\",\"appId\":", stdout);
+            synapse_json_string(stdout, item.app_id);
+            fputs(",\"family\":", stdout);
+            synapse_json_string(stdout, synapse_activity_family_name(item.family));
+            fputs(",\"documentRevision\":", stdout);
+            synapse_json_string(stdout, item.document_revision);
+            printf(",\"bytes\":%llu}\n", (unsigned long long)plen);
+            return 0;
+        }
         if (strcmp(hsub, "build") == 0) {
             const char *app_id = NULL, *uri = NULL, *title = "";
             uint64_t ttl_val = 0;
@@ -3405,6 +4532,181 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+    if (strcmp(argv[1], "file") == 0 && argc >= 3 && strcmp(argv[2], "streams") == 0) {
+        output_format fmt = format_after(argc, argv, 3);
+        char sdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0) return 2;
+        synapse_file_stream_record items[SYNAPSE_FILE_STREAM_MAX_RECORDS];
+        size_t count = 0U;
+        if (synapse_fstr_load_all(sdir, items, &count) != 0) {
+            fputs("synapse-continuity: file stream store corrupt\n", stderr);
+            return 2;
+        }
+        return (fmt == OUTPUT_JSON ? synapse_fstr_write_list_json(stdout, items, count)
+                                   : synapse_fstr_write_list_text(stdout, items, count)) == 0 ? 0 : 2;
+    }
+    if (strcmp(argv[1], "file") == 0 && argc >= 4 &&
+        (strcmp(argv[2], "stream-pause") == 0 || strcmp(argv[2], "stream-cancel") == 0)) {
+        bool cancel = (strcmp(argv[2], "stream-cancel") == 0);
+        const char *tid = argv[3];
+        char sdir[SYNAPSE_PATH_MAX], reason[64] = "";
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            synapse_fstr_pause_or_cancel(sdir, tid, cancel, reason, sizeof(reason)) != 0) {
+            fprintf(stderr, "synapse-continuity: %s failed: %s\n", argv[2], reason);
+            return 2;
+        }
+        printf("{\"schema\":\"synapse.continuity.file-stream-control/v2\",\"transferId\":\"%s\",\"state\":\"%s\"}\n",
+               tid, cancel ? "cancelled" : "paused");
+        return 0;
+    }
+    if (strcmp(argv[1], "file") == 0 && argc >= 4 && strcmp(argv[2], "stream-save") == 0) {
+        const char *tid = argv[3];
+        const char *out_path = opt_value_after(argc, argv, 4, "--out");
+        const char *dup_s = opt_value_after(argc, argv, 4, "--on-duplicate");
+        synapse_dup_policy policy = SYNAPSE_DUP_RENAME;
+        if (!out_path || (dup_s && !synapse_fstr_dup_policy_parse(dup_s, &policy))) {
+            fputs("synapse-continuity: stream-save requires --out <path> [--on-duplicate rename|skip|overwrite]\n", stderr);
+            return 2;
+        }
+        char sdir[SYNAPSE_PATH_MAX], final_path[1024] = "", action[32] = "", reason[64] = "";
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            synapse_fstr_save(sdir, tid, out_path, policy, final_path, sizeof(final_path),
+                              action, sizeof(action), reason, sizeof(reason)) != 0) {
+            fprintf(stderr, "synapse-continuity: stream-save failed: %s\n", reason);
+            return 2;
+        }
+        fputs("{\"schema\":\"" SYNAPSE_FILE_STREAM_SAVE_SCHEMA_V2 "\",\"transferId\":", stdout);
+        synapse_json_string(stdout, tid);
+        fputs(",\"action\":", stdout);
+        synapse_json_string(stdout, action);
+        fputs(",\"savedPath\":", stdout);
+        synapse_json_string(stdout, final_path);
+        fputs("}\n", stdout);
+        return 0;
+    }
+    if (strcmp(argv[1], "file") == 0 && argc >= 3 && strcmp(argv[2], "stream-send") == 0) {
+        const char *peer_id = NULL, *host = NULL, *tid_opt = NULL, *dup_s = "rename";
+        const char *paths[32];
+        size_t npaths = 0U;
+        uint64_t port = 0U;
+        for (int i = 3; i < argc; ++i) {
+            if (strcmp(argv[i], "--peer") == 0 && i + 1 < argc) peer_id = argv[++i];
+            else if (strcmp(argv[i], "--path") == 0 && i + 1 < argc && npaths < 32U) paths[npaths++] = argv[++i];
+            else if (strcmp(argv[i], "--transfer-id") == 0 && i + 1 < argc) tid_opt = argv[++i];
+            else if (strcmp(argv[i], "--on-duplicate") == 0 && i + 1 < argc) dup_s = argv[++i];
+            else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) ++i;
+            else if (strcmp(argv[i], "--crypto") == 0) { /* always encrypted */ }
+            else if (!host) host = argv[i];
+            else if (port == 0U && parse_u64_strict(argv[i], &port)) { /* ok */ }
+            else { fputs("synapse-continuity: invalid stream-send arguments\n", stderr); return 2; }
+        }
+        if (npaths == 0U || (!peer_id && (!host || port == 0U || port > 65535U))) {
+            fputs("synapse-continuity: stream-send requires --path <file|dir> and target\n", stderr);
+            return 2;
+        }
+        char chost[256] = "";
+        uint16_t cport = (uint16_t)port;
+        if (host) snprintf(chost, sizeof(chost), "%s", host);
+        if (peer_id && resolve_peer_for_crypto(peer_id, chost, sizeof(chost), &cport) != 0) {
+            fputs("synapse-continuity: stream-send could not resolve peer\n", stderr);
+            return 2;
+        }
+        char sdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0) return 2;
+
+        /* Flatten files & directories recursively (skipping symlinks for safety). */
+        char file_abs[64][1024];
+        char file_rel[64][512];
+        size_t nfiles = 0U;
+        for (size_t pi = 0U; pi < npaths && nfiles < 64U; ++pi) {
+            struct stat st;
+            if (lstat(paths[pi], &st) != 0) {
+                fprintf(stderr, "synapse-continuity: cannot stat %s\n", paths[pi]);
+                return 2;
+            }
+            if (S_ISREG(st.st_mode)) {
+                const char *sl = strrchr(paths[pi], '/');
+                snprintf(file_abs[nfiles], sizeof(file_abs[0]), "%s", paths[pi]);
+                snprintf(file_rel[nfiles], sizeof(file_rel[0]), "%s", sl ? sl + 1 : paths[pi]);
+                ++nfiles;
+            } else if (S_ISDIR(st.st_mode)) {
+                char stack_abs[32][1024], stack_rel[32][512];
+                size_t top = 0U;
+                const char *sl = strrchr(paths[pi], '/');
+                snprintf(stack_abs[top], sizeof(stack_abs[0]), "%s", paths[pi]);
+                snprintf(stack_rel[top], sizeof(stack_rel[0]), "%s", sl ? sl + 1 : paths[pi]);
+                ++top;
+                while (top > 0U && nfiles < 64U) {
+                    --top;
+                    char cur_abs[1024], cur_rel[512];
+                    snprintf(cur_abs, sizeof(cur_abs), "%s", stack_abs[top]);
+                    snprintf(cur_rel, sizeof(cur_rel), "%s", stack_rel[top]);
+                    DIR *d = opendir(cur_abs);
+                    if (!d) continue;
+                    struct dirent *de;
+                    while ((de = readdir(d)) != NULL && nfiles < 64U) {
+                        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+                        char ca[1024], cr[512];
+                        int na = snprintf(ca, sizeof(ca), "%s/%s", cur_abs, de->d_name);
+                        int nr = snprintf(cr, sizeof(cr), "%s/%s", cur_rel, de->d_name);
+                        if (na <= 0 || (size_t)na >= sizeof(ca) || nr <= 0 || (size_t)nr >= sizeof(cr)) continue;
+                        struct stat est;
+                        if (lstat(ca, &est) != 0) continue;
+                        if (S_ISREG(est.st_mode)) {
+                            snprintf(file_abs[nfiles], sizeof(file_abs[0]), "%s", ca);
+                            snprintf(file_rel[nfiles], sizeof(file_rel[0]), "%s", cr);
+                            ++nfiles;
+                        } else if (S_ISDIR(est.st_mode) && top < 32U) {
+                            snprintf(stack_abs[top], sizeof(stack_abs[0]), "%s", ca);
+                            snprintf(stack_rel[top], sizeof(stack_rel[0]), "%s", cr);
+                            ++top;
+                        }
+                    }
+                    closedir(d);
+                }
+            }
+        }
+        if (nfiles == 0U) {
+            fputs("synapse-continuity: no regular files found to stream\n", stderr);
+            return 2;
+        }
+        char batch_id[48];
+        snprintf(batch_id, sizeof(batch_id), "batch-%llu-%04x",
+                 (unsigned long long)time(NULL), (unsigned)(getpid() & 0xFFFF));
+        uint64_t total_sent = 0U;
+        fputs("{\"schema\":\"" SYNAPSE_FILE_STREAM_SEND_SCHEMA_V2 "\",\"batchId\":", stdout);
+        synapse_json_string(stdout, batch_id);
+        fputs(",\"files\":[", stdout);
+        bool all_ok = true;
+        for (size_t fi = 0U; fi < nfiles; ++fi) {
+            char tid[48];
+            if (tid_opt && nfiles == 1U) snprintf(tid, sizeof(tid), "%s", tid_opt);
+            else snprintf(tid, sizeof(tid), "fstr-%llu-%02zu-%04x",
+                          (unsigned long long)time(NULL), fi, (unsigned)(getpid() & 0xFFFF));
+            char rpeer[64] = "", sha[65] = "", reason[64] = "";
+            uint64_t sent = 0U, resumed = 0U, speed = 0U;
+            int rc = continuity_crypto_file_stream_send(
+                chost, cport, sdir, file_abs[fi], tid, batch_id, file_rel[fi],
+                (uint32_t)fi, (uint32_t)nfiles, dup_s,
+                rpeer, sizeof(rpeer), sha, sizeof(sha),
+                &sent, &resumed, &speed, reason, sizeof(reason));
+            if (fi > 0U) fputc(',', stdout);
+            fputs("{\"transferId\":", stdout); synapse_json_string(stdout, tid);
+            fputs(",\"relativePath\":", stdout); synapse_json_string(stdout, file_rel[fi]);
+            printf(",\"ok\":%s,\"bytesSent\":%llu,\"resumedFrom\":%llu,\"speedBps\":%llu,\"sha256\":",
+                   rc == 0 ? "true" : "false",
+                   (unsigned long long)sent, (unsigned long long)resumed, (unsigned long long)speed);
+            synapse_json_string(stdout, sha);
+            fputs(",\"reason\":", stdout);
+            synapse_json_string(stdout, reason);
+            fputc('}', stdout);
+            if (rc != 0) { all_ok = false; break; }
+            total_sent += sent;
+        }
+        printf("],\"ok\":%s,\"totalBytesSent\":%llu}\n",
+               all_ok ? "true" : "false", (unsigned long long)total_sent);
+        return all_ok ? 0 : 2;
+    }
     if (strcmp(argv[1], "file") == 0 && argc >= 3 && strcmp(argv[2], "send") == 0) {
         const char *peer_id = NULL;
         char host[CONTINUITY_ADDR_LEN] = "";
@@ -3611,6 +4913,141 @@ int main(int argc, char **argv) {
             return 0;
         }
         return continuity_print_clipboard(&status, OUTPUT_JSON);
+    }
+
+    if (strcmp(argv[1], "clipboard") == 0 && argc >= 3 && strcmp(argv[2], "history") == 0) {
+        char sdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0) {
+            fputs("synapse-continuity: cannot resolve state dir\n", stderr);
+            return 2;
+        }
+        const char *sub = (argc >= 4) ? argv[3] : "list";
+        if (strcmp(sub, "list") == 0) {
+            const char *query = NULL, *kind = "all";
+            bool include_preview = false;
+            for (int i = 4; i < argc; ++i) {
+                if (strcmp(argv[i], "--query") == 0 && i + 1 < argc) query = argv[++i];
+                else if (strcmp(argv[i], "--kind") == 0 && i + 1 < argc) kind = argv[++i];
+                else if (strcmp(argv[i], "--include-preview") == 0) include_preview = true;
+            }
+            return synapse_cliphist_write_json(stdout, sdir, query, kind, include_preview) == 0 ? 0 : 2;
+        }
+        if (strcmp(sub, "add") == 0) {
+            const char *mime = "text/plain", *fpath = NULL, *origin = "local", *hint = NULL;
+            for (int i = 4; i < argc; ++i) {
+                if (strcmp(argv[i], "--mime") == 0 && i + 1 < argc) mime = argv[++i];
+                else if (strcmp(argv[i], "--file") == 0 && i + 1 < argc) fpath = argv[++i];
+                else if (strcmp(argv[i], "--origin") == 0 && i + 1 < argc) origin = argv[++i];
+                else if (strcmp(argv[i], "--sensitive-hint") == 0 && i + 1 < argc) hint = argv[++i];
+            }
+            if (!fpath || !fpath[0]) {
+                fputs("{\"error\":\"missing-file\"}\n", stderr);
+                return 2;
+            }
+            FILE *fp = fopen(fpath, "rb");
+            if (!fp) { fputs("{\"error\":\"file-open\"}\n", stderr); return 2; }
+            if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return 2; }
+            long fsz = ftell(fp);
+            if (fsz <= 0 || (size_t)fsz > SYNAPSE_CLIPSYNC_MAX_BYTES) { fclose(fp); fputs("{\"error\":\"payload-bounds\"}\n", stderr); return 2; }
+            rewind(fp);
+            uint8_t *buf = (uint8_t *)malloc((size_t)fsz);
+            if (!buf) { fclose(fp); return 2; }
+            size_t got = fread(buf, 1U, (size_t)fsz, fp);
+            fclose(fp);
+            if (got != (size_t)fsz) { free(buf); return 2; }
+            synapse_cliphist_entry ent;
+            char reason[64] = "";
+            int rc = synapse_cliphist_record(sdir, origin, origin, mime, buf, got, hint,
+                                             (uint64_t)time(NULL), &ent, reason, sizeof(reason));
+            free(buf);
+            if (rc != 0) {
+                fprintf(stderr, "{\"error\":\"%s\"}\n", reason[0] ? reason : "record-failed");
+                return 2;
+            }
+            printf("{\"schema\":\"%s\",\"id\":\"%s\",\"kind\":\"%s\",\"bytes\":%llu,\"width\":%u,\"height\":%u,\"reason\":\"%s\"}\n",
+                   SYNAPSE_CLIPHIST_SCHEMA_V1, ent.id, ent.kind, (unsigned long long)ent.bytes,
+                   ent.width, ent.height, reason[0] ? reason : "ok");
+            return 0;
+        }
+        if (strcmp(sub, "pin") == 0 && argc >= 5) {
+            bool pinned = true;
+            for (int i = 5; i < argc; ++i) {
+                if (strcmp(argv[i], "--unpin") == 0) pinned = false;
+            }
+            if (synapse_cliphist_set_pin(sdir, argv[4], pinned) != 0) {
+                fputs("{\"error\":\"not-found\"}\n", stderr);
+                return 2;
+            }
+            printf("{\"schema\":\"%s\",\"id\":\"%s\",\"pinned\":%s}\n",
+                   SYNAPSE_CLIPHIST_SCHEMA_V1, argv[4], pinned ? "true" : "false");
+            return 0;
+        }
+        if (strcmp(sub, "delete") == 0 && argc >= 5) {
+            if (synapse_cliphist_delete(sdir, argv[4]) != 0) {
+                fputs("{\"error\":\"not-found\"}\n", stderr);
+                return 2;
+            }
+            printf("{\"schema\":\"%s\",\"id\":\"%s\",\"deleted\":true}\n",
+                   SYNAPSE_CLIPHIST_SCHEMA_V1, argv[4]);
+            return 0;
+        }
+        if (strcmp(sub, "clear") == 0) {
+            bool include_pinned = false;
+            for (int i = 4; i < argc; ++i) {
+                if (strcmp(argv[i], "--all") == 0) include_pinned = true;
+            }
+            if (synapse_cliphist_clear(sdir, include_pinned) != 0) return 2;
+            printf("{\"schema\":\"%s\",\"cleared\":true,\"includePinned\":%s}\n",
+                   SYNAPSE_CLIPHIST_SCHEMA_V1, include_pinned ? "true" : "false");
+            return 0;
+        }
+        if (strcmp(sub, "restore") == 0 && argc >= 5) {
+            const char *out_path = NULL;
+            for (int i = 5; i < argc; ++i) {
+                if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) out_path = argv[++i];
+            }
+            synapse_cliphist_entry ent;
+            char reason[64] = "";
+            if (synapse_cliphist_restore(sdir, argv[4], out_path, &ent, reason, sizeof(reason)) != 0) {
+                fprintf(stderr, "{\"error\":\"%s\"}\n", reason[0] ? reason : "restore-failed");
+                return 2;
+            }
+            if ((!out_path || !out_path[0]) && getenv("WAYLAND_DISPLAY") != NULL && ent.spool_path[0]) {
+                int sfd = open(ent.spool_path, O_RDONLY | O_CLOEXEC);
+                if (sfd >= 0) {
+                    pid_t cpid = fork();
+                    if (cpid == 0) {
+                        (void)dup2(sfd, STDIN_FILENO);
+                        close(sfd);
+                        int devnull = open("/dev/null", O_WRONLY);
+                        if (devnull >= 0) {
+                            (void)dup2(devnull, STDOUT_FILENO);
+                            (void)dup2(devnull, STDERR_FILENO);
+                            close(devnull);
+                        }
+                        if (strcmp(ent.mime, "text/plain") == 0 ||
+                            strcmp(ent.mime, "text/plain;charset=utf-8") == 0) {
+                            char *const wargv[] = {"wl-copy", NULL};
+                            execvp("wl-copy", wargv);
+                        } else {
+                            char *const wargv[] = {"wl-copy", "--type", ent.mime, NULL};
+                            execvp("wl-copy", wargv);
+                        }
+                        _exit(127);
+                    }
+                    close(sfd);
+                    if (cpid > 0) {
+                        int wstatus = 0;
+                        while (waitpid(cpid, &wstatus, 0) < 0 && errno == EINTR) {}
+                    }
+                }
+            }
+            printf("{\"schema\":\"%s\",\"id\":\"%s\",\"restored\":true,\"mime\":\"%s\",\"bytes\":%llu}\n",
+                   SYNAPSE_CLIPHIST_SCHEMA_V1, ent.id, ent.mime, (unsigned long long)ent.bytes);
+            return 0;
+        }
+        fputs("synapse-continuity: unknown clipboard history subcommand\n", stderr);
+        return 2;
     }
 
     if (strcmp(argv[1], "message") == 0 && argc >= 4 && strcmp(argv[2], "notify") == 0) {

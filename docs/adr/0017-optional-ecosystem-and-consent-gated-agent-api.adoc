@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: MIT
+= ADR-0017: Optional First-Party Ecosystem Integrations & Consent-Gated AI/Automation API (`SYN-05`)
+
+* **Status:** Accepted
+* **Date:** 2027-01-01
+* **Milestone:** `M13`
+* **Related:** ADR-0008 (graphical plugin contract), ADR-0010 (M04 `ai-agent` capability grant), ADR-0011 (`activity-handoff/v2` SDK)
+
+== Context
+
+Synapse Continuity is designed to work standalone on Synapse Linux, other Linux
+distributions, and Windows 10/11 without requiring the full Synapse desktop
+suite. At the same time, operators who *do* install first-party Synapse
+applications (`synapse-files`, `synapse-editor`, `synapse-doc`,
+`synapse-knowledge`, `synapse-settings`, `synapse-download-manager`) or run
+local AI coding/automation agents benefit from a deterministic, schema-validated
+integration surface.
+
+== Decision
+
+1. **Zero Mandatory Suite Dependencies (`synapse.continuity.agent-integrations/v1`):**
+   * `synapse-continuity agent integrations` performs read-only `PATH` discovery
+     of optional Synapse companion tools and reports `"suiteRequired": false`.
+   * Continuity operates identically when zero optional suite binaries are
+     installed.
+
+2. **Two-Layer Human Consent Gate (`synapse.continuity.agent-staged/v1`):**
+   * Every local AI or automation agent that wishes to propose a cross-device
+     handoff (`agent stage-handoff`) is gated by the peer's M04 `ai-agent`
+     capability grant (`CONTINUITY_SCOPE_AI_AGENT`), which **defaults to denied**
+     on pairing.
+   * Even when `ai-agent` is explicitly granted, `stage-handoff` never
+     transmits payloads or launches remote/local applications automatically: it
+     validates all identifiers and allowlisted URI schemes (`https://`,
+     `http://`, `synapse://`) and records a TTL-bounded proposal in mode-`0600`
+     `<state_dir>/agent-staged.json` with `status: "awaiting-human-consent"`.
+   * Explicit human confirmation (`agent approve <id>` / `agent reject <id>`)
+     re-checks the M04 `ai-agent` grant before marking a proposal ready, and the
+     remote recipient still retains its own M04 `handoff` grant and accept
+     prompt.
+
+3. **Clipboard Isolation Invariant:**
+   * All `agent` JSON responses explicitly declare `"clipboardReadable": false`.
+     Clipboard bytes remain inaccessible to automation status contracts and
+     logs.
+
+== Consequences
+
+* Local AI assistants and developer tools can stage exact file/line/column
+  handoffs across Linux and Windows workstations safely.
+* Revoking a peer's `ai-agent` grant or letting a proposal TTL expire fails
+  closed immediately.

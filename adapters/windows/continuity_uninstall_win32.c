@@ -82,7 +82,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR lpCmd, int nShow) {
 
     stop_continuity_processes();
 
-    /* Remove HKCU autostart and user-scope Uninstall registry entries */
+    /* Remove HKCU autostart, shell integration, URL handler, and user-scope Uninstall registry entries */
     HKEY hk = NULL;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
                       0, KEY_SET_VALUE, &hk) == ERROR_SUCCESS) {
@@ -91,6 +91,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR lpCmd, int nShow) {
     }
     RegDeleteKeyW(HKEY_CURRENT_USER,
                   L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SynapseContinuity");
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\SynapseContinuity");
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\shell\\SynapseContinuity");
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\synapse");
 
     /* Remove Start Menu and Desktop shortcuts */
     delete_shortcut_in_csidl(CSIDL_PROGRAMS, L"Synapse Continuity.lnk");

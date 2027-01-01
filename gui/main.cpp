@@ -110,7 +110,7 @@ int main(int argc, char *argv[]) {
         QStringLiteral("dir"));
     QCommandLineOption surfaceOpt(
         QStringLiteral("surface"),
-        QStringLiteral("Surface to host: panel (default) or touch"),
+        QStringLiteral("Surface to host: panel (default), touch, or clipboard"),
         QStringLiteral("kind"),
         QStringLiteral("panel"));
     QCommandLineOption localeOpt(
@@ -136,6 +136,10 @@ int main(int argc, char *argv[]) {
         QStringLiteral("screenshot-png"),
         QStringLiteral("Render surface, write PNG screenshot to path, and exit cleanly"),
         QStringLiteral("path"));
+    QCommandLineOption shareFileOpt(
+        QStringLiteral("share-file"),
+        QStringLiteral("Pre-populate the share file draft path (for .desktop Send-To actions)"),
+        QStringLiteral("path"));
 
     parser.addOption(backendOpt);
     parser.addOption(themeProviderOpt);
@@ -147,12 +151,18 @@ int main(int argc, char *argv[]) {
     parser.addOption(pollOpt);
     parser.addOption(smokeOpt);
     parser.addOption(screenshotOpt);
+    parser.addOption(shareFileOpt);
     parser.process(app);
 
     const QString surfaceKind = parser.value(surfaceOpt);
-    if (surfaceKind != QLatin1String("touch") && surfaceKind != QLatin1String("panel")) {
-        qCritical("synapse-continuity-touch: --surface must be panel or touch");
+    if (surfaceKind != QLatin1String("touch") &&
+        surfaceKind != QLatin1String("panel") &&
+        surfaceKind != QLatin1String("clipboard")) {
+        qCritical("synapse-continuity-touch: --surface must be panel, touch, or clipboard");
         return 2;
+    }
+    if (surfaceKind == QLatin1String("clipboard")) {
+        QGuiApplication::setDesktopFileName(QStringLiteral("synapse-continuity-clipboard"));
     }
 
     const QString backendPath = parser.value(backendOpt);
@@ -174,7 +184,15 @@ int main(int argc, char *argv[]) {
     theme.watchDefaultSessionPaths();
 
     SynapseTouchSurfaceAdapter adapter(backendPath, parser.value(stateDirOpt));
-    adapter.refresh();
+    const bool initialRefreshOk = (surfaceKind == QLatin1String("clipboard"))
+        ? adapter.refreshClipboardHistory()
+        : adapter.refresh();
+    if (!initialRefreshOk && adapter.lastError().isEmpty()) {
+        qWarning("synapse-continuity-touch: initial backend refresh returned false without error tag");
+    }
+    if (parser.isSet(shareFileOpt)) {
+        adapter.setDraftFilePath(parser.value(shareFileOpt));
+    }
 
     QQmlApplicationEngine engine;
     QObject::connect(&localization, &ContinuityLocalization::localeChanged,
@@ -196,7 +214,9 @@ int main(int argc, char *argv[]) {
     };
     const QUrl entryUrl = (surfaceKind == QLatin1String("touch"))
         ? QUrl(QStringLiteral("qrc:/gui/TouchHostWindow.qml"))
-        : QUrl(QStringLiteral("qrc:/gui/PanelHostWindow.qml"));
+        : (surfaceKind == QLatin1String("clipboard"))
+            ? QUrl(QStringLiteral("qrc:/gui/ClipboardPickerWindow.qml"))
+            : QUrl(QStringLiteral("qrc:/gui/PanelHostWindow.qml"));
     if (surfaceKind == QLatin1String("touch")) {
         initialProps.insert(QStringLiteral("fullscreenSurface"), parser.isSet(fullscreenOpt));
     }
@@ -224,6 +244,8 @@ int main(int argc, char *argv[]) {
     }
     if (surfaceKind == QLatin1String("touch")) {
         applyPlatformNonActivatingPolicy(win);
+    } else if (surfaceKind == QLatin1String("clipboard")) {
+        win->setFlags(win->flags() | Qt::FramelessWindowHint);
     }
 
     if (parser.isSet(screenshotOpt)) {
@@ -238,20 +260,33 @@ int main(int argc, char *argv[]) {
     }
 
     if (parser.isSet(smokeOpt)) {
+        if (!initialRefreshOk || !adapter.loaded() || !adapter.lastError().isEmpty()) {
+            qCritical("synapse-continuity-touch: backend smoke check failed (refreshOk=%d loaded=%d error=%s)",
+                      initialRefreshOk ? 1 : 0,
+                      adapter.loaded() ? 1 : 0,
+                      qPrintable(adapter.lastError()));
+            return 5;
+        }
         QTimer::singleShot(0, &app, [&]() { app.exit(0); });
         return app.exec();
     }
 
     bool okPoll = false;
     int pollMs = parser.value(pollOpt).toInt(&okPoll);
-    if (okPoll && pollMs > 0) {
-        if (pollMs < 500) pollMs = 500;
-        if (pollMs > 60000) pollMs = 60000;
-        auto *timer = new QTimer(&app);
-        timer->setInterval(pollMs);
-        QObject::connect(timer, &QTimer::timeout, &adapter, &SynapseTouchSurfaceAdapter::refresh);
-        timer->start();
+    if (surfaceKind != QLatin1String("clipboard") && okPoll && pollMs > 0) {
+        /* M03: Prefer persistent non-blocking NDJSON watch stream (0 child processes/min idle);
+         * fall back to single-snapshot QTimer only if persistent watcher fails to start. */
+        if (!adapter.startReactiveWatch(qBound(250, pollMs, 5000))) {
+            if (pollMs < 500) pollMs = 500;
+            if (pollMs > 60000) pollMs = 60000;
+            auto *timer = new QTimer(&app);
+            timer->setInterval(pollMs);
+            QObject::connect(timer, &QTimer::timeout, &adapter, &SynapseTouchSurfaceAdapter::refresh);
+            timer->start();
+        }
     }
+    QObject::connect(&app, &QCoreApplication::aboutToQuit,
+                     &adapter, &SynapseTouchSurfaceAdapter::stopReactiveWatch);
 
     return app.exec();
 }

@@ -3,23 +3,23 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Standard: C17](https://img.shields.io/badge/standard-C17-informational)](Makefile)
-[![Status: Alpha](https://img.shields.io/badge/status-0.1.0--alpha.1-orange)](CHANGELOG.md)
+[![Status: Alpha](https://img.shields.io/badge/status-0.1.0--alpha.2-orange)](CHANGELOG.md)
 
-First-party C17 Continuity capability broker (`synapse-continuityd`) and CLI
-session helper (`synapse-continuity`) for Synapse. Synapse owns the capability
-contracts, policy boundaries, and safety invariants; KDE Connect, Deskflow,
-restricted built-in macOS SSH/HTTPS, and the native peer transport are
-interoperable transport adapters.
+First-party C17 Continuity capability broker (`synapse-continuityd`), CLI
+session helper (`synapse-continuity`), 64-locale Qt6 graphical plugin
+(`synapse-continuity-touch`), and zero-DLL native Windows 10/11 client
+(`synapse-continuity-gui.exe`). Synapse owns the capability contracts, policy
+boundaries, and safety invariants; KDE Connect, Deskflow, PipeWire/XDG Portals,
+and the native `SYC4` peer transport are interoperable adapters.
 
-> **Security posture (`0.1.0-alpha.1`):** Phase 4A/4B authenticated peer
+> **Security posture (`0.1.0-alpha.2`):** Authenticated `SYC4` peer
 > cryptography (`Ed25519` identity + `0600` trust/revocation store + ephemeral
-> `X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305` AEAD) is available via
-> `synapse-continuityd --crypto required`, propagating `trust: "verified"` and
-> `originProven: true` only for non-revoked trusted peers. Remote peer
-> listening remains **opt-in** (`--tcp-port <n>`). Legacy `--crypto off` mode
-> retains the explicit ADR-0005 `trust: "unattested"` / `originProven: false`
-> boundary. mDNS discovery (`libsynapse-mdns`) is reachability data and never
-> trust, and no external provider state is mutated.
+> `X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305` AEAD) with graphical QR/URI
+> pairing (`synapse://pair/v1`) and 8 granular per-peer capability grants
+> (`M04`) is active via `--crypto required`. On Linux, remote TCP listening
+> remains **opt-in** (`--tcp-port <n>`). Legacy `--crypto off` preserves the
+> explicit ADR-0005 `trust: "unattested"` / `originProven: false` boundary.
+> mDNS discovery (`libsynapse-mdns`) is reachability data and never trust.
 
 ## Key Features
 
@@ -79,6 +79,18 @@ interoperable transport adapters.
   `TouchHostWindow` for auxiliary touch screens) with all 64 pinned Synapse
   release locale catalogs (`en_US` + `it_IT` complete, deterministic `en_US`
   fallback, and RTL layout mirroring).
+- **Cross-platform `0.1.0-alpha.2` suite (`M02`–`M13`)** — shared C17 dynamic
+  capability registry (`capabilities/v2`), reactive zero-fork-idle `snapshot` /
+  `watch` IPC (`M03`), graphical `synapse://pair/v1` QR pairing & per-peer
+  capability grants (`M04`), 64 KiB streaming large-file & directory transfers
+  with `.part` resume (`file-stream/v2`, `M05`), opt-in multi-MIME clipboard
+  sync & split-pane multimedia quick picker (`clipboard-sync/v2`, `--surface clipboard`, `M06`),
+  cross-platform Application Activity Handoff v2 & C17 SDK (`activity-handoff/v2`, `M07`),
+  2D monitor topology & emergency local return (`input-topology/v2`, `M08`),
+  zero-DLL native Windows 10/11 Fluent client with System Tray, Explorer
+  right-click, `synapse://` URI handler, `ms-settings:` deep links, and media
+  transport (`M09`), plus optional Synapse ecosystem discovery and consent-gated
+  local AI staging (`agent`, `SYN-05`, `M13`).
 - **Strict baseline portability** — `make isa-check` verifies `x86-64-baseline`
   per artifact on `x86_64`, with `armv8-a` targeted for `aarch64` hosts such as
   NVIDIA DGX Spark.

@@ -15,31 +15,35 @@ Transport adapters map those semantics onto existing ecosystems:
 - restricted built-in macOS SSH `pbcopy`/`pbpaste` or explicit HTTPS/Safari;
 - future native Synapse and specialized adapters.
 
-For Synapse-to-Synapse peers (e.g. this PC and the MacBook, both running
-Synapse), the correct cross-device path is the **native Synapse continuity
-transport**, not KDE Connect. KDE Connect remains an optional interop adapter
-for non-Synapse peers. The current tree implements bounded native TCP framing,
-peer-ID handshake and sealed-memfd transfer, with discovery/advertisement over
-mDNS. This transport is not authenticated: pairing, verified peer fingerprints,
-trust and revocation remain absent. Physical transport evidence is retained per
-run under `.work/`; transport tests do not establish trusted interoperability.
+For Synapse-to-Synapse and Linux ↔ Windows 10/11 peers, the authoritative
+cross-device path is the **authenticated `SYC4` peer transport** (`Ed25519`
+identity + `0600` trust/revocation store + ephemeral `X25519` + `HKDF-SHA256` +
+`ChaCha20-Poly1305` AEAD, enabled via `--crypto required`, ADR-0006), paired
+with per-peer granular capability grants (ADR-0010). KDE Connect and Deskflow
+remain optional interop adapters. Legacy `--crypto off` mode preserves the
+explicit ADR-0005 `unattested` boundary. Shared C17 modules (`M02`–`M13`) power
+both the Linux broker/CLI and the zero-DLL portable/Windows 10/11 client
+(`synapse-continuity-gui.exe`), while Linux desktop presentation uses the
+64-locale Qt6 graphical plugin (`synapse-continuity-touch`) including the
+split-pane multimedia clipboard quick picker (`--surface clipboard`).
 
 ## Capability suite
 
 The minimum useful suite is:
 
-1. clipboard;
-2. safe file and URL transfer;
-3. registered Activity Handoff;
-4. peer inventory, reachability, battery and provider health;
-5. notifications;
-6. media control;
-7. find, ping and ring;
-8. exclusive keyboard and pointer sharing.
+1. clipboard (manual sealed-`memfd` + opt-in multi-MIME `clipboard-sync/v2`);
+2. streaming file and recursive directory transfer (`file-stream/v2`, SHA-256 + `.part` resume);
+3. registered Application Activity Handoff (`activity-handoff/v2` + public C17 SDK);
+4. peer inventory, reachability, battery, QR pairing, and per-peer grants;
+5. notifications and bounded inbox messages;
+6. media control (`media-control/v1` via MPRIS2 on Linux and Win32 system media on Windows);
+7. opt-in rate-limited device locator ring;
+8. exclusive keyboard and pointer sharing with 2D screen topology (`input-topology/v2`).
 
-Phone camera, AirPods ownership, supported calls/SMS, hotspot and second-screen
-work are later isolated adapters. Native proprietary Apple protocols are not
-claimed without verified interoperability.
+Mobile camera, telephony/SMS relay, hotspot, wireless extended display
+(`CONT-05`, ADR-0015), and real-time PipeWire A/V streaming (`CONT-06` Tier 2,
+ADR-0016) are tracked as distinct future adapters. Proprietary third-party
+ecosystems are not claimed without verified open-contract interoperability.
 
 ## Process boundary
 

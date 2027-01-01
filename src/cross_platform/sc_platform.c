@@ -1212,6 +1212,187 @@ bool sc_trigger_notification(const char *title, const char *body) {
 #endif
 }
 
+#if defined(_WIN32)
+typedef struct {
+    sc_media_player *out;
+    size_t max_out;
+    size_t count;
+} win32_media_enum_ctx;
+
+static bool wchar_contains_ci(const wchar_t *hay, const wchar_t *needle) {
+    if (!hay || !needle || !needle[0]) return false;
+    size_t nlen = wcslen(needle);
+    for (const wchar_t *p = hay; *p; ++p) {
+        size_t i = 0U;
+        while (i < nlen && p[i] != L'\0') {
+            wchar_t a = p[i];
+            wchar_t b = needle[i];
+            if (a >= L'A' && a <= L'Z') a = (wchar_t)(a - L'A' + L'a');
+            if (b >= L'A' && b <= L'Z') b = (wchar_t)(b - L'A' + L'a');
+            if (a != b) break;
+            ++i;
+        }
+        if (i == nlen) return true;
+    }
+    return false;
+}
+
+static BOOL CALLBACK win32_media_enum_cb(HWND hwnd, LPARAM lp) {
+    win32_media_enum_ctx *ctx = (win32_media_enum_ctx *)lp;
+    if (!ctx || ctx->count >= ctx->max_out) return FALSE;
+    if (!IsWindowVisible(hwnd)) return TRUE;
+
+    wchar_t wtitle[256] = L"";
+    if (GetWindowTextW(hwnd, wtitle, 255) <= 0 || !wtitle[0]) return TRUE;
+    wchar_t wcls[128] = L"";
+    (void)GetClassNameW(hwnd, wcls, 127);
+
+    static const struct {
+        const wchar_t *needle;
+        const char *brand;
+    } k_players[] = {
+        {L"spotify", "Spotify"},
+        {L"vlc media player", "VLC"},
+        {L"mpv", "mpv"},
+        {L"windows media player", "Windows Media Player"},
+        {L"media player", "Media Player"},
+        {L"foobar2000", "foobar2000"},
+        {L"musicbee", "MusicBee"},
+        {L"aimp", "AIMP"}
+    };
+
+    const char *matched_brand = NULL;
+    for (size_t i = 0; i < sizeof(k_players) / sizeof(k_players[0]); ++i) {
+        if (wchar_contains_ci(wtitle, k_players[i].needle) ||
+            wchar_contains_ci(wcls, k_players[i].needle)) {
+            matched_brand = k_players[i].brand;
+            break;
+        }
+    }
+    if (!matched_brand) return TRUE;
+
+    char utf8_title[128] = "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, wtitle, -1, utf8_title, (int)sizeof(utf8_title), NULL, NULL);
+    if (n <= 1) copy_str_trunc(utf8_title, sizeof(utf8_title), matched_brand);
+
+    sc_media_player *slot = &ctx->out[ctx->count];
+    memset(slot, 0, sizeof(*slot));
+    snprintf(slot->id, sizeof(slot->id), "win32.player.%zu", ctx->count);
+    copy_str_trunc(slot->identity, sizeof(slot->identity), matched_brand);
+    copy_str_trunc(slot->title, sizeof(slot->title), utf8_title);
+    copy_str_trunc(slot->playback_status, sizeof(slot->playback_status), "Playing");
+    slot->can_control = true;
+
+    if (ctx->count == 1U) {
+        copy_str_trunc(ctx->out[0].title, sizeof(ctx->out[0].title), utf8_title);
+        copy_str_trunc(ctx->out[0].playback_status, sizeof(ctx->out[0].playback_status), "Playing");
+    }
+    ctx->count++;
+    return ctx->count < ctx->max_out ? TRUE : FALSE;
+}
+#endif
+
+size_t sc_probe_media_players(sc_media_player *out, size_t max_out) {
+    if (!out || max_out == 0U) return 0U;
+
+    const char *fake_title = getenv("SYNAPSE_CONTINUITY_FAKE_MEDIA_TITLE");
+    if (fake_title && fake_title[0]) {
+        memset(&out[0], 0, sizeof(out[0]));
+        copy_str_trunc(out[0].id, sizeof(out[0].id), "system.media.0");
+        copy_str_trunc(out[0].identity, sizeof(out[0].identity), "System Media Session");
+        copy_str_trunc(out[0].title, sizeof(out[0].title), fake_title);
+        copy_str_trunc(out[0].playback_status, sizeof(out[0].playback_status), "Playing");
+        out[0].can_control = true;
+        return 1U;
+    }
+
+#if defined(_WIN32)
+    memset(&out[0], 0, sizeof(out[0]));
+    copy_str_trunc(out[0].id, sizeof(out[0].id), "win32.system.media");
+    copy_str_trunc(out[0].identity, sizeof(out[0].identity), "Windows System Media");
+    copy_str_trunc(out[0].title, sizeof(out[0].title), "Windows Active Media Session");
+    copy_str_trunc(out[0].playback_status, sizeof(out[0].playback_status), "Ready");
+    out[0].can_control = true;
+
+    win32_media_enum_ctx ctx = { out, max_out, 1U };
+    if (max_out > 1U) {
+        (void)EnumWindows(win32_media_enum_cb, (LPARAM)&ctx);
+    }
+    return ctx.count;
+#else
+    memset(&out[0], 0, sizeof(out[0]));
+    copy_str_trunc(out[0].id, sizeof(out[0].id), "portable.system.media");
+    copy_str_trunc(out[0].identity, sizeof(out[0].identity), "Portable System Media");
+    copy_str_trunc(out[0].title, sizeof(out[0].title), "Local Media Transport");
+    copy_str_trunc(out[0].playback_status, sizeof(out[0].playback_status), "Ready");
+    out[0].can_control = true;
+    return 1U;
+#endif
+}
+
+bool sc_media_transport_command(const char *player_id, const char *action,
+                                char *reason_out, size_t reason_cap) {
+    if (reason_out && reason_cap > 0U) reason_out[0] = '\0';
+    if (!player_id || !player_id[0] || strlen(player_id) >= 64U) {
+        copy_str_trunc(reason_out, reason_cap, "invalid-player-id");
+        return false;
+    }
+    for (const char *p = player_id; *p; ++p) {
+        unsigned char c = (unsigned char)*p;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_')) {
+            copy_str_trunc(reason_out, reason_cap, "invalid-player-id");
+            return false;
+        }
+    }
+    if (!action || !action[0]) {
+        copy_str_trunc(reason_out, reason_cap, "unsupported-media-action");
+        return false;
+    }
+
+    int kind = -1;
+    if (strcmp(action, "play-pause") == 0 || strcmp(action, "play") == 0 || strcmp(action, "pause") == 0) {
+        kind = 0;
+    } else if (strcmp(action, "next") == 0) {
+        kind = 1;
+    } else if (strcmp(action, "previous") == 0) {
+        kind = 2;
+    } else if (strcmp(action, "stop") == 0) {
+        kind = 3;
+    } else if (strcmp(action, "mute") == 0) {
+        kind = 4;
+    } else {
+        copy_str_trunc(reason_out, reason_cap, "unsupported-media-action");
+        return false;
+    }
+
+#if defined(_WIN32)
+    WORD vk = VK_MEDIA_PLAY_PAUSE;
+    if (kind == 1) vk = VK_MEDIA_NEXT_TRACK;
+    else if (kind == 2) vk = VK_MEDIA_PREV_TRACK;
+    else if (kind == 3) vk = VK_MEDIA_STOP;
+    else if (kind == 4) vk = VK_VOLUME_MUTE;
+
+    INPUT inputs[2];
+    memset(inputs, 0, sizeof(inputs));
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].ki.wVk = vk;
+    inputs[1].type = INPUT_KEYBOARD;
+    inputs[1].ki.wVk = vk;
+    inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    if (SendInput(2, inputs, sizeof(INPUT)) != 2U) {
+        copy_str_trunc(reason_out, reason_cap, "sendinput-failed");
+        return false;
+    }
+    copy_str_trunc(reason_out, reason_cap, "dispatched");
+    return true;
+#else
+    (void)kind;
+    copy_str_trunc(reason_out, reason_cap, "portable-noop-accepted");
+    return true;
+#endif
+}
+
 size_t sc_mdns_browse_peers(uint32_t window_ms, sc_mdns_peer *out, size_t max_peers, bool *available_out) {
     (void)window_ms;
     (void)out;

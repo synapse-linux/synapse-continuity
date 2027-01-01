@@ -48,4 +48,49 @@ Architecture Decision Records (ADRs) under `docs/adr/` and indexed below.
 |First-party graphical plugin contract v1 (`ContinuityPopupContent` + `TouchHostWindow`), two-step consent latch, and 64 pinned GUI locale catalogs
 |Accepted
 |2026-12-30
+
+|link:../../adr/0009-dynamic-capability-registry-and-reactive-snapshot-ipc.md[0009]
+|Shared C17 dynamic capability registry (`capabilities/v2`) and reactive aggregated `snapshot`/`watch` IPC (`M02`/`M03`)
+|Accepted
+|2026-12-31
+
+|link:../../adr/0010-graphical-pairing-links-qr-and-capability-grants.md[0010]
+|Graphical pairing URIs (`synapse://pair/v1`), built-in ISO/IEC 18004 QR encoder, and per-peer granular capability grants (`M04`)
+|Accepted
+|2026-12-31
+
+|link:../../adr/0011-cross-platform-application-activity-handoff-v2-sdk.md[0011]
+|Cross-platform Application Activity Handoff v2 (`activity-handoff/v2`), revision conflict guard, and zero-dependency C17 SDK (`M07`)
+|Accepted
+|2027-01-01
+
+|link:../../adr/0012-streaming-chunked-file-and-directory-transfer-v2.md[0012]
+|Streaming 64 KiB constant-memory file & recursive directory transfer (`file-stream/v2`) with `.part` resume and free-space guard (`M05`)
+|Accepted
+|2027-01-01
+
+|link:../../adr/0013-universal-opt-in-clipboard-sync-v2.adoc[0013]
+|Universal opt-in multi-MIME clipboard synchronization (`clipboard-sync/v2`) with sensitive exclusion and SHA-256 anti-loop ring (`M06`)
+|Accepted
+|2027-01-01
+
+|link:../../adr/0014-universal-input-topology-and-safety-v2.adoc[0014]
+|Universal keyboard & pointer 2D screen topology (`input-topology/v2`), DPI scaling, and emergency local return chord (`M08`)
+|Accepted
+|2027-01-01
+
+|link:../../adr/0015-wireless-extended-display-vs-touch-deck.adoc[0015]
+|Strict separation of attached Auxiliary Touch Deck (`SYN-04`, `IMPLEMENTED`) and PipeWire Wireless Extended Display (`CONT-05`, `DESIGN`) (`M11`)
+|Accepted
+|2027-01-01
+
+|link:../../adr/0016-authenticated-av-and-screen-stream-receiver.adoc[0016]
+|Two-tier `CONT-06` architecture separating `media-control/v1` (MPRIS2/Win32) from PipeWire `av-stream/v1` receiver (`M12`)
+|Accepted
+|2027-01-01
+
+|link:../../adr/0017-optional-ecosystem-and-consent-gated-agent-api.adoc[0017]
+|Optional first-party Synapse ecosystem discovery and consent-gated local AI/automation staging API (`SYN-05`, `M13`)
+|Accepted
+|2027-01-01
 |===

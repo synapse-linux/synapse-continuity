@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: MIT
+= ADR-0013: Universal Opt-In Multi-MIME Clipboard Sync v2 (`M06`)
+
+== Status
+Accepted — Implemented in `src/clipboard_sync_v2.{h,c}` (Linux ↔ Windows active track; Android & macOS deferred by owner).
+
+== Context
+Manual sealed-`memfd` clipboard send/receive (`clipboard/v1`) prevents accidental exposure but does not cover multi-MIME synchronization (`text/plain`, `text/uri-list`, `text/html`, `image/png`, `application/x-synapse-file-refs+v1`), loop suppression, temporary pause, or password-manager exclusion hints.
+
+== Decision
+Implement a pure-C17, zero-dependency clipboard sync core (`src/clipboard_sync_v2.{h,c}`) wired into `SYC4` (`application/x-synapse-clipboard-sync+v2`) with:
+
+* *Fail-closed opt-in:* default `off` per peer and direction (`send` | `receive` | `bidirectional`), gated additionally by the existing `M04` `clipboard-sync` grant.
+* *Single-owner lease:* one active `sendOwner` and `receiveOwner` per direction to prevent competing daemons or duplicate relays.
+* *Sensitive-content exclusion:* rejects `passwordManagerHint`, `ConcealedType`, `TransientType`, `ExcludeClipboardContentFromMonitorProcessing`, `password`, and `secret` hints before wire serialization or spooling.
+* *Anti-loop & deduplication:* rejects `originPeer == local_peer_id` and hashes recorded in a 32-slot `0600` SHA-256 seen ring (`clipsync-v2-seen.json`).
+* *Zero-leakage invariant:* status, inbox list, and snapshot JSON outputs always report `redacted: true` and never include clipboard payload bytes or Base64.
+* *TTL & private spool:* incoming payloads are stored in `0600` files under `<state_dir>/clipsync-v2/`, automatically purged on expiry, and verified by SHA-256 on apply.
+
+== Consequences
+Both Linux Native and Portable C17 (including Windows 10/11) share the exact same authorization, exclusion, anti-loop, and redaction logic. Physical two-host qualification remains tracked as `PHYSICAL TEST PENDING`.

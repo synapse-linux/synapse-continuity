@@ -268,6 +268,54 @@ static bool perform_user_install(HINSTANCE hInst, const wchar_t *dest_dir,
         }
         RegCloseKey(hk);
     }
+
+    /* Phase 5 (M09-WIN-02/03): User-scope Explorer context menu & synapse:// URL protocol (zero UAC) */
+    {
+        const wchar_t *verb_lbl = trw(L"Send with Synapse Continuity...", L"Invia con Synapse Continuity...");
+        wchar_t share_cmd[MAX_PATH + 64];
+        wchar_t pair_cmd[MAX_PATH + 64];
+        wchar_t icon_val[MAX_PATH + 16];
+        _snwprintf(share_cmd, MAX_PATH + 63, L"\"%ls\" --share-file \"%%1\"", gui_exe);
+        _snwprintf(pair_cmd, MAX_PATH + 63, L"\"%ls\" --pair-uri \"%%1\"", gui_exe);
+        _snwprintf(icon_val, MAX_PATH + 15, L"\"%ls\",0", gui_exe);
+        share_cmd[MAX_PATH + 63] = pair_cmd[MAX_PATH + 63] = icon_val[MAX_PATH + 15] = L'\0';
+
+        static const wchar_t *const shell_keys[2] = {
+            L"Software\\Classes\\*\\shell\\SynapseContinuity",
+            L"Software\\Classes\\Directory\\shell\\SynapseContinuity"
+        };
+        for (int i = 0; i < 2; ++i) {
+            HKEY sk = NULL;
+            if (RegCreateKeyExW(HKEY_CURRENT_USER, shell_keys[i], 0, NULL, 0, KEY_SET_VALUE, NULL, &sk, NULL) == ERROR_SUCCESS) {
+                RegSetValueExW(sk, NULL, 0, REG_SZ, (const BYTE *)verb_lbl, (DWORD)((wcslen(verb_lbl) + 1) * sizeof(wchar_t)));
+                RegSetValueExW(sk, L"Icon", 0, REG_SZ, (const BYTE *)gui_exe, (DWORD)((wcslen(gui_exe) + 1) * sizeof(wchar_t)));
+                HKEY ck = NULL;
+                if (RegCreateKeyExW(sk, L"command", 0, NULL, 0, KEY_SET_VALUE, NULL, &ck, NULL) == ERROR_SUCCESS) {
+                    RegSetValueExW(ck, NULL, 0, REG_SZ, (const BYTE *)share_cmd, (DWORD)((wcslen(share_cmd) + 1) * sizeof(wchar_t)));
+                    RegCloseKey(ck);
+                }
+                RegCloseKey(sk);
+            }
+        }
+        HKEY pk = NULL;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\synapse", 0, NULL, 0, KEY_SET_VALUE, NULL, &pk, NULL) == ERROR_SUCCESS) {
+            const wchar_t *proto_desc = L"URL:Synapse Continuity Protocol";
+            const wchar_t *empty_w = L"";
+            RegSetValueExW(pk, NULL, 0, REG_SZ, (const BYTE *)proto_desc, (DWORD)((wcslen(proto_desc) + 1) * sizeof(wchar_t)));
+            RegSetValueExW(pk, L"URL Protocol", 0, REG_SZ, (const BYTE *)empty_w, sizeof(wchar_t));
+            HKEY ik = NULL;
+            if (RegCreateKeyExW(pk, L"DefaultIcon", 0, NULL, 0, KEY_SET_VALUE, NULL, &ik, NULL) == ERROR_SUCCESS) {
+                RegSetValueExW(ik, NULL, 0, REG_SZ, (const BYTE *)icon_val, (DWORD)((wcslen(icon_val) + 1) * sizeof(wchar_t)));
+                RegCloseKey(ik);
+            }
+            HKEY ck = NULL;
+            if (RegCreateKeyExW(pk, L"shell\\open\\command", 0, NULL, 0, KEY_SET_VALUE, NULL, &ck, NULL) == ERROR_SUCCESS) {
+                RegSetValueExW(ck, NULL, 0, REG_SZ, (const BYTE *)pair_cmd, (DWORD)((wcslen(pair_cmd) + 1) * sizeof(wchar_t)));
+                RegCloseKey(ck);
+            }
+            RegCloseKey(pk);
+        }
+    }
     return true;
 }
 

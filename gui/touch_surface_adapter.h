@@ -2,9 +2,11 @@
 #ifndef SYNAPSE_CONTINUITY_TOUCH_SURFACE_ADAPTER_H
 #define SYNAPSE_CONTINUITY_TOUCH_SURFACE_ADAPTER_H
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QProcess>
 #include <QString>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -70,6 +72,9 @@ class SynapseTouchSurfaceAdapter : public QObject {
     // Registered Activity Handoff (activity-handoff/v1)
     Q_PROPERTY(QVariantList handoffOffers READ handoffOffers NOTIFY suiteChanged)
     Q_PROPERTY(int handoffOfferCount READ handoffOfferCount NOTIFY suiteChanged)
+    Q_PROPERTY(QVariantList activitiesV2 READ activitiesV2 NOTIFY suiteChanged)
+    Q_PROPERTY(int activityV2Count READ activityV2Count NOTIFY suiteChanged)
+    Q_PROPERTY(QVariantMap lastActivityResume READ lastActivityResume NOTIFY suiteChanged)
 
     // Opt-in Peer Attention Ring (find-ring/v1)
     Q_PROPERTY(bool ringArmed READ ringArmed NOTIFY suiteChanged)
@@ -82,6 +87,8 @@ class SynapseTouchSurfaceAdapter : public QObject {
     Q_PROPERTY(QString selectedInputEdge READ selectedInputEdge WRITE setSelectedInputEdge NOTIFY inputChanged)
     Q_PROPERTY(bool inputSessionActive READ inputSessionActive NOTIFY inputChanged)
     Q_PROPERTY(QString inputSessionMode READ inputSessionMode NOTIFY inputChanged)
+    Q_PROPERTY(QVariantList inputTopologyDevices READ inputTopologyDevices NOTIFY inputChanged)
+    Q_PROPERTY(QString inputEmergencyHotkey READ inputEmergencyHotkey NOTIFY inputChanged)
 
     // Operational selection & drafts owned by C++ bridge (preserved across hide/reload/theme/locale)
     Q_PROPERTY(QString selectedPeerId READ selectedPeerId WRITE setSelectedPeerId NOTIFY selectionChanged)
@@ -96,6 +103,12 @@ class SynapseTouchSurfaceAdapter : public QObject {
     Q_PROPERTY(QString draftPairPeerId READ draftPairPeerId WRITE setDraftPairPeerId NOTIFY draftsChanged)
     Q_PROPERTY(QString draftPairPubkey READ draftPairPubkey WRITE setDraftPairPubkey NOTIFY draftsChanged)
     Q_PROPERTY(QString draftPairLabel READ draftPairLabel WRITE setDraftPairLabel NOTIFY draftsChanged)
+    Q_PROPERTY(QString pairInviteUri READ pairInviteUri NOTIFY pairingChanged)
+    Q_PROPERTY(QString pairInviteQrDataUri READ pairInviteQrDataUri NOTIFY pairingChanged)
+    Q_PROPERTY(QString lastPairSas READ lastPairSas NOTIFY pairingChanged)
+    Q_PROPERTY(QString lastPairedPeerId READ lastPairedPeerId NOTIFY pairingChanged)
+    Q_PROPERTY(QVariantMap peerGrants READ peerGrants NOTIFY pairingChanged)
+    Q_PROPERTY(QString peerGrantsPeerId READ peerGrantsPeerId NOTIFY pairingChanged)
 
     // Read-only themed in-window file chooser state
     Q_PROPERTY(QString browserDir READ browserDir NOTIFY browserChanged)
@@ -111,9 +124,22 @@ class SynapseTouchSurfaceAdapter : public QObject {
     Q_PROPERTY(QString confirmationDetail READ confirmationDetail WRITE setConfirmationDetail NOTIFY confirmationChanged)
     Q_PROPERTY(QString confirmationFileName READ confirmationFileName NOTIFY confirmationChanged)
 
-    // Diagnostics (bounded machine codes mapped to translated UI strings in QML)
+    // M06-UI: Multimedia Clipboard History & Quick Picker
+    Q_PROPERTY(QVariantList clipboardHistory READ clipboardHistory NOTIFY clipboardHistoryChanged)
+    Q_PROPERTY(int clipboardHistoryCount READ clipboardHistoryCount NOTIFY clipboardHistoryChanged)
+    Q_PROPERTY(QString clipboardSearchQuery READ clipboardSearchQuery WRITE setClipboardSearchQuery NOTIFY clipboardHistoryChanged)
+    Q_PROPERTY(QString clipboardKindFilter READ clipboardKindFilter WRITE setClipboardKindFilter NOTIFY clipboardHistoryChanged)
+
+    // Diagnostics & M02/M03 Reactive Telemetry / Dynamic Capability Registry
     Q_PROPERTY(QString lastError READ lastError NOTIFY errorChanged)
     Q_PROPERTY(QString lastStatus READ lastStatus NOTIFY statusChanged)
+    Q_PROPERTY(QVariantList capabilityRegistry READ capabilityRegistry NOTIFY capabilitiesChanged)
+    Q_PROPERTY(QVariantMap capabilitySummary READ capabilitySummary NOTIFY capabilitiesChanged)
+    Q_PROPERTY(qint64 lastSnapshotEpochMs READ lastSnapshotEpochMs NOTIFY telemetryChanged)
+    Q_PROPERTY(qint64 snapshotAgeMs READ snapshotAgeMs NOTIFY telemetryChanged)
+    Q_PROPERTY(bool snapshotStale READ snapshotStale NOTIFY telemetryChanged)
+    Q_PROPERTY(bool watchConnected READ watchConnected NOTIFY telemetryChanged)
+    Q_PROPERTY(int processesSpawnedTotal READ processesSpawnedTotal NOTIFY telemetryChanged)
 
 public:
     explicit SynapseTouchSurfaceAdapter(const QString &backendBinary,
@@ -176,6 +202,9 @@ public:
 
     QVariantList handoffOffers() const { return m_handoffOffers; }
     int handoffOfferCount() const { return m_handoffOffers.size(); }
+    QVariantList activitiesV2() const { return m_activitiesV2; }
+    int activityV2Count() const { return m_activitiesV2.size(); }
+    QVariantMap lastActivityResume() const { return m_lastActivityResume; }
 
     bool ringArmed() const { return m_ringArmed; }
     bool ringRequireVerified() const { return m_ringRequireVerified; }
@@ -203,6 +232,8 @@ public:
     void setSelectedInputEdge(const QString &edge);
     bool inputSessionActive() const { return m_inputProc && m_inputProc->state() != QProcess::NotRunning; }
     QString inputSessionMode() const { return m_inputSessionMode; }
+    QVariantList inputTopologyDevices() const { return m_inputTopologyDevices; }
+    QString inputEmergencyHotkey() const { return m_inputEmergencyHotkey; }
 
     QString draftRingNote() const { return m_draftRingNote; }
     void setDraftRingNote(const QString &note);
@@ -228,6 +259,17 @@ public:
 
     QString lastError() const { return m_lastError; }
     QString lastStatus() const { return m_lastStatus; }
+    QVariantList capabilityRegistry() const { return m_capabilityRegistry; }
+    QVariantMap capabilitySummary() const { return m_capabilitySummary; }
+    qint64 lastSnapshotEpochMs() const { return m_lastSnapshotEpochMs; }
+    qint64 snapshotAgeMs() const {
+        return m_snapshotClock.isValid() ? m_snapshotClock.elapsed() : -1;
+    }
+    bool snapshotStale() const { return m_snapshotStale; }
+    bool watchConnected() const {
+        return m_watchProc && m_watchProc->state() == QProcess::Running;
+    }
+    int processesSpawnedTotal() const { return m_processesSpawnedTotal; }
 
     // Plugin lifecycle boundaries
     Q_INVOKABLE bool requestHide() const { return !m_confirmationPending; }
@@ -244,18 +286,58 @@ public:
     Q_INVOKABLE bool startInputShare(const QString &peerId, const QString &edge);
     Q_INVOKABLE bool startInputReceive(const QString &peerId);
     Q_INVOKABLE void stopInputSession();
+    Q_INVOKABLE bool refreshInputTopology();
+    Q_INVOKABLE bool placeInputPeer(const QString &peerId, const QString &edge,
+                                    const QString &label = QString(),
+                                    int width = 1920, int height = 1080,
+                                    double dpiScale = 1.0);
+    Q_INVOKABLE bool removeInputPeer(const QString &peerId);
+    Q_INVOKABLE bool triggerEmergencyInputReturn();
 
     // Device Trust Pairing & Revocation (Ed25519 + SAS)
     Q_INVOKABLE bool pairTrustedPeer(const QString &peerId, const QString &pubkeyHex,
                                      const QString &label);
     Q_INVOKABLE bool revokeTrustedPeer(const QString &peerId);
 
+    // M04: Graphical pairing invite (URI + QR SVG), URI import and per-peer capability grants
+    Q_INVOKABLE bool createPairInvite(const QString &host = QString(), int port = 0,
+                                      const QString &label = QString());
+    Q_INVOKABLE bool acceptPairUri(const QString &uri, const QString &label = QString());
+    Q_INVOKABLE bool refreshPeerGrants(const QString &peerId);
+    Q_INVOKABLE bool setPeerGrant(const QString &peerId, const QString &scope, bool allowed,
+                                  int ttlSeconds = 0);
+    QString pairInviteUri() const { return m_pairInviteUri; }
+    QString pairInviteQrDataUri() const { return m_pairInviteQrDataUri; }
+    QString lastPairSas() const { return m_lastPairSas; }
+    QString lastPairedPeerId() const { return m_lastPairedPeerId; }
+    QVariantMap peerGrants() const { return m_peerGrants; }
+    QString peerGrantsPeerId() const { return m_peerGrantsPeerId; }
+
     // Themed in-window file browser
     Q_INVOKABLE bool browseDirectory(const QString &dirPath = QString());
     Q_INVOKABLE bool browseParentDirectory();
 
-    // Refresh & TD0/TD2a display operations
+    // Refresh, Reactive Persistent Watch (M03) & TD0/TD2a display operations
+    // M06-UI: Multimedia Clipboard History actions
+    QVariantList clipboardHistory() const { return m_clipboardHistory; }
+    int clipboardHistoryCount() const { return static_cast<int>(m_clipboardHistory.size()); }
+    QString clipboardSearchQuery() const { return m_clipboardSearchQuery; }
+    QString clipboardKindFilter() const { return m_clipboardKindFilter; }
+    Q_INVOKABLE void setClipboardSearchQuery(const QString &query);
+    Q_INVOKABLE void setClipboardKindFilter(const QString &kind);
+    Q_INVOKABLE bool refreshClipboardHistory();
+    Q_INVOKABLE QString readClipboardItemFullText(const QString &id) const;
+    Q_INVOKABLE bool openClipboardItem(const QString &id);
+    Q_INVOKABLE bool dispatchCompositorPaste();
+    Q_INVOKABLE bool restoreClipboardItem(const QString &id);
+    Q_INVOKABLE bool togglePinClipboardItem(const QString &id, bool pinned);
+    Q_INVOKABLE bool deleteClipboardItem(const QString &id);
+    Q_INVOKABLE bool clearClipboardHistory(bool includePinned = false);
+
     Q_INVOKABLE bool refresh();
+    Q_INVOKABLE bool refreshLegacyMultiProcess();
+    Q_INVOKABLE bool startReactiveWatch(int intervalMs = 400);
+    Q_INVOKABLE void stopReactiveWatch();
     Q_INVOKABLE bool refreshSuite();
     Q_INVOKABLE bool setPowerState(const QString &state, int brightness = -1);
     Q_INVOKABLE bool touchWake();
@@ -297,6 +379,13 @@ public:
                                            const QString &uri, const QString &title,
                                            int ttlSeconds = 300, bool requireCrypto = true);
     Q_INVOKABLE bool dismissHandoff(const QString &handoffId);
+    // M07: Rich Cross-Platform Activity Handoff v2
+    Q_INVOKABLE bool inspectActivityV2(const QString &activityId, const QString &localFile = QString());
+    Q_INVOKABLE bool resumeActivityV2(const QString &activityId,
+                                      const QString &conflictPolicy = QStringLiteral("abort"),
+                                      bool launch = true,
+                                      const QString &localFile = QString());
+    Q_INVOKABLE bool dismissActivityV2(const QString &activityId);
 
     // Peer Attention Ring
     Q_INVOKABLE bool armRing(int durationSeconds = 900, bool requireVerified = true);
@@ -317,12 +406,19 @@ signals:
     void draftsChanged();
     void browserChanged();
     void confirmationChanged();
+    void capabilitiesChanged();
+    void telemetryChanged();
+    void clipboardHistoryChanged();
     void errorChanged();
     void statusChanged();
+    void pairingChanged();
 
 private:
     bool runBackendJson(const QStringList &args, QVariantMap *outObj,
-                        const QByteArray &stdinBytes = QByteArray());
+                        const QByteArray &stdinBytes = QByteArray(),
+                        QByteArray *stderrOut = nullptr);
+    bool applyAggregatedSnapshot(const QVariantMap &snap);
+    void onWatchReadyRead();
     void applyDisplayStatus(const QVariantMap &doc);
     bool refreshDashboards(const QString &processName, const QString &windowTitle);
     bool loadActiveProfileWidgets(const QString &profileId);
@@ -381,6 +477,8 @@ private:
     QVariantList m_localMediaPlayers;
     QVariantList m_peerMediaReports;
     QVariantList m_handoffOffers;
+    QVariantList m_activitiesV2;
+    QVariantMap m_lastActivityResume;
 
     bool m_ringArmed = false;
     bool m_ringRequireVerified = true;
@@ -398,9 +496,17 @@ private:
     QString m_draftPairPeerId;
     QString m_draftPairPubkey;
     QString m_draftPairLabel;
+    QString m_pairInviteUri;
+    QString m_pairInviteQrDataUri;
+    QString m_lastPairSas;
+    QString m_lastPairedPeerId;
+    QVariantMap m_peerGrants;
+    QString m_peerGrantsPeerId;
 
     QString m_selectedInputEdge = QStringLiteral("right");
     QString m_inputSessionMode;
+    QVariantList m_inputTopologyDevices;
+    QString m_inputEmergencyHotkey = QStringLiteral("Ctrl+Alt+Shift+Escape");
     QProcess *m_inputProc = nullptr;
 
     QString m_browserDir;
@@ -417,6 +523,17 @@ private:
 
     QString m_lastError;
     QString m_lastStatus;
+    QVariantList m_clipboardHistory;
+    QString m_clipboardSearchQuery;
+    QString m_clipboardKindFilter = QStringLiteral("all");
+    QVariantList m_capabilityRegistry;
+    QVariantMap m_capabilitySummary;
+    qint64 m_lastSnapshotEpochMs = 0;
+    QElapsedTimer m_snapshotClock;
+    bool m_snapshotStale = false;
+    int m_processesSpawnedTotal = 0;
+    QProcess *m_watchProc = nullptr;
+    QByteArray m_watchBuffer;
 };
 
 #endif

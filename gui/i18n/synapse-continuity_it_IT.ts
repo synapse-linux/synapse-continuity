@@ -551,5 +551,225 @@
       <source>Synapse Auxiliary Touch Screen</source>
       <translation>Schermo Touch Ausiliario Synapse</translation>
     </message>
-  </context>
+    <message id="continuity.pairing.qrHeading">
+      <source>Pair with a QR Code</source>
+      <translation>Associa con codice QR</translation>
+    </message>
+    <message id="continuity.pairing.qrHint">
+      <source>Show this code on this device and scan or paste it on the other one. Compare the six-digit code on both screens before sharing anything.</source>
+      <translation>Mostra questo codice su questo dispositivo e scansionalo o incollalo sull&apos;altro. Confronta il codice a sei cifre su entrambi gli schermi prima di condividere.</translation>
+    </message>
+    <message id="continuity.pairing.showInvite">
+      <source>Show My Pairing Code</source>
+      <translation>Mostra il mio codice</translation>
+    </message>
+    <message id="continuity.pairing.copyInvite">
+      <source>Copy Link</source>
+      <translation>Copia link</translation>
+    </message>
+    <message id="continuity.pairing.uriPlaceholder">
+      <source>Paste a synapse://pair link</source>
+      <translation>Incolla un link synapse://pair</translation>
+    </message>
+    <message id="continuity.pairing.acceptAction">
+      <source>Pair from Link</source>
+      <translation>Associa da link</translation>
+    </message>
+    <message id="continuity.pairing.sasLabel">
+      <source>Verification code: %1 — it must match on both devices.</source>
+      <translation>Codice di verifica: %1 — deve coincidere su entrambi i dispositivi.</translation>
+    </message>
+    <message id="continuity.grants.heading">
+      <source>Permissions for %1</source>
+      <translation>Autorizzazioni per %1</translation>
+    </message>
+    <message id="continuity.grants.files">
+      <source>Receive files</source>
+      <translation>Ricevere file</translation>
+    </message>
+    <message id="continuity.grants.clipboard">
+      <source>Receive clipboard and messages</source>
+      <translation>Ricevere appunti e messaggi</translation>
+    </message>
+    <message id="continuity.grants.clipboard-sync">
+      <source>Automatic clipboard sync</source>
+      <translation>Sincronizzazione automatica appunti</translation>
+    </message>
+    <message id="continuity.grants.handoff">
+      <source>Continue activities</source>
+      <translation>Continuare le attività</translation>
+    </message>
+    <message id="continuity.grants.input">
+      <source>Control this keyboard and pointer</source>
+      <translation>Controllare tastiera e puntatore</translation>
+    </message>
+    <message id="continuity.grants.media">
+      <source>Media status and controls</source>
+      <translation>Stato e controlli multimediali</translation>
+    </message>
+    <message id="continuity.grants.ring">
+      <source>Ring this device</source>
+      <translation>Far squillare questo dispositivo</translation>
+    </message>
+    <message id="continuity.grants.ai-agent">
+      <source>Local automation and AI agents</source>
+      <translation>Automazione locale e agenti AI</translation>
+    </message>
+    <message id="continuity.grants.on">
+      <source>Allowed</source>
+      <translation>Consentito</translation>
+    </message>
+    <message id="continuity.grants.off">
+      <source>Blocked</source>
+      <translation>Bloccato</translation>
+    </message>
+    <message id="continuity.grants.manage">
+      <source>Permissions</source>
+      <translation>Autorizzazioni</translation>
+    </message>
+    <message id="continuity.share.dropHint">
+      <source>Drop a file or folder here to share</source>
+      <translation>Trascina qui un file o una cartella da condividere</translation>
+    </message>
+    <message id="continuity.cliphist.title">
+    <source>Clipboard History</source>
+    <translation>Cronologia Appunti</translation>
+  </message>
+  <message id="continuity.cliphist.searchPlaceholder">
+    <source>Search text, images, links, colors, or device…</source>
+    <translation>Cerca testo, immagini, link, colori o dispositivo…</translation>
+  </message>
+  <message id="continuity.cliphist.filterAll">
+    <source>All</source>
+    <translation>Tutte</translation>
+  </message>
+  <message id="continuity.cliphist.filterImages">
+    <source>Images</source>
+    <translation>Immagini</translation>
+  </message>
+  <message id="continuity.cliphist.filterText">
+    <source>Text</source>
+    <translation>Testo</translation>
+  </message>
+  <message id="continuity.cliphist.filterLinks">
+    <source>Links</source>
+    <translation>Link</translation>
+  </message>
+  <message id="continuity.cliphist.filterColors">
+    <source>Colors</source>
+    <translation>Colori</translation>
+  </message>
+  <message id="continuity.cliphist.filterFiles">
+    <source>Files</source>
+    <translation>File</translation>
+  </message>
+  <message id="continuity.cliphist.filterPinned">
+    <source>Pinned</source>
+    <translation>Fissate</translation>
+  </message>
+  <message id="continuity.cliphist.empty">
+    <source>No clipboard items match the current filter.</source>
+    <translation>Nessun elemento corrisponde al filtro.</translation>
+  </message>
+  <message id="continuity.cliphist.pinnedBadge">
+    <source>PIN</source>
+    <translation>PIN</translation>
+  </message>
+  <message id="continuity.cliphist.pinToggle">
+    <source>Pin / Unpin</source>
+    <translation>Fissa / Sblocca</translation>
+  </message>
+  <message id="continuity.cliphist.delete">
+    <source>Delete</source>
+    <translation>Elimina</translation>
+  </message>
+  <message id="continuity.cliphist.previewTitle">
+    <source>Preview</source>
+    <translation>Anteprima</translation>
+  </message>
+  <message id="continuity.cliphist.emptyHint">
+    <source>Copy text, links, colors, or images to populate history.</source>
+    <translation>Copia testo, link, colori o immagini per popolare la cronologia.</translation>
+  </message>
+  <message id="continuity.cliphist.paste">
+    <source>Paste</source>
+    <translation>Incolla</translation>
+  </message>
+  <message id="continuity.cliphist.copyOnly">
+    <source>Copy</source>
+    <translation>Copia</translation>
+  </message>
+  <message id="continuity.cliphist.open">
+    <source>Open</source>
+    <translation>Apri</translation>
+  </message>
+  <message id="continuity.cliphist.keyPaste">
+    <source>↵ Paste</source>
+    <translation>↵ Incolla</translation>
+  </message>
+  <message id="continuity.cliphist.keyCopy">
+    <source>⇧↵ Copy</source>
+    <translation>⇧↵ Copia</translation>
+  </message>
+  <message id="continuity.cliphist.keyOpen">
+    <source>⌥↵ Open</source>
+    <translation>⌥↵ Apri</translation>
+  </message>
+  <message id="continuity.cliphist.keyDelete">
+    <source>^D Delete</source>
+    <translation>^D Elimina</translation>
+  </message>
+  <message id="continuity.cliphist.keyClear">
+    <source>⇧^D Clear</source>
+    <translation>⇧^D Svuota</translation>
+  </message>
+  <message id="continuity.cliphist.keyPin">
+    <source>^P Pin</source>
+    <translation>^P Fissa</translation>
+  </message>
+  <message id="continuity.cliphist.keyFilter">
+    <source>Tab Filter</source>
+    <translation>Tab Filtro</translation>
+  </message>
+  <message id="continuity.cliphist.keyClose">
+    <source>Esc Close</source>
+    <translation>Esc Chiudi</translation>
+  </message>
+  <message id="continuity.cliphist.metaDevice">
+    <source>Device</source>
+    <translation>Dispositivo</translation>
+  </message>
+  <message id="continuity.cliphist.metaSize">
+    <source>Size</source>
+    <translation>Dimensione</translation>
+  </message>
+  <message id="continuity.cliphist.metaType">
+    <source>Type</source>
+    <translation>Tipo</translation>
+  </message>
+  <message id="continuity.input.topologyHeading">
+    <source>2D Screen Arrangement</source>
+    <translation>Disposizione Schermi 2D</translation>
+  </message>
+  <message id="continuity.input.topologyHint">
+    <source>Place peers around your local display. Pointer crossing normalizes DPI scale automatically.</source>
+    <translation>Posiziona i dispositivi intorno allo schermo locale. Il passaggio ai bordi normalizza automaticamente lo scaling DPI.</translation>
+  </message>
+  <message id="continuity.input.placeAction">
+    <source>Place Peer on Edge</source>
+    <translation>Posiziona sul bordo</translation>
+  </message>
+  <message id="continuity.input.localHostBadge">
+    <source>THIS PC</source>
+    <translation>QUESTO PC</translation>
+  </message>
+  <message id="continuity.input.emergencyHotkeyLabel">
+    <source>Emergency return:</source>
+    <translation>Ritorno di emergenza:</translation>
+  </message>
+  <message id="continuity.input.emergencyReturnAction">
+    <source>Emergency Return</source>
+    <translation>Ritorno d'emergenza</translation>
+  </message>
+</context>
 </TS>

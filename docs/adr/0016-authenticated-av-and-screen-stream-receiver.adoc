@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MIT
+= ADR-0016: Authenticated Audio, Video & Screen Stream Receiver (`CONT-06` Tier 2)
+
+* **Status:** Accepted
+* **Date:** 2027-01-01
+* **Milestone:** `M12` (`P3-04`)
+* **Related:** ADR-0006 (`SYC4` transport), ADR-0010 (M04 `media` grant), ADR-0015 (wireless extended display)
+
+== Context
+
+Synapse Continuity implements cross-platform remote playback inventory and
+allowlisted transport commands (`synapse.continuity.media-control/v1`):
+
+* On Linux: session D-Bus MPRIS2 inventory (`media players`), capability-checked
+  control (`media command`), and peer playback snapshots (`media send`,
+  `peers media`).
+* On Windows 10/11 (`M09-WIN-05`): zero-DLL Win32 system media session probe and
+  `SendInput` (`VK_MEDIA_*`) transport dispatch with matching JSON contracts.
+
+Playback metadata and transport control are useful, but they do **not** transmit
+audio or video frames across devices. Operators also expect the ability to cast
+audio, video, or a selected window/screen from one paired node to another
+workstation's speakers or display (`CONT-06`).
+
+== Decision
+
+`CONT-06` is governed as a **two-tier architecture** so playback control and
+real-time A/V streaming are never conflated:
+
+1. **Tier 1 — Remote Media Metadata & Transport (`synapse.continuity.media-control/v1`, `IMPLEMENTED`):**
+   * Exposes read-only player metadata and strictly allowlisted playback
+     commands (`play-pause`, `play`, `pause`, `next`, `previous`, `stop`,
+     `seek-relative`, `seek-to`, `mute`) over `SYC4` + M04 `media` grant.
+   * Audio and video remain on the originating device.
+
+2. **Tier 2 — Authenticated A/V & Screen Stream Receiver (`synapse.continuity.av-stream/v1`, `DESIGN`):**
+   * **Control Plane:** Negotiated exclusively over a mutual `Ed25519`/`X25519`
+     `SYC4` session (`--crypto required`) after checking the peer's M04 `media`
+     capability grant and obtaining an explicit local receiver acceptance latch
+     (no silent auto-playback or unsolicited fullscreen takeover).
+   * **Audio Path:** PipeWire network audio source/sink using low-latency Opus
+     (or uncompressed PCM on gigabit LAN) encrypted with per-session
+     `HKDF-SHA256` keys and sequence-numbered replay protection.
+   * **Video / Window Path:** Optional PipeWire `ScreenCast` stream (reusing the
+     hardware encoder probe and adaptive frame-drop backpressure defined in
+     ADR-0015) rendered inside a dedicated, non-privileged receiver window with
+     a visible source-peer banner and one-click mute/disconnect control.
+   * **Failure & Revocation Semantics:** Revoking the `media` grant or losing
+     control-plane heartbeats for 2 s immediately mutes the local PipeWire sink,
+     closes the receiver surface, and wipes session media keys.
+
+== Consequences
+
+* Tier 1 (`media-control/v1`) is already usable and tested across Linux and
+  Windows (`M09-WIN-05`) with zero external media-server dependencies.
+* Tier 2 (`av-stream/v1`) remains honestly marked `DESIGN` until PipeWire audio
+  sink/source transport, receiver UI consent, and physical latency/jitter
+  qualification are implemented and verified.

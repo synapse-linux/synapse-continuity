@@ -442,6 +442,7 @@ int continuity_native_server_start(int *listen_fd, uint16_t *port);
 int continuity_native_server_start_lan(int *listen_fd, uint16_t *port);
 int continuity_native_server_start_lan_port(int *listen_fd, uint16_t port);
 int continuity_native_server_start_loopback_port(int *listen_fd, uint16_t port);
+int continuity_native_server_start_addr_port(int *listen_fd, const char *bind_ip, uint16_t port);
 int continuity_native_server_accept(int listen_fd, char *peer_id_out, size_t peer_cap, char *mime_out, size_t mime_cap, int *payload_fd, uint64_t *len_out);
 int continuity_native_input_handshake_client(int peer, const char *local_peer_id,
                                              const char *selected_peer_id,

@@ -394,6 +394,177 @@ private slots:
         daemon.terminate();
         daemon.waitForFinished(5000);
     }
+
+    void testGraphicalPairingQrAndCapabilityGrantsM04() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString dirA = tmp.filePath(QStringLiteral("pair-a"));
+        const QString dirB = tmp.filePath(QStringLiteral("pair-b"));
+        SynapseTouchSurfaceAdapter a(m_cliBin, dirA);
+        a.setSocketPath(tmp.filePath(QStringLiteral("a.sock")));
+        a.setPeerIdOverride(QStringLiteral("peer-qralpha00001"));
+        SynapseTouchSurfaceAdapter b(m_cliBin, dirB);
+        b.setSocketPath(tmp.filePath(QStringLiteral("b.sock")));
+        b.setPeerIdOverride(QStringLiteral("peer-qrbeta000002"));
+
+        // Hostile inputs are refused before any backend process is spawned.
+        const int spawnedBefore = a.processesSpawnedTotal();
+        QVERIFY(!a.createPairInvite(QStringLiteral("evil;rm -rf"), 52419, QString()));
+        QVERIFY(!a.acceptPairUri(QStringLiteral("javascript:alert(1)")));
+        QVERIFY(!a.acceptPairUri(QStringLiteral("synapse://pair/v1?p=peer-x&l=a b")));
+        QVERIFY(!a.setPeerGrant(QStringLiteral("peer-qrbeta000002"), QStringLiteral("root"), true));
+        QCOMPARE(a.processesSpawnedTotal(), spawnedBefore);
+
+        QVERIFY(a.createPairInvite(QStringLiteral("127.0.0.1"), 52419, QStringLiteral("Desk")));
+        QVERIFY(a.pairInviteUri().startsWith(QStringLiteral("synapse://pair/v1?p=peer-qralpha00001")));
+        QVERIFY(a.pairInviteQrDataUri().startsWith(QStringLiteral("data:image/svg+xml;base64,")));
+        QVERIFY(b.createPairInvite());
+
+        // Self-import is rejected; cross-import pairs both sides with identical SAS.
+        QVERIFY(!a.acceptPairUri(a.pairInviteUri()));
+        QVERIFY(b.acceptPairUri(a.pairInviteUri()));
+        QVERIFY(a.acceptPairUri(b.pairInviteUri()));
+        QCOMPARE(b.lastPairedPeerId(), QStringLiteral("peer-qralpha00001"));
+        QCOMPARE(a.lastPairedPeerId(), QStringLiteral("peer-qrbeta000002"));
+        QVERIFY(!a.lastPairSas().isEmpty());
+        QCOMPARE(a.lastPairSas(), b.lastPairSas());
+
+        // Default grants: files on, input off; toggling persists through the backend.
+        QCOMPARE(a.peerGrantsPeerId(), QStringLiteral("peer-qrbeta000002"));
+        QVERIFY(a.peerGrants().value(QStringLiteral("files")).toMap().value(QStringLiteral("effective")).toBool());
+        QVERIFY(!a.peerGrants().value(QStringLiteral("input")).toMap().value(QStringLiteral("effective")).toBool());
+        QVERIFY(a.setPeerGrant(QStringLiteral("peer-qrbeta000002"), QStringLiteral("files"), false));
+        QVERIFY(!a.peerGrants().value(QStringLiteral("files")).toMap().value(QStringLiteral("effective")).toBool());
+        QVERIFY(a.setPeerGrant(QStringLiteral("peer-qrbeta000002"), QStringLiteral("input"), true, 600));
+        const QVariantMap input = a.peerGrants().value(QStringLiteral("input")).toMap();
+        QVERIFY(input.value(QStringLiteral("effective")).toBool());
+        QVERIFY(input.value(QStringLiteral("expiresAt")).toLongLong() > 0);
+
+        // Revoking trust revokes every grant.
+        QVERIFY(a.revokeTrustedPeer(QStringLiteral("peer-qrbeta000002")));
+        QVERIFY(a.refreshPeerGrants(QStringLiteral("peer-qrbeta000002")));
+        for (const QVariant &g : a.peerGrants()) {
+            QVERIFY(!g.toMap().value(QStringLiteral("effective")).toBool());
+        }
+    }
+
+    void testReactiveWatchAndDynamicCapabilityRegistryV2() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString stateDir = tmp.filePath(QStringLiteral("reactive-state"));
+        const QString peerDir = tmp.filePath(QStringLiteral("peer-state"));
+        const QString sockPath = tmp.filePath(QStringLiteral("reactive.sock"));
+
+        // Generate identity for a remote peer so we can test dynamic capability transition
+        QByteArray peerIdJson;
+        QVERIFY(runCli(peerDir, QStringLiteral("peer-gamma0000003"),
+                       {QStringLiteral("identity"), QStringLiteral("--format"), QStringLiteral("json")},
+                       &peerIdJson));
+        const QString peerPub = QJsonDocument::fromJson(peerIdJson).object().value(QStringLiteral("pubkeyHex")).toString();
+        QVERIFY(!peerPub.isEmpty());
+
+        SynapseTouchSurfaceAdapter adapter(m_cliBin, stateDir);
+        adapter.setSocketPath(sockPath);
+        adapter.setPeerIdOverride(QStringLiteral("peer-local0000001"));
+
+        // 1. Measure legacy 15-subprocess refresh vs 1-process aggregated snapshot
+        const int beforeLegacy = adapter.processesSpawnedTotal();
+        QVERIFY(adapter.refreshLegacyMultiProcess());
+        const int legacySpawned = adapter.processesSpawnedTotal() - beforeLegacy;
+        QCOMPARE(legacySpawned, 15);
+
+        const int beforeSnapshot = adapter.processesSpawnedTotal();
+        QVERIFY(adapter.refresh());
+        const int snapshotSpawned = adapter.processesSpawnedTotal() - beforeSnapshot;
+        QCOMPARE(snapshotSpawned, 1);
+        QVERIFY(adapter.loaded());
+        QVERIFY(!adapter.snapshotStale());
+        QCOMPARE(adapter.capabilityRegistry().size(), 24);
+
+        // Before pairing any peer, CONT-01 reports userAuthorized=false / no-trusted-peer
+        auto findCap = [&](const QString &capId) -> QVariantMap {
+            for (const QVariant &v : adapter.capabilityRegistry()) {
+                const QVariantMap m = v.toMap();
+                if (m.value(QStringLiteral("id")).toString() == capId) return m;
+            }
+            return {};
+        };
+        const QVariantMap cont01Before = findCap(QStringLiteral("CONT-01"));
+        QCOMPARE(cont01Before.value(QStringLiteral("implemented")).toBool(), true);
+        QCOMPARE(cont01Before.value(QStringLiteral("compiled")).toBool(), true);
+        QCOMPARE(cont01Before.value(QStringLiteral("userAuthorized")).toBool(), false);
+        QCOMPARE(cont01Before.value(QStringLiteral("unavailableReason")).toString(),
+                 QStringLiteral("no-trusted-peers"));
+
+        // Pair peer-gamma0000003 and verify CONT-01 dynamically transitions to userAuthorized=true
+        QVERIFY(runCli(stateDir, QStringLiteral("peer-local0000001"),
+                       {QStringLiteral("trust"), QStringLiteral("add"),
+                        QStringLiteral("--peer"), QStringLiteral("peer-gamma0000003"),
+                        QStringLiteral("--pubkey"), peerPub}, nullptr, sockPath));
+        QVERIFY(adapter.refresh());
+        const QVariantMap cont01After = findCap(QStringLiteral("CONT-01"));
+        QCOMPARE(cont01After.value(QStringLiteral("userAuthorized")).toBool(), true);
+        QCOMPARE(cont01After.value(QStringLiteral("temporarilyUnavailable")).toBool(), false);
+
+        // 2. Start persistent NDJSON watch: 0 extra processes during idle & external state push
+        adapter.setSelectedPeerId(QStringLiteral("peer-gamma0000003"));
+        adapter.setDraftHandoffUri(QStringLiteral("https://synapse-linux.github.io/preserve-draft"));
+        QVERIFY(adapter.startReactiveWatch(120));
+        const int afterWatchStart = adapter.processesSpawnedTotal();
+        QTest::qWait(450);
+        QVERIFY(adapter.watchConnected());
+        QCOMPARE(adapter.processesSpawnedTotal(), afterWatchStart);
+        QVERIFY(!adapter.ringArmed());
+
+        // Mutate state externally; watch coalesces and pushes snapshot without spawning processes
+        QVERIFY(runCli(stateDir, QStringLiteral("peer-local0000001"),
+                       {QStringLiteral("ring"), QStringLiteral("arm"),
+                        QStringLiteral("--seconds"), QStringLiteral("300")}, nullptr, sockPath));
+        QTRY_VERIFY_WITH_TIMEOUT(adapter.ringArmed(), 2500);
+        QCOMPARE(adapter.processesSpawnedTotal(), afterWatchStart);
+        QCOMPARE(adapter.selectedPeerId(), QStringLiteral("peer-gamma0000003"));
+        QCOMPARE(adapter.draftHandoffUri(), QStringLiteral("https://synapse-linux.github.io/preserve-draft"));
+
+        adapter.stopReactiveWatch();
+        QVERIFY(!adapter.watchConnected());
+
+        // 3a. Initial failure before any snapshot loads: loaded=false, diagnostic error set
+        SynapseTouchSurfaceAdapter failing(QStringLiteral("/nonexistent/synapse-continuity"), stateDir);
+        QVERIFY(!failing.refresh());
+        QVERIFY(!failing.loaded());
+        QCOMPARE(failing.lastError(), QStringLiteral("backend-binary-unavailable"));
+
+        // 3b. Transient backend failure after valid load: snapshotStale=true while preserving last-known-good state
+        const QString flakyScript = tmp.filePath(QStringLiteral("flaky-backend.sh"));
+        const QString flagFile = tmp.filePath(QStringLiteral("fail-next.flag"));
+        {
+            QFile sf(flakyScript);
+            QVERIFY(sf.open(QIODevice::WriteOnly));
+            sf.write(QStringLiteral("#!/bin/sh\nif [ -f \"%1\" ]; then exit 2; fi\nexec \"%2\" \"$@\"\n")
+                         .arg(flagFile, m_cliBin)
+                         .toUtf8());
+            sf.close();
+            QVERIFY(QFile::setPermissions(flakyScript,
+                                          QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        }
+        SynapseTouchSurfaceAdapter resilient(flakyScript, stateDir);
+        resilient.setSocketPath(sockPath);
+        resilient.setPeerIdOverride(QStringLiteral("peer-local0000001"));
+        QVERIFY(resilient.refresh());
+        QVERIFY(resilient.loaded());
+        QVERIFY(!resilient.snapshotStale());
+        QVERIFY(resilient.ringArmed());
+        {
+            QFile ff(flagFile);
+            QVERIFY(ff.open(QIODevice::WriteOnly));
+            ff.write("1\n");
+        }
+        QVERIFY(!resilient.refresh());
+        QVERIFY(resilient.loaded());
+        QVERIFY(resilient.snapshotStale());
+        QVERIFY(resilient.snapshotAgeMs() >= 0);
+        QVERIFY(resilient.ringArmed());
+    }
 };
 
 QTEST_MAIN(TestTouchSurfaceAdapter)

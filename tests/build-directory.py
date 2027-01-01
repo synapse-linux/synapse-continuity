@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix="continuity-build-directory-") as name:
     root = Path(name)
     project = root / "source"
     project.mkdir()
-    for directory in ("src", "protocols", "tests"):
+    for directory in ("include", "src", "protocols", "tests"):
         shutil.copytree(source / directory, project / directory)
     shutil.copyfile(source / "Makefile", project / "Makefile")
     build = root / "output"

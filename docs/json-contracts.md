@@ -471,3 +471,105 @@ unverified display data with `trust: "unattested"`.
   `org.freedesktop.portal.InputCapture` EIS stream and streams keyboard/pointer
   frames over `SC1` `input/v1` with a 500 ms heartbeat and 2 s fail-closed
   key/button neutralization.
+
+## `synapse.continuity.capabilities/v2`, `snapshot/v1`, `watch-heartbeat/v1`
+
+- `capabilities registry [--peer <id>] --format json` returns the shared C17 registry
+  (ADR-0009): `platform`, `summary{total,implemented,locallyAvailable,readyAndAuthorized,sessionActive}`
+  and `capabilities[]` with `id`, `slug`, `contract`, `implemented`, `compiled`,
+  `locallyAvailable`, `remoteSupported`, `userAuthorized`, `sessionActive`,
+  `testQualified`, `releaseQualified`, `temporarilyUnavailable`, `unavailableReason`.
+  Bare `capabilities` keeps `synapse.continuity.capabilities/v1`.
+- `snapshot --format json [--peer <id>] [--process <name>] [--title <text>]` aggregates
+  `display`, `dashboards`, `dashboardResolve`, `identity`, `device`, `providers`, `trust`,
+  `peersStatus`, `transfers`, `messages`, `handoffs`, `peerMedia`, `ringStatus`, `rings`,
+  `localMedia` and `capabilityRegistry` (a section is `null` when its handler fails).
+- `watch [--interval-ms 100..10000]` streams NDJSON snapshots on change plus
+  `{"schema":"synapse.continuity.watch-heartbeat/v1","seq":N,"generatedAtMs":T}`.
+
+## `synapse.continuity.pair-invite/v1`
+
+`trust invite [--host H] [--port P] [--label L] [--qr svg|utf8|none] --format json`:
+
+```json
+{"schema":"synapse.continuity.pair-invite/v1","peerId":"peer-…","fingerprint":"sha256:…",
+ "uri":"synapse://pair/v1?p=peer-…&k=<43 base64url>&f=<8 hex>&h=…&t=52419&l=…",
+ "qrModules":37,"qrSvg":"<svg …>"}
+```
+
+`trust accept-uri --uri <link> [--label L] --format json` returns
+`trust-mutation/v1` with `action:"accept-uri"`, `status:"trusted"`, `peerId`,
+`fingerprint`, `sas`, `host`, `port`; rejection reasons include `invalid-scheme`,
+`unknown-parameter`, `invalid-pubkey`, `fingerprint-mismatch`, `invalid-host`,
+`invalid-port`, `self-pair-rejected`.
+
+## `synapse.continuity.capability-grants/v1`, `peer-receive-denied/v1`
+
+- `grants list [--peer <id>]`, `grants set --peer <id> --scope <files|clipboard|clipboard-sync|handoff|input|media|ring|ai-agent> --allow|--deny [--ttl <s>]`,
+  `grants revoke --peer <id>`:
+
+```json
+{"schema":"synapse.continuity.capability-grants/v1","peers":[{"peerId":"peer-…","grants":{
+ "files":{"allowed":true,"effective":true,"explicit":false,"expiresAt":0,"updatedAt":1798700000}, …}}]}
+```
+
+- Receivers enforce grants before storing a payload. The Linux daemon prints
+  `{"schema":"synapse.continuity.peer-receive-denied/v1","peer":"…","scope":"files","reason":"capability-denied-by-user"}`;
+  the portable receiver answers the sender with `{"ok":false,"error":"<reason>","scope":"<scope>"}`
+  and the sending CLI reports that reason. Reasons: `capability-denied-by-user`,
+  `capability-grant-expired`, `explicit-grant-required`, `grant-store-corrupt`.
+
+## `synapse.continuity.activity-handoff/v2`, `activities/v2`, `activity-handler/v1`, `activity-resume/v2`
+
+- Wire MIME: `application/x-synapse-activity-handoff+v2` (mapped to M04 grant scope
+  `handoff`). Public C17 SDK header: `include/synapse/continuity_handoff_sdk.h`
+  (ADR-0011).
+- `handoff publish`: sends a TTL-bounded (`30..3600` s) activity carrying
+  `resourceId`, `appId`, `family` (`code-ide|document|media|synapse-workspace|web`),
+  `uri` (allowlisted `https://|http://|synapse://|workspace://` or empty),
+  `relativePath` (no leading slash, no `..`, no `:`), `documentRevision`
+  (`sha256:<64hex>` computed automatically when `--local-file` is passed),
+  `openMode` (`view|edit|resume-playback`), `page`, `cursorLine`, `cursorColumn`,
+  selection span, `playbackPositionMs`, and flat `logicalState`.
+- `handoff activities [--format text|json]` returns `synapse.continuity.activities/v2`
+  (also included in `snapshot.activitiesV2`).
+- `handoff handler register|list|remove` manages declarative local handlers
+  (`synapse.continuity.activity-handler/v1`). Remote payloads never supply
+  executables or shell strings.
+- `handoff resume <id> [--local-file <path>] [--on-conflict abort|open-local-at-anchor|open-side-by-side|transfer-latest-first] [--dry-run] [--launch] [--yes]`
+  returns `synapse.continuity.activity-resume/v2` with `conflictStatus`
+  (`not-applicable|matched|revision-mismatch|local-missing`), `requiresResolution`,
+  `canLaunch`, `keepPending`, `consumed`, `launched`, `localRevision`,
+  `remoteRevision`, `resolvedFile`, `sidecarPath`, and expanded `argv[]`.
+
+## `synapse.continuity.file-stream/v2` (`file-streams/v2`, `file-stream-send/v2`, `file-stream-save/v2`)
+
+- Wire MIME: `application/x-synapse-file-stream+v2`, mode `file-stream-v2`
+  (mapped to M04 grant scope `files`; ADR-0012).
+- `file stream-send [--peer <id>|<host> <port>] --path <file|dir> [--transfer-id <id>] [--on-duplicate rename|skip|overwrite]`
+  streams 64 KiB `SYC4` AEAD records directly from disk with pre-flight free-space
+  check, byte-offset resume, and streaming SHA-256 verification.
+- `file streams [--format text|json]` returns `synapse.continuity.file-streams/v2`
+  (also included in `snapshot.fileStreamsV2`) with `transferId`, `batchId`,
+  `peer`, `relativePath`, `fileName`, `sha256`, `totalBytes`, `receivedBytes`,
+  `progressPercent`, `speedBps`, `etaSeconds`, `state`, and `duplicatePolicy`.
+- `file stream-save <id> --out <path> [--on-duplicate rename|skip|overwrite]`
+  verifies SHA-256 and returns `synapse.continuity.file-stream-save/v2`.
+- `file stream-pause <id>` preserves `.part` for resume; `file stream-cancel <id>`
+  deletes `.part`.
+
+## `0.1.0-alpha.2` Cross-Platform & Extension Schemas (`M02`–`M13`)
+
+| Schema Identifier | Producer | Purpose |
+| :--- | :--- | :--- |
+| `synapse.continuity.capabilities/v2` | `capability_registry.c` | Dynamic 24-capability runtime evaluation (`implemented`, `compiled`, `locallyAvailable`, `remoteSupported`, `userAuthorized`, `sessionActive`, `testQualified`, `releaseQualified`, `temporarilyUnavailable`, `unavailableReason`). |
+| `synapse.continuity.snapshot/v1` | `main.c` / `sc_cli_main.c` | Aggregated single-call GUI state snapshot (`identity`, `trust`, `transfers`, `handoffs`, `ring`, `capabilities`) used by reactive `watch` NDJSON streaming (`M03`). |
+| `synapse.continuity.pair-invite/v1` | `pairing_grants.c` | Compact tamper-checked `synapse://pair/v1?...` invite URI and ISO/IEC 18004 QR code payload (`M04`). |
+| `synapse.continuity.capability-grants/v1` | `pairing_grants.c` | Per-peer granular grants (`files`, `clipboard`, `clipboard-sync`, `handoff`, `input`, `media`, `ring`, `ai-agent`) with optional TTL and immediate revocation (`M04`). |
+| `synapse.continuity.file-stream/v2` | `file_stream_v2.c` | 64 KiB chunked streaming file & directory transfer with `.part` resume, SHA-256 verification, and free-space guard (`M05`). |
+| `synapse.continuity.clipboard-sync/v2` | `clipboard_sync_v2.c` | Opt-in multi-MIME clipboard sync (`text/plain`, `text/uri-list`, `text/html`, `image/png`) with sensitive-content exclusion, SHA-256 anti-loop ring, and redacted status (`M06`). |
+| `synapse.continuity.clipboard-history/v1` | `clipboard_sync_v2.c` | Persistent multimedia clipboard history (`text`, `image`, `color`, `url`, `code`, `files`) with pin/delete/clear and split-pane quick picker (`M06-UI`). |
+| `synapse.continuity.activity-handoff/v2` | `activity_handoff_v2.c` | Versioned cross-app activity resume (URI, revision, page, line/column, selection, playback position, conflict policy) backed by `include/synapse/continuity_handoff_sdk.h` (`M07`). |
+| `synapse.continuity.input-topology/v2` | `input_topology_v2.c` | 2D relative screen arrangement, DPI-aware edge crossing resolution, and configurable emergency local return chord (`M08`). |
+| `synapse.continuity.agent-integrations/v1` | `agent_automation_v1.c` | Read-only discovery of optional Synapse companion applications (`suiteRequired: false`) (`M13`). |
+| `synapse.continuity.agent-staged/v1` | `agent_automation_v1.c` | Fail-closed M04 `ai-agent` staged handoff proposals (`awaiting-human-consent`, `clipboardReadable: false`) requiring explicit human approval (`M13`). |

@@ -6,6 +6,9 @@
 #include "trust.h"
 #include "crypto_channel.h"
 #include "peer_suite.h"
+#include "pairing_grants.h"
+#include "clipboard_sync_v2.h"
+#include "synapse/continuity_handoff_sdk.h"
 
 #include <synapse/core.h>
 
@@ -1224,6 +1227,33 @@ static int record_peer_ring(uint64_t len, const char *peer_id, const char *pendi
     return 0;
 }
 
+static int daemon_crypto_input_stream_accept(int stream_local_fd,
+                                             const char *verified_peer_id,
+                                             void *userdata) {
+    daemon_input_receiver *receiver = userdata;
+    if (!receiver || !receiver->armed || !receiver->sink || receiver->session ||
+        !continuity_input_ei_sink_ready(receiver->sink) || !verified_peer_id ||
+        strcmp(verified_peer_id, receiver->selected_peer_id) != 0)
+        return -1;
+    {
+        /* The armed lease is the local consent; an explicit user denial or a
+         * revoked/expired grant still wins immediately. */
+        char gdir[SYNAPSE_PATH_MAX];
+        if (continuity_trust_state_dir(gdir, sizeof(gdir)) != 0 ||
+            continuity_grants_explicitly_denied(gdir, verified_peer_id, CONTINUITY_SCOPE_INPUT,
+                                                (uint64_t)time(NULL)))
+            return -1;
+    }
+    continuity_input_session_result result = CONTINUITY_INPUT_SESSION_ARGUMENT;
+    continuity_input_session *session = continuity_input_session_accept(
+        stream_local_fd, receiver->sink, receiver->selected_peer_id,
+        verified_peer_id, receiver->lease_ms, true, &result);
+    if (!session) return -1;
+    receiver->session = session;
+    receiver->session_peer_fd = stream_local_fd;
+    return 0;
+}
+
 static int daemon_input_request(int peer, const continuity_frame *request,
                                 const char *declared_peer_id, void *userdata) {
     daemon_input_receiver *receiver = userdata;
@@ -1267,20 +1297,30 @@ static int handle_native_peer(int peer, const char *source_addr, bool crypto_req
 
     if (crypto_required) {
         char sdir[SYNAPSE_PATH_MAX];
+        bool stream_upgraded = false;
+        continuity_crypto_stream_accept_fn stream_cb = NULL;
+        if (input_receiver && input_receiver->armed && input_receiver->sink &&
+            !input_receiver->session)
+            stream_cb = daemon_crypto_input_stream_accept;
         if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
-            continuity_crypto_peer_receive_meta(peer, sdir, true, peer_id, sizeof(peer_id),
-                                                mime, sizeof(mime),
-                                                file_name, sizeof(file_name),
-                                                sha256, sizeof(sha256),
-                                                &pfd, &len,
-                                                fingerprint, sizeof(fingerprint),
-                                                &origin_proven, trust, sizeof(trust),
-                                                crypto_reason, sizeof(crypto_reason)) != 0) {
+            continuity_crypto_peer_receive_meta_or_stream(
+                peer, sdir, true, peer_id, sizeof(peer_id),
+                mime, sizeof(mime),
+                file_name, sizeof(file_name),
+                sha256, sizeof(sha256),
+                &pfd, &len,
+                fingerprint, sizeof(fingerprint),
+                &origin_proven, trust, sizeof(trust),
+                stream_cb, input_receiver, &stream_upgraded,
+                crypto_reason, sizeof(crypto_reason)) != 0) {
             fprintf(stderr, "synapse-continuityd: encrypted peer rejected source=%s reason=%s\n",
                     (source_addr && source_addr[0]) ? source_addr : "unknown",
                     crypto_reason[0] ? crypto_reason : "handshake-failed");
-            close(peer);
+            if (!stream_upgraded) close(peer);
             return -1;
+        }
+        if (stream_upgraded) {
+            return 0;
         }
         encrypted = true;
     } else {
@@ -1307,6 +1347,29 @@ static int handle_native_peer(int peer, const char *source_addr, bool crypto_req
         }
     }
     close(peer);
+
+    /* M04: per-peer capability grants are enforced before anything is spooled or
+     * recorded. Device status needs no grant; high-risk scopes fail closed. */
+    {
+        continuity_grant_scope gscope;
+        char gdir[SYNAPSE_PATH_MAX];
+        if (peer_id[0] && continuity_grant_scope_for_mime(mime, file_name[0] != '\0', &gscope)) {
+            const char *greason = "grant-store-unavailable";
+            bool allowed = continuity_trust_state_dir(gdir, sizeof(gdir)) == 0 &&
+                           continuity_grants_check(gdir, peer_id, gscope, (uint64_t)time(NULL), &greason);
+            if (!allowed) {
+                fprintf(stderr, "synapse-continuityd: payload denied peer=%s scope=%s reason=%s\n",
+                        peer_id, continuity_grant_scope_name(gscope), greason);
+                printf("{\"schema\":\"synapse.continuity.peer-receive-denied/v1\",\"peer\":");
+                synapse_json_string(stdout, peer_id);
+                printf(",\"scope\":\"%s\",\"reason\":\"%s\"}\n",
+                       continuity_grant_scope_name(gscope), greason);
+                fflush(stdout);
+                close(pfd);
+                return -1;
+            }
+        }
+    }
 
     /* A token must be unique and unguessable enough to survive same-second
      * arrivals; a timestamp alone silently overwrote earlier payloads. */
@@ -1407,6 +1470,99 @@ static int handle_native_peer(int peer, const char *source_addr, bool crypto_req
                                           encrypted, &handoff_handled);
         if (handoff_handled) return hrc;
     }
+    if (strcmp(mime, SYNAPSE_CLIPSYNC_MIME_V2) == 0) {
+        if (len == 0U || len > (SYNAPSE_CLIPSYNC_MAX_BYTES * 2U + 4096U)) {
+            fprintf(stderr, "synapse-continuityd: clipboard sync v2 receive failed reason=payload-bounds\n");
+            unlink(pending);
+            return -1;
+        }
+        char *env_buf = (char *)malloc((size_t)len + 1U);
+        if (!env_buf) { unlink(pending); return -1; }
+        int dfd = open(pending, O_RDONLY | O_CLOEXEC);
+        if (dfd < 0) { free(env_buf); unlink(pending); return -1; }
+        size_t got_tot = 0U;
+        while (got_tot < (size_t)len) {
+            ssize_t r = read(dfd, env_buf + got_tot, (size_t)len - got_tot);
+            if (r <= 0) break;
+            got_tot += (size_t)r;
+        }
+        close(dfd);
+        env_buf[got_tot] = '\0';
+        (void)unlink(pending);
+        char sdir[SYNAPSE_PATH_MAX];
+        char local_id[64] = "";
+        char reason[64] = "";
+        synapse_clipsync_item item;
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            got_tot != (size_t)len) {
+            free(env_buf);
+            return -1;
+        }
+        (void)local_id;
+        int crc = synapse_clipsync_receive(sdir, NULL, peer_id, env_buf, got_tot,
+                                           origin_proven, trust, (uint64_t)time(NULL),
+                                           &item, reason, sizeof(reason));
+        free(env_buf);
+        if (crc != 0) {
+            fprintf(stderr, "synapse-continuityd: clipboard sync v2 receive failed reason=%s\n",
+                    reason[0] ? reason : "receive-failed");
+            return -1;
+        }
+        fprintf(stdout,
+                "{\"schema\":\"synapse.continuity.clipboard-sync-receive/v2\",\"id\":\"%s\","
+                "\"peer\":\"%s\",\"originPeer\":\"%s\",\"mime\":\"%s\","
+                "\"bytes\":%llu,\"sha256\":\"%s\",\"redacted\":true,\"encrypted\":%s}\n",
+                item.id, peer_id, item.origin_peer, item.mime,
+                (unsigned long long)item.bytes, item.sha256,
+                encrypted ? "true" : "false");
+        fflush(stdout);
+        return 0;
+    }
+    if (strcmp(mime, SYNAPSE_ACTIVITY_MIME_V2) == 0) {
+        if (len == 0U || len > SYNAPSE_ACTIVITY_DOC_MAX) {
+            fprintf(stderr, "synapse-continuityd: activity v2 receive failed reason=activity-bounds\n");
+            unlink(pending);
+            return -1;
+        }
+        char doc[SYNAPSE_ACTIVITY_DOC_MAX + 1U];
+        int dfd = open(pending, O_RDONLY | O_CLOEXEC);
+        if (dfd < 0) { unlink(pending); return -1; }
+        ssize_t got = read(dfd, doc, sizeof(doc) - 1U);
+        close(dfd);
+        if (got <= 0 || (uint64_t)got != len) { unlink(pending); return -1; }
+        doc[got] = '\0';
+        char sdir[SYNAPSE_PATH_MAX];
+        char reason[64] = "";
+        synapse_activity_v2 item;
+        if (continuity_trust_state_dir(sdir, sizeof(sdir)) != 0 ||
+            synapse_activity_record(sdir, peer_id, doc, (size_t)got,
+                                    origin_proven, trust, (uint64_t)time(NULL),
+                                    &item, reason, sizeof(reason)) != 0) {
+            fprintf(stderr, "synapse-continuityd: activity v2 receive failed reason=%s\n",
+                    reason[0] ? reason : "activity-record");
+            unlink(pending);
+            return -1;
+        }
+        (void)unlink(pending);
+        fputs("{\"schema\":\"synapse.continuity.activity-receive/v2\",\"id\":", stdout);
+        synapse_json_string(stdout, item.id);
+        fputs(",\"peer\":", stdout);
+        synapse_json_string(stdout, peer_id);
+        fputs(",\"appId\":", stdout);
+        synapse_json_string(stdout, item.app_id);
+        fputs(",\"family\":", stdout);
+        synapse_json_string(stdout, synapse_activity_family_name(item.family));
+        fputs(",\"resourceId\":", stdout);
+        synapse_json_string(stdout, item.resource_id);
+        fputs(",\"documentRevision\":", stdout);
+        synapse_json_string(stdout, item.document_revision);
+        printf(",\"bytes\":%llu,\"expiresAt\":%llu,\"trust\":\"%s\",\"originProven\":%s,\"encrypted\":%s}\n",
+               (unsigned long long)len, (unsigned long long)item.expires_at,
+               item.trust, item.origin_proven ? "true" : "false",
+               encrypted ? "true" : "false");
+        fflush(stdout);
+        return 0;
+    }
     /* The declared MIME is stored so consent can show what will be applied and
      * so the apply path can validate it. Authenticated peers carry verified trust. */
     if (continuity_state_add_transfer_meta(&state, id, peer_id, mime[0] ? mime : "text/plain",
@@ -1487,9 +1643,9 @@ int main(int argc, char **argv) {
     bool crypto_required = false;
     if (crypto_arg) {
         if (strcmp(crypto_arg, "required") == 0) crypto_required = true;
-        else if (strcmp(crypto_arg, "legacy") == 0) crypto_required = false;
+        else if (strcmp(crypto_arg, "legacy") == 0 || strcmp(crypto_arg, "off") == 0) crypto_required = false;
         else {
-            fputs("synapse-continuityd: --crypto accepts required or legacy\n", stderr);
+            fputs("synapse-continuityd: --crypto accepts required, legacy, or off\n", stderr);
             return 2;
         }
     }
@@ -1595,31 +1751,16 @@ int main(int argc, char **argv) {
             unlink(path);
             return 2;
         }
-        if (bind_arg && strcmp(bind_arg, "127.0.0.1") == 0) {
-            if (continuity_native_server_start_loopback_port(&tcp_listener, (uint16_t)requested) != 0) {
-                fprintf(stderr, "synapse-continuityd: loopback peer listener failed errno=%d (%s)\n", errno, strerror(errno));
-                free(request_buf);
-                close(listener);
-                unlink(path);
-                return 2;
-            }
-            tcp_port = (uint16_t)requested;
-        } else if (bind_arg) {
-            fprintf(stderr, "synapse-continuityd: --bind accepts only 127.0.0.1 for now\n");
+        const char *effective_bind = (bind_arg && bind_arg[0]) ? bind_arg : "0.0.0.0";
+        if (continuity_native_server_start_addr_port(&tcp_listener, effective_bind, (uint16_t)requested) != 0) {
+            fprintf(stderr, "synapse-continuityd: peer listener failed bind=%s port=%ld errno=%d (%s)\n",
+                    effective_bind, requested, errno, strerror(errno));
             free(request_buf);
             close(listener);
             unlink(path);
             return 2;
-        } else {
-            if (continuity_native_server_start_lan_port(&tcp_listener, (uint16_t)requested) != 0) {
-                fprintf(stderr, "synapse-continuityd: peer listener failed errno=%d (%s)\n", errno, strerror(errno));
-                free(request_buf);
-                close(listener);
-                unlink(path);
-                return 2;
-            }
-            tcp_port = (uint16_t)requested;
         }
+        tcp_port = (uint16_t)requested;
     }
 
     if (mdns_arg && strcmp(mdns_arg, "on") != 0 && strcmp(mdns_arg, "off") != 0) {
@@ -1630,7 +1771,7 @@ int main(int argc, char **argv) {
         unlink(path);
         return 2;
     }
-    input_receiver.listener_enabled = (tcp_listener >= 0 && !crypto_required);
+    input_receiver.listener_enabled = (tcp_listener >= 0);
     int mdns_enabled = !mdns_arg || strcmp(mdns_arg, "on") == 0;
 
     continuity_native_advertise_handle adv_handle;

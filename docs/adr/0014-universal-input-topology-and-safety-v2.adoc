@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT
+= ADR 0014: Universal Keyboard & Pointer Topology and Safety (`input-topology/v2`)
+
+* **Status:** Accepted (Implemented in `M08`)
+* **Date:** 2027-01-01
+* **Scope:** `synapse-continuity` Linux & Portable C17 core, Qt6 QML panel
+
+== Context
+
+Cross-node keyboard and pointer sharing (`input-sharing/v1`) previously
+selected a single peer edge (`left`, `right`, `top`, `bottom`) without a
+persistent 2D arrangement, multi-monitor span mapping, DPI normalization,
+emergency local-return chord tracking, or a standardized edge drag-and-drop
+handoff contract.
+
+== Decision
+
+Introduce a pure, portable C17 module (`src/input_topology_v2.{h,c}`) owning:
+
+1. **Persistent 2D Arrangement (`synapse.continuity.input-topology/v2`):**
+   * Stores up to 8 devices (local host + paired peers) with bounded geometry
+     (`x`, `y`, `width`, `height`), `dpiScale` (`0.5`–`4.0`), `keyboardLayout`,
+     and optional per-device monitor rectangles (`monitors[]`).
+   * Persists atomically (`0600`, `.tmp` + `rename`, recursive `mkdir_p_0700`)
+     in the canonical state directory so Linux and Windows share identical
+     behavior without CRT `tmpfile()` pitfalls.
+   * Rejects overlapping device rectangles and invalid bounds/DPI values.
+
+2. **Edge Crossing & DPI Normalization:**
+   * Resolves pointer crossings across flush edges (`<= 4 px` tolerance) using
+     shared perpendicular spans (supporting multi-monitor bounds when present).
+   * Normalizes coordinates and relative pointer deltas cleanly between
+     `srcDpi` and `dstDpi`.
+
+3. **Emergency Local-Return Chord & Fail-Safe Lifecycle:**
+   * Default emergency return chord: `Ctrl+Alt+Shift+Escape` (configurable).
+   * Tracks held keycodes and modifiers (`synapse_input_mod_tracker`) and
+     provides `synapse_input_mod_release_all()` so held controls are always
+     neutralized on emergency return, suspend, disconnect, revoke, or lease
+     expiry.
+   * `RESUME` after `SUSPENDED` always returns to `LOCAL` and never
+     auto-recaptures input.
+
+4. **Edge Drag-and-Drop Handoff (`synapse.continuity.input-dnd-handoff/v1`):**
+   * When a valid absolute local file path crosses an edge during a drag,
+     crossing resolution emits a structured handoff descriptor referencing
+     `synapse.continuity.file-stream/v2` and requiring the separate `files`
+     grant (`M04`). Control characters and relative paths are rejected.
+
+== Consequences
+
+* Linux and Portable CLIs expose identical `input topology` subcommands and
+  JSON schemas.
+* The Qt6 Input tab renders a scaled 2D arrangement map and emergency return
+  controls while remaining presentation-only.
+* Zero external dependencies or proprietary protocol assumptions are added.

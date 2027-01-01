@@ -27,6 +27,12 @@ Item {
         property string draftPairPeerId: ""
         property string draftPairPubkey: ""
         property string draftPairLabel: ""
+        property string pairInviteUri: ""
+        property string pairInviteQrDataUri: ""
+        property string lastPairSas: ""
+        property string lastPairedPeerId: ""
+        property var peerGrants: ({})
+        property string peerGrantsPeerId: ""
         property var remotePeers: []
         property var pendingTransfers: []
         property int pendingTransferCount: 0

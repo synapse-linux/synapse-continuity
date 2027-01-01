@@ -5,6 +5,10 @@
 #include "sc_wire.h"
 #include "sc_crypto.h"
 #include "sc_json.h"
+#include "pairing_grants.h"
+#include "file_stream_v2.h"
+#include "clipboard_sync_v2.h"
+#include "synapse/continuity_handoff_sdk.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -584,7 +588,22 @@ bool sc_syc4_send_payload(const char *state_dir, const char *host, uint16_t port
     }
     ack[ack_len] = '\0';
     if (!strstr((const char *)ack, "\"ok\":true")) {
-        set_reason(reason_out, reason_cap, "ack-rejected");
+        /* Surface the receiver's refusal code (e.g. capability-denied-by-user) when it is a
+         * bounded [a-z0-9-] token; otherwise keep the generic reason. */
+        char peer_err[48] = {0};
+        const char *ep = strstr((const char *)ack, "\"error\":\"");
+        if (ep) {
+            ep += 9;
+            size_t n = 0U;
+            while (ep[n] && ep[n] != '"' && n + 1U < sizeof(peer_err)) {
+                char c = ep[n];
+                if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) { n = 0U; break; }
+                peer_err[n] = c;
+                ++n;
+            }
+            peer_err[n] = '\0';
+        }
+        set_reason(reason_out, reason_cap, peer_err[0] ? peer_err : "ack-rejected");
         sc_secure_zero(&sess, sizeof(sess));
         sc_socket_close(sock);
         return false;
@@ -658,6 +677,153 @@ bool sc_syc4_handle_incoming(const char *state_dir, sc_socket_t peer_sock,
     }
 
     const char *mime_raw = sc_json_obj_str(meta, "mime", "");
+    const char *mode_raw = sc_json_obj_str(meta, "mode", "");
+    if (strcmp(mime_raw, SYNAPSE_FILE_STREAM_MIME_V2) == 0 &&
+        strcmp(mode_raw, SYNAPSE_FILE_STREAM_MODE_V2) == 0) {
+        if (sess.trust_verdict != SC_TRUST_VERIFIED) {
+            const char nack[] = "{\"ok\":false,\"error\":\"peer-untrusted\"}";
+            (void)syc4_send_record(&sess, peer_sock, (const uint8_t *)nack, sizeof(nack) - 1U);
+            sc_json_free(meta);
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, "peer-untrusted");
+            return false;
+        }
+        const char *greason = "authorized";
+        if (!continuity_grants_check(state_dir, sess.remote_peer_id, CONTINUITY_SCOPE_FILES,
+                                     sc_now_epoch(), &greason)) {
+            char nack[128];
+            int nl = snprintf(nack, sizeof(nack), "{\"ok\":false,\"error\":\"%s\",\"scope\":\"files\"}", greason);
+            if (nl > 0 && (size_t)nl < sizeof(nack))
+                (void)syc4_send_record(&sess, peer_sock, (const uint8_t *)nack, (size_t)nl);
+            sc_json_free(meta);
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, greason);
+            return false;
+        }
+        synapse_file_stream_record offer;
+        memset(&offer, 0, sizeof(offer));
+        snprintf(offer.transfer_id, sizeof(offer.transfer_id), "%s", sc_json_obj_str(meta, "transferId", ""));
+        snprintf(offer.batch_id, sizeof(offer.batch_id), "%s", sc_json_obj_str(meta, "batchId", ""));
+        snprintf(offer.relative_path, sizeof(offer.relative_path), "%s", sc_json_obj_str(meta, "relativePath", ""));
+        sc_sanitize_basename(sc_json_obj_str(meta, "fileName", ""), offer.file_name, sizeof(offer.file_name));
+        snprintf(offer.sha256, sizeof(offer.sha256), "%s", sc_json_obj_str(meta, "sha256", ""));
+        offer.total_bytes = (uint64_t)sc_json_obj_int(meta, "totalBytes", 0);
+        offer.file_index = (uint32_t)sc_json_obj_int(meta, "fileIndex", 0);
+        offer.file_count = (uint32_t)sc_json_obj_int(meta, "fileCount", 1);
+        (void)synapse_fstr_dup_policy_parse(sc_json_obj_str(meta, "duplicatePolicy", "rename"), &offer.dup_policy);
+        sc_json_free(meta);
+
+        uint64_t resume_offset = 0U;
+        synapse_file_stream_record rec;
+        char prep_reason[64] = {0};
+        if (synapse_fstr_prepare_receive(state_dir, sess.remote_peer_id, &offer,
+                                         true, "verified", sc_now_epoch(),
+                                         &resume_offset, &rec,
+                                         prep_reason, sizeof(prep_reason)) != 0) {
+            char nack[160];
+            int nl = snprintf(nack, sizeof(nack), "{\"ok\":false,\"error\":\"%s\"}",
+                              prep_reason[0] ? prep_reason : "stream-prepare-failed");
+            if (nl > 0 && (size_t)nl < sizeof(nack))
+                (void)syc4_send_record(&sess, peer_sock, (const uint8_t *)nack, (size_t)nl);
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, prep_reason[0] ? prep_reason : "stream-prepare-failed");
+            return false;
+        }
+        char grant_msg[160];
+        int gl = snprintf(grant_msg, sizeof(grant_msg),
+                          "{\"ok\":true,\"resumeOffset\":%" PRIu64 ",\"maxChunk\":%u}",
+                          resume_offset, (unsigned)SYNAPSE_FILE_STREAM_CHUNK_SIZE);
+        if (gl <= 0 || !syc4_send_record(&sess, peer_sock, (const uint8_t *)grant_msg, (size_t)gl)) {
+            (void)synapse_fstr_update_progress(state_dir, rec.transfer_id, resume_offset, 0U, 0U,
+                                               SYNAPSE_STREAM_PAUSED, sc_now_epoch());
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, "stream-grant-send");
+            return false;
+        }
+        FILE *pfp = fopen(rec.part_path, resume_offset > 0U ? "r+b" : "wb");
+        if (!pfp ||
+#if defined(_WIN32)
+            _fseeki64(pfp, (__int64)resume_offset, SEEK_SET) != 0
+#else
+            fseeko(pfp, (off_t)resume_offset, SEEK_SET) != 0
+#endif
+        ) {
+            if (pfp) fclose(pfp);
+            (void)synapse_fstr_update_progress(state_dir, rec.transfer_id, resume_offset, 0U, 0U,
+                                               SYNAPSE_STREAM_PAUSED, sc_now_epoch());
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, "spool-open-failed");
+            return false;
+        }
+        uint8_t *chunk = (uint8_t *)malloc(SYC4_MAX_RECORD);
+        if (!chunk) {
+            fclose(pfp);
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, "no-memory");
+            return false;
+        }
+        uint64_t received = resume_offset, last_prog = received, t_start = sc_now_epoch();
+        bool ok = true;
+        while (received < rec.total_bytes) {
+            size_t got = 0U;
+            if (!syc4_recv_record(&sess, peer_sock, chunk, SYC4_MAX_RECORD, &got) ||
+                got == 0U || received + got > rec.total_bytes) {
+                ok = false;
+                break;
+            }
+            if (fwrite(chunk, 1U, got, pfp) != got) { ok = false; break; }
+            received += got;
+            if (received - last_prog >= (512U * 1024U)) {
+                uint64_t elapsed = sc_now_epoch() - t_start;
+                uint64_t speed = (received - resume_offset) / (elapsed > 0U ? elapsed : 1U);
+                uint64_t eta = speed > 0U ? (rec.total_bytes - received) / speed : 0U;
+                (void)synapse_fstr_update_progress(state_dir, rec.transfer_id, received, speed, eta,
+                                                   SYNAPSE_STREAM_TRANSFERRING, sc_now_epoch());
+                last_prog = received;
+            }
+        }
+        free(chunk);
+        (void)fflush(pfp);
+        fclose(pfp);
+        if (!ok) {
+            (void)synapse_fstr_update_progress(state_dir, rec.transfer_id, received, 0U, 0U,
+                                               SYNAPSE_STREAM_PAUSED, sc_now_epoch());
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, "stream-interrupted-paused");
+            return false;
+        }
+        char fin_reason[64] = {0};
+        if (synapse_fstr_finalize_receive(state_dir, rec.transfer_id, sc_now_epoch(),
+                                          &rec, fin_reason, sizeof(fin_reason)) != 0) {
+            char nack[128];
+            int nl = snprintf(nack, sizeof(nack), "{\"ok\":false,\"error\":\"%s\"}",
+                              fin_reason[0] ? fin_reason : "sha256-mismatch");
+            if (nl > 0 && (size_t)nl < sizeof(nack))
+                (void)syc4_send_record(&sess, peer_sock, (const uint8_t *)nack, (size_t)nl);
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, fin_reason[0] ? fin_reason : "sha256-mismatch");
+            return false;
+        }
+        char ack[256];
+        int al = snprintf(ack, sizeof(ack),
+                          "{\"ok\":true,\"transferId\":\"%s\",\"sha256\":\"%s\",\"bytes\":%" PRIu64 "}",
+                          rec.transfer_id, rec.sha256, rec.total_bytes);
+        if (al > 0 && (size_t)al < sizeof(ack))
+            (void)syc4_send_record(&sess, peer_sock, (const uint8_t *)ack, (size_t)al);
+        if (summary_json_out && summary_cap > 0U) {
+            snprintf(summary_json_out, summary_cap,
+                     "{\"schema\":\"synapse.continuity.file-stream-receive/v2\","
+                     "\"transferId\":\"%s\",\"batchId\":\"%s\",\"peer\":\"%s\","
+                     "\"relativePath\":\"%s\",\"fileName\":\"%s\","
+                     "\"bytes\":%" PRIu64 ",\"resumedFrom\":%" PRIu64 ","
+                     "\"sha256\":\"%s\",\"trust\":\"verified\",\"originProven\":true,\"encrypted\":true}",
+                     rec.transfer_id, rec.batch_id, sess.remote_peer_id,
+                     rec.relative_path, rec.file_name, rec.total_bytes, resume_offset, rec.sha256);
+        }
+        sc_secure_zero(&sess, sizeof(sess));
+        set_reason(reason_out, reason_cap, "ok");
+        return true;
+    }
     int64_t declared_i64 = sc_json_obj_int(meta, "bytes", 0);
     char mime[64] = {0}, file_name[256] = {0}, declared_sha[65] = {0};
     snprintf(mime, sizeof(mime), "%s", mime_raw);
@@ -714,6 +880,25 @@ bool sc_syc4_handle_incoming(const char *state_dir, sc_socket_t peer_sock,
     }
 
     const char ack[] = "{\"ok\":true}";
+    {
+        /* M04: per-peer capability grants are checked before the payload is acknowledged,
+         * so a denied sender receives an explicit refusal instead of a silent drop. */
+        continuity_grant_scope gscope;
+        const char *greason = "authorized";
+        if (continuity_grant_scope_for_mime(mime, file_name[0] != '\0', &gscope) &&
+            !continuity_grants_check(state_dir, sess.remote_peer_id, gscope, sc_now_epoch(), &greason)) {
+            char nack[128];
+            int nl = snprintf(nack, sizeof(nack), "{\"ok\":false,\"error\":\"%s\",\"scope\":\"%s\"}",
+                              greason, continuity_grant_scope_name(gscope));
+            if (nl > 0 && (size_t)nl < sizeof(nack)) {
+                (void)syc4_send_record(&sess, peer_sock, (const uint8_t *)nack, (size_t)nl);
+            }
+            free(payload);
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, greason);
+            return false;
+        }
+    }
     (void)syc4_send_record(&sess, peer_sock, (const uint8_t *)ack, sizeof(ack) - 1U);
 
     bool verified = (sess.trust_verdict == SC_TRUST_VERIFIED);
@@ -725,7 +910,17 @@ bool sc_syc4_handle_incoming(const char *state_dir, sc_socket_t peer_sock,
     /* Route payload by declared Synapse MIME type */
     if (strcmp(mime, SC_MIME_DEVICE) == 0) {
         sc_json *rep = sc_json_parse((const char *)payload, declared);
-        if (rep) {
+        const char *rep_schema = rep ? sc_json_obj_str(rep, "schema", "") : "";
+        const char *rep_peer = rep ? sc_json_obj_str(rep, "peer", "") : "";
+        if (!rep || strcmp(rep_schema, "synapse.continuity.device/v1") != 0 ||
+            !sc_peer_id_valid(rep_peer)) {
+            sc_json_free(rep);
+            free(payload);
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, "status-document");
+            return false;
+        }
+        {
             sc_json *st = load_or_init_state(state_dir);
             sc_json *ps = sc_json_object_get_mut(st, "peerStatus");
             for (size_t i = 0; i < sc_json_array_len(ps); ++i) {
@@ -735,6 +930,7 @@ bool sc_syc4_handle_incoming(const char *state_dir, sc_socket_t peer_sock,
                     break;
                 }
             }
+            /* Transport identity is authoritative; declared body peer cannot spoof key. */
             sc_json_object_set(rep, "peer", sc_json_new_string(sess.remote_peer_id));
             sc_json_object_set(rep, "reportedAt", sc_json_new_int((int64_t)now));
             sc_json_object_set(rep, "originProven", sc_json_new_bool(verified));
@@ -766,6 +962,59 @@ bool sc_syc4_handle_incoming(const char *state_dir, sc_socket_t peer_sock,
             sc_json_free(st);
             sc_json_free(mdoc);
         }
+    } else if (strcmp(mime, SYNAPSE_CLIPSYNC_MIME_V2) == 0) {
+        synapse_clipsync_item item;
+        char rec_reason[64] = {0};
+        if (synapse_clipsync_receive(state_dir, local_id.peer_id, sess.remote_peer_id,
+                                     (const char *)payload, declared,
+                                     verified, trust_str, now,
+                                     &item, rec_reason, sizeof(rec_reason)) != 0) {
+            free(payload);
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, rec_reason[0] ? rec_reason : "clipsync-receive");
+            return false;
+        }
+        if (summary_json_out && summary_cap > 0U) {
+            snprintf(summary_json_out, summary_cap,
+                     "{\"schema\":\"synapse.continuity.clipboard-sync-receive/v2\","
+                     "\"id\":\"%s\",\"peer\":\"%s\",\"originPeer\":\"%s\","
+                     "\"mime\":\"%s\",\"bytes\":%llu,\"sha256\":\"%s\","
+                     "\"redacted\":true,\"encrypted\":true}",
+                     item.id, sess.remote_peer_id, item.origin_peer,
+                     item.mime, (unsigned long long)item.bytes, item.sha256);
+        }
+        free(payload);
+        set_reason(reason_out, reason_cap, "ok");
+        sc_secure_zero(&sess, sizeof(sess));
+        return true;
+    } else if (strcmp(mime, SYNAPSE_ACTIVITY_MIME_V2) == 0) {
+        synapse_activity_v2 item;
+        char rec_reason[64] = {0};
+        if (synapse_activity_record(state_dir, sess.remote_peer_id,
+                                    (const char *)payload, declared,
+                                    verified, trust_str, now,
+                                    &item, rec_reason, sizeof(rec_reason)) != 0) {
+            free(payload);
+            sc_secure_zero(&sess, sizeof(sess));
+            set_reason(reason_out, reason_cap, rec_reason[0] ? rec_reason : "activity-record");
+            return false;
+        }
+        if (summary_json_out && summary_cap > 0U) {
+            snprintf(summary_json_out, summary_cap,
+                     "{\"schema\":\"synapse.continuity.activity-receive/v2\","
+                     "\"id\":\"%s\",\"peer\":\"%s\",\"appId\":\"%s\","
+                     "\"family\":\"%s\",\"resourceId\":\"%s\","
+                     "\"documentRevision\":\"%s\",\"trust\":\"%s\","
+                     "\"originProven\":%s,\"encrypted\":true}",
+                     item.id, sess.remote_peer_id, item.app_id,
+                     synapse_activity_family_name(item.family),
+                     item.resource_id, item.document_revision,
+                     item.trust, item.origin_proven ? "true" : "false");
+        }
+        free(payload);
+        set_reason(reason_out, reason_cap, "ok");
+        sc_secure_zero(&sess, sizeof(sess));
+        return true;
     } else if (strcmp(mime, SC_MIME_HANDOFF) == 0) {
         sc_json *hdoc = sc_json_parse((const char *)payload, declared);
         const char *uri = sc_json_obj_str(hdoc, "uri", "");
@@ -892,6 +1141,141 @@ bool sc_syc4_handle_incoming(const char *state_dir, sc_socket_t peer_sock,
 
     free(payload);
     sc_secure_zero(&sess, sizeof(sess));
+    set_reason(reason_out, reason_cap, "ok");
+    return true;
+}
+
+bool sc_syc4_file_stream_send(const char *state_dir, const char *host, uint16_t port,
+                              const char *src_path, const char *transfer_id,
+                              const char *batch_id, const char *relative_path,
+                              uint32_t file_index, uint32_t file_count,
+                              const char *dup_policy,
+                              char *peer_id_out, size_t peer_cap,
+                              char *sha256_out, size_t sha_cap,
+                              uint64_t *bytes_sent_out, uint64_t *resumed_from_out,
+                              uint64_t *speed_bps_out,
+                              char *reason_out, size_t reason_cap) {
+    uint64_t total_bytes = 0U;
+    if (!state_dir || !host || port == 0U || !src_path || !transfer_id ||
+        synapse_fstr_file_size(src_path, &total_bytes) != 0 || total_bytes == 0U) {
+        set_reason(reason_out, reason_cap, "stream-file-invalid");
+        return false;
+    }
+    char rev[96] = {0};
+    if (synapse_activity_hash_file_sha256(src_path, rev) != 0 || strncmp(rev, "sha256:", 7) != 0) {
+        set_reason(reason_out, reason_cap, "sha256-compute");
+        return false;
+    }
+    const char *sha64 = rev + 7;
+    if (sha256_out && sha_cap > 0U) snprintf(sha256_out, sha_cap, "%s", sha64);
+    char fname[256] = {0};
+    sc_sanitize_basename(src_path, fname, sizeof(fname));
+
+    sc_identity local_id;
+    if (!sc_load_or_create_identity(state_dir, &local_id)) {
+        set_reason(reason_out, reason_cap, "identity-load");
+        return false;
+    }
+    sc_socket_t sock = sc_tcp_connect(host, port, 5000);
+    if (sock == SC_INVALID_SOCKET) {
+        sc_secure_zero(&local_id, sizeof(local_id));
+        set_reason(reason_out, reason_cap, "connect");
+        return false;
+    }
+    sc_socket_set_timeout_ms(sock, 10000);
+    syc4_session sess;
+    bool hok = syc4_handshake(sock, true, state_dir, &local_id, true, &sess, reason_out, reason_cap);
+    sc_secure_zero(&local_id, sizeof(local_id));
+    if (!hok) { sc_socket_close(sock); return false; }
+    if (peer_id_out && peer_cap > 0U) snprintf(peer_id_out, peer_cap, "%s", sess.remote_peer_id);
+
+    sc_json *offer = sc_json_new_object();
+    sc_json_object_set(offer, "mime", sc_json_new_string(SYNAPSE_FILE_STREAM_MIME_V2));
+    sc_json_object_set(offer, "mode", sc_json_new_string(SYNAPSE_FILE_STREAM_MODE_V2));
+    sc_json_object_set(offer, "transferId", sc_json_new_string(transfer_id));
+    sc_json_object_set(offer, "batchId", sc_json_new_string(batch_id ? batch_id : transfer_id));
+    sc_json_object_set(offer, "relativePath", sc_json_new_string(relative_path ? relative_path : fname));
+    sc_json_object_set(offer, "fileName", sc_json_new_string(fname));
+    sc_json_object_set(offer, "totalBytes", sc_json_new_int((int64_t)total_bytes));
+    sc_json_object_set(offer, "sha256", sc_json_new_string(sha64));
+    sc_json_object_set(offer, "fileIndex", sc_json_new_int((int64_t)file_index));
+    sc_json_object_set(offer, "fileCount", sc_json_new_int((int64_t)file_count));
+    sc_json_object_set(offer, "duplicatePolicy", sc_json_new_string(dup_policy ? dup_policy : "rename"));
+    size_t olen = 0U;
+    char *ostr = sc_json_stringify(offer, &olen);
+    sc_json_free(offer);
+    bool sent_ok = ostr && syc4_send_record(&sess, sock, (const uint8_t *)ostr, olen);
+    free(ostr);
+    if (!sent_ok) { sc_secure_zero(&sess, sizeof(sess)); sc_socket_close(sock); set_reason(reason_out, reason_cap, "offer-send"); return false; }
+
+    uint8_t resp[512];
+    size_t rlen = 0U;
+    if (!syc4_recv_record(&sess, sock, resp, sizeof(resp) - 1U, &rlen)) {
+        sc_secure_zero(&sess, sizeof(sess)); sc_socket_close(sock); set_reason(reason_out, reason_cap, "grant-missing"); return false;
+    }
+    resp[rlen] = '\0';
+    sc_json *gr = sc_json_parse((const char *)resp, rlen);
+    if (!gr || !sc_json_obj_bool(gr, "ok", false)) {
+        const char *er = gr ? sc_json_obj_str(gr, "error", "grant-rejected") : "grant-rejected";
+        set_reason(reason_out, reason_cap, er);
+        sc_json_free(gr);
+        sc_secure_zero(&sess, sizeof(sess)); sc_socket_close(sock);
+        return false;
+    }
+    uint64_t resume = (uint64_t)sc_json_obj_int(gr, "resumeOffset", 0);
+    if (resume > total_bytes) resume = 0U;
+    sc_json_free(gr);
+    if (resumed_from_out) *resumed_from_out = resume;
+
+    FILE *sfp = fopen(src_path, "rb");
+    if (!sfp ||
+#if defined(_WIN32)
+        _fseeki64(sfp, (__int64)resume, SEEK_SET) != 0
+#else
+        fseeko(sfp, (off_t)resume, SEEK_SET) != 0
+#endif
+    ) {
+        if (sfp) fclose(sfp);
+        sc_secure_zero(&sess, sizeof(sess)); sc_socket_close(sock); set_reason(reason_out, reason_cap, "source-seek-failed"); return false;
+    }
+    uint64_t abort_after = 0U;
+    const char *env_abort = getenv("SYNAPSE_TEST_ABORT_AFTER_BYTES");
+    if (env_abort && env_abort[0]) abort_after = (uint64_t)strtoull(env_abort, NULL, 10);
+
+    uint8_t *chunk = (uint8_t *)malloc(SYNAPSE_FILE_STREAM_CHUNK_SIZE);
+    if (!chunk) { fclose(sfp); sc_secure_zero(&sess, sizeof(sess)); sc_socket_close(sock); set_reason(reason_out, reason_cap, "no-memory"); return false; }
+    uint64_t sent = 0U, t_start = sc_now_epoch();
+    while (resume + sent < total_bytes) {
+        size_t to_read = SYNAPSE_FILE_STREAM_CHUNK_SIZE;
+        if (abort_after > 0U && sent + to_read > abort_after) to_read = (size_t)(abort_after - sent);
+        if (to_read == 0U) { free(chunk); fclose(sfp); sc_secure_zero(&sess, sizeof(sess)); sc_socket_close(sock); set_reason(reason_out, reason_cap, "test-aborted-mid-stream"); return false; }
+        size_t n = fread(chunk, 1U, to_read, sfp);
+        if (n == 0U || !syc4_send_record(&sess, sock, chunk, n)) {
+            free(chunk); fclose(sfp); sc_secure_zero(&sess, sizeof(sess)); sc_socket_close(sock);
+            set_reason(reason_out, reason_cap, "chunk-send-failed"); return false;
+        }
+        sent += n;
+        if (abort_after > 0U && sent >= abort_after) {
+            free(chunk); fclose(sfp); sc_secure_zero(&sess, sizeof(sess)); sc_socket_close(sock);
+            set_reason(reason_out, reason_cap, "test-aborted-mid-stream"); return false;
+        }
+    }
+    free(chunk);
+    fclose(sfp);
+
+    uint8_t ack[256];
+    size_t ack_len = 0U;
+    if (!syc4_recv_record(&sess, sock, ack, sizeof(ack) - 1U, &ack_len)) {
+        sc_secure_zero(&sess, sizeof(sess)); sc_socket_close(sock); set_reason(reason_out, reason_cap, "ack-missing"); return false;
+    }
+    ack[ack_len] = '\0';
+    bool ok = (strstr((const char *)ack, "\"ok\":true") != NULL);
+    sc_secure_zero(&sess, sizeof(sess));
+    sc_socket_close(sock);
+    if (!ok) { set_reason(reason_out, reason_cap, "ack-rejected"); return false; }
+    uint64_t elapsed = sc_now_epoch() - t_start;
+    if (bytes_sent_out) *bytes_sent_out = sent;
+    if (speed_bps_out) *speed_bps_out = sent / (elapsed > 0U ? elapsed : 1U);
     set_reason(reason_out, reason_cap, "ok");
     return true;
 }

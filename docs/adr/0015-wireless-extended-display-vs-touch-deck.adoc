@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: MIT
+= ADR-0015: Wireless Extended Display (`CONT-05`) vs Auxiliary Touch Deck (`SYN-04`)
+
+* **Status:** Accepted
+* **Date:** 2027-01-01
+* **Milestone:** `M11` (`P3-03`)
+* **Related:** ADR-0006 (`SYC4` transport), ADR-0007 (cross-platform touch auxiliary display), ADR-0010 (M04 capability grants), ADR-0014 (universal input topology)
+
+== Context
+
+Synapse Continuity already ships a production-tested, non-activating auxiliary
+touch surface (`SYN-04`, `synapse.continuity.touch-display/v1`) for physically
+attached secondary touch monitors (`HDMI`/`DisplayPort`/`USB-C`), together with
+application-aware companion dashboards (`touch_dashboard.c`, `TouchHostWindow.qml`).
+
+Operators also expect a **wireless extended or mirrored secondary display**
+(`CONT-05`, `synapse.continuity.wireless-display/v1`) allowing a paired tablet,
+laptop, or secondary PC on the LAN to act as an additional compositor monitor
+with touch and stylus return. Conflating an attached touch dashboard with a
+wireless virtual monitor would misrepresent product maturity and mix two
+fundamentally different failure modes, latency budgets, and security surfaces.
+
+== Decision
+
+Synapse Continuity keeps **`SYN-04` (Auxiliary Touch Deck)** and **`CONT-05`
+(Wireless Extended Display)** as strictly separate contracts, capabilities, and
+runtime pipelines:
+
+1. **Retained `SYN-04` (`synapse.continuity.touch-display/v1`, `IMPLEMENTED`):**
+   * Owns physically attached secondary touch screens and app-aware local
+     dashboards without stealing focus from fullscreen applications.
+   * Requires zero video encoding, zero portal screen capture, and zero network
+     bandwidth for local rendering.
+
+2. **Specified `CONT-05` (`synapse.continuity.wireless-display/v1`, `DESIGN`):**
+   * **Capture & Virtual Output (Linux Source):** Uses XDG
+     `org.freedesktop.portal.ScreenCast` and PipeWire DMA-BUF streams paired
+     with a compositor-managed virtual/headless output (`wlroots`/Hyprland
+     headless output or equivalent) for `extend` mode, or an existing output for
+     `mirror` mode.
+   * **Encoding & Transport:** Hardware-accelerated low-latency encoding
+     (VA-API / Vulkan Video `H.264` or `AV1`, software fallback explicitly
+     flagged in telemetry) framed over an authenticated transport whose session
+     keys are derived via `HKDF-SHA256` from the mutual `SYC4` (`Ed25519` +
+     `X25519`) control channel.
+   * **Reverse Input Return:** Touch, stylus, and pointer events from the
+     receiving device return over the authenticated input path (`libei` +
+     `RemoteDesktop` portal) bounded by the same 500 ms heartbeat and 2 s
+     release-all safety invariant defined in ADR-0014.
+   * **Consent & Visibility:** Requires an explicit M04 peer grant, an active
+     on-screen casting tally on the source workstation, and immediate teardown
+     (virtual output removal and key zeroization within 2 s) on disconnect,
+     sleep, or revocation.
+
+3. **Open-Source Reuse Boundary:**
+   * Synapse Continuity owns the `synapse.continuity.wireless-display/v1`
+     negotiation schema, `SYC4` identity/key derivation, M04 consent grants, and
+     virtual-output lifecycle.
+   * Upstream PipeWire, XDG Portals, and `libei` are consumed via their public
+     system APIs. Lessons from open-source low-latency streaming ecosystems
+     (Sunshine, Moonlight, `scrcpy`) inform framing, adaptive bitrate, and
+     hardware-encoder probing without importing copyleft server daemons into the
+     MIT C17 core.
+
+== Contract Summary (`synapse.continuity.wireless-display/v1`)
+
+* **Negotiation fields:** `mode` (`extend|mirror`), `width`, `height`,
+  `refreshHz`, `dpiScale`, `codecAllowlist` (`["av1","h264"]`), `maxBitrateKbps`,
+  `touchReturn` (`bool`), `stylusReturn` (`bool`).
+* **Runtime telemetry fields:** `state` (`negotiating|active|degraded|stopped`),
+  `encoder` (`vaapi|vulkan|software`), `fps`, `glassToGlassMs`, `packetLossPct`,
+  `bitrateKbps`, `tallyVisible` (`bool`).
+* **Qualification gates before moving `CONT-05` beyond `DESIGN`:**
+  Measured glass-to-glass latency, frame pacing stability, bandwidth ceiling,
+  host CPU/power overhead, clean disconnect/sleep teardown in <= 2 s, and
+  physical two-host verification.
+
+== Consequences
+
+* Public capability matrices and the website checklist never claim `CONT-05` is
+  complete on the basis of `SYN-04`.
+* `SYN-04` stays lean, deterministic, and usable on low-power or headless-GPU
+  setups while `CONT-05` evolves independently on top of PipeWire and `SYC4`.
