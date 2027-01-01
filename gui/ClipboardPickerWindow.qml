@@ -20,7 +20,7 @@ ApplicationWindow {
     minimumHeight: 420
     visible: true
     title: qsTrId("continuity.cliphist.title")
-    color: "transparent"
+    color: clipWin.pal.background
     font.family: clipWin.theme ? clipWin.theme.fontFamily : "monospace"
 
     readonly property var pal: clipWin.theme ? clipWin.theme : fallbackPal
@@ -117,8 +117,7 @@ ApplicationWindow {
         const entry = clipWin.selectedEntry;
         if (!entry) return;
         if (clipWin.surfaceAdapter.restoreClipboardItem(entry.id)) {
-            clipWin.visible = false;
-            pasteTimer.start();
+            clipWin.close();
         }
     }
 
@@ -226,16 +225,6 @@ ApplicationWindow {
             return true;
         }
         return false;
-    }
-
-    Timer {
-        id: pasteTimer
-        interval: 120
-        repeat: false
-        onTriggered: {
-            clipWin.surfaceAdapter.dispatchCompositorPaste();
-            Qt.quit();
-        }
     }
 
     Connections {

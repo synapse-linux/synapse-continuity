@@ -245,7 +245,7 @@ int main(int argc, char *argv[]) {
     if (surfaceKind == QLatin1String("touch")) {
         applyPlatformNonActivatingPolicy(win);
     } else if (surfaceKind == QLatin1String("clipboard")) {
-        win->setFlags(win->flags() | Qt::FramelessWindowHint | Qt::Dialog);
+        win->setFlags(win->flags() | Qt::FramelessWindowHint);
     }
 
     if (parser.isSet(screenshotOpt)) {
