@@ -173,6 +173,74 @@ int synapse_clipsync_write_snapshot_summary_json(FILE *out,
                                                  const char *state_dir,
                                                  uint64_t now_epoch);
 
+/* M06-UI: Multimedia Clipboard History & Quick Picker Store
+ * (private 0600 metadata + spool; PNG IHDR dims, #HEX color, URL/files/code/text) */
+#define SYNAPSE_CLIPHIST_SCHEMA_V1   "synapse.continuity.clipboard-history/v1"
+#define SYNAPSE_CLIPHIST_MAX_ITEMS   64U
+#define SYNAPSE_CLIPHIST_MAX_SPOOL   (16U * 1024U * 1024U)
+#define SYNAPSE_CLIPHIST_PREVIEW_MAX 164U
+
+typedef struct {
+    char id[48];
+    char origin_peer[48];
+    char origin_label[64];
+    char mime[96];
+    char kind[16];       /* "image" | "color" | "url" | "files" | "code" | "text" */
+    char sha256[65];
+    uint64_t bytes;
+    bool pinned;
+    uint64_t created_at;
+    uint32_t width;      /* PNG IHDR width (0 if not PNG) */
+    uint32_t height;     /* PNG IHDR height (0 if not PNG) */
+    char color_hex[16];  /* "#RGB" or "#RRGGBB" when kind == "color" */
+    char preview[SYNAPSE_CLIPHIST_PREVIEW_MAX];
+    char spool_path[1024];
+} synapse_cliphist_entry;
+
+void synapse_cliphist_classify(const char *mime,
+                               const uint8_t *data,
+                               size_t len,
+                               char kind_out[16],
+                               uint32_t *w_out,
+                               uint32_t *h_out,
+                               char color_out[16],
+                               char preview_out[SYNAPSE_CLIPHIST_PREVIEW_MAX]);
+
+int synapse_cliphist_record(const char *state_dir,
+                            const char *origin_peer,
+                            const char *origin_label,
+                            const char *mime,
+                            const uint8_t *data,
+                            size_t len,
+                            const char *sensitive_hint,
+                            uint64_t now_epoch,
+                            synapse_cliphist_entry *out_entry,
+                            char *reason_out,
+                            size_t reason_cap);
+
+int synapse_cliphist_list(const char *state_dir,
+                          const char *query,
+                          const char *kind_filter,
+                          synapse_cliphist_entry out_items[SYNAPSE_CLIPHIST_MAX_ITEMS],
+                          size_t *count_out);
+
+int synapse_cliphist_set_pin(const char *state_dir, const char *id, bool pinned);
+int synapse_cliphist_delete(const char *state_dir, const char *id);
+int synapse_cliphist_clear(const char *state_dir, bool include_pinned);
+
+int synapse_cliphist_restore(const char *state_dir,
+                             const char *id,
+                             const char *out_path,
+                             synapse_cliphist_entry *out_entry,
+                             char *reason_out,
+                             size_t reason_cap);
+
+int synapse_cliphist_write_json(FILE *out,
+                                const char *state_dir,
+                                const char *query,
+                                const char *kind_filter,
+                                bool include_preview);
+
 #ifdef __cplusplus
 }
 #endif

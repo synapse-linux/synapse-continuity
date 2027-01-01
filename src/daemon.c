@@ -1498,11 +1498,8 @@ static int handle_native_peer(int peer, const char *source_addr, bool crypto_req
             free(env_buf);
             return -1;
         }
-        continuity_identity local_ident;
-        if (continuity_identity_load_or_create(&local_ident) == 0) {
-            snprintf(local_id, sizeof(local_id), "%s", local_ident.peer_id);
-        }
-        int crc = synapse_clipsync_receive(sdir, local_id, peer_id, env_buf, got_tot,
+        (void)local_id;
+        int crc = synapse_clipsync_receive(sdir, NULL, peer_id, env_buf, got_tot,
                                            origin_proven, trust, (uint64_t)time(NULL),
                                            &item, reason, sizeof(reason));
         free(env_buf);

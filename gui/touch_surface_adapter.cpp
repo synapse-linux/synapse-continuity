@@ -2136,3 +2136,81 @@ bool SynapseTouchSurfaceAdapter::sendRingToEndpoint(const QString &host, int por
     setStatus(QStringLiteral("ring-sent"));
     return true;
 }
+
+void SynapseTouchSurfaceAdapter::setClipboardSearchQuery(const QString &query) {
+    if (m_clipboardSearchQuery == query) return;
+    m_clipboardSearchQuery = query;
+    refreshClipboardHistory();
+}
+
+void SynapseTouchSurfaceAdapter::setClipboardKindFilter(const QString &kind) {
+    const QString k = kind.isEmpty() ? QStringLiteral("all") : kind;
+    if (m_clipboardKindFilter == k) return;
+    m_clipboardKindFilter = k;
+    refreshClipboardHistory();
+}
+
+bool SynapseTouchSurfaceAdapter::refreshClipboardHistory() {
+    QStringList args{QStringLiteral("clipboard"), QStringLiteral("history"),
+                     QStringLiteral("list"), QStringLiteral("--include-preview"),
+                     QStringLiteral("--format"), QStringLiteral("json")};
+    if (!m_clipboardSearchQuery.trimmed().isEmpty()) {
+        args << QStringLiteral("--query") << m_clipboardSearchQuery.trimmed();
+    }
+    if (!m_clipboardKindFilter.isEmpty() && m_clipboardKindFilter != QLatin1String("all")) {
+        args << QStringLiteral("--kind") << m_clipboardKindFilter;
+    }
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) {
+        m_clipboardHistory.clear();
+        emit clipboardHistoryChanged();
+        return false;
+    }
+    m_clipboardHistory = doc.value(QStringLiteral("items")).toList();
+    emit clipboardHistoryChanged();
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::restoreClipboardItem(const QString &id) {
+    if (id.isEmpty()) return false;
+    QVariantMap doc;
+    if (!runBackendJson({QStringLiteral("clipboard"), QStringLiteral("history"),
+                         QStringLiteral("restore"), id,
+                         QStringLiteral("--format"), QStringLiteral("json")}, &doc)) {
+        return false;
+    }
+    setStatus(QStringLiteral("clipboard-restored"));
+    return true;
+}
+
+bool SynapseTouchSurfaceAdapter::togglePinClipboardItem(const QString &id, bool pinned) {
+    if (id.isEmpty()) return false;
+    QStringList args{QStringLiteral("clipboard"), QStringLiteral("history"),
+                     QStringLiteral("pin"), id};
+    if (!pinned) args << QStringLiteral("--unpin");
+    args << QStringLiteral("--format") << QStringLiteral("json");
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    return refreshClipboardHistory();
+}
+
+bool SynapseTouchSurfaceAdapter::deleteClipboardItem(const QString &id) {
+    if (id.isEmpty()) return false;
+    QVariantMap doc;
+    if (!runBackendJson({QStringLiteral("clipboard"), QStringLiteral("history"),
+                         QStringLiteral("delete"), id,
+                         QStringLiteral("--format"), QStringLiteral("json")}, &doc)) {
+        return false;
+    }
+    return refreshClipboardHistory();
+}
+
+bool SynapseTouchSurfaceAdapter::clearClipboardHistory(bool includePinned) {
+    QStringList args{QStringLiteral("clipboard"), QStringLiteral("history"),
+                     QStringLiteral("clear")};
+    if (includePinned) args << QStringLiteral("--all");
+    args << QStringLiteral("--format") << QStringLiteral("json");
+    QVariantMap doc;
+    if (!runBackendJson(args, &doc)) return false;
+    return refreshClipboardHistory();
+}

@@ -122,6 +122,12 @@ class SynapseTouchSurfaceAdapter : public QObject {
     Q_PROPERTY(QString confirmationDetail READ confirmationDetail WRITE setConfirmationDetail NOTIFY confirmationChanged)
     Q_PROPERTY(QString confirmationFileName READ confirmationFileName NOTIFY confirmationChanged)
 
+    // M06-UI: Multimedia Clipboard History & Quick Picker
+    Q_PROPERTY(QVariantList clipboardHistory READ clipboardHistory NOTIFY clipboardHistoryChanged)
+    Q_PROPERTY(int clipboardHistoryCount READ clipboardHistoryCount NOTIFY clipboardHistoryChanged)
+    Q_PROPERTY(QString clipboardSearchQuery READ clipboardSearchQuery WRITE setClipboardSearchQuery NOTIFY clipboardHistoryChanged)
+    Q_PROPERTY(QString clipboardKindFilter READ clipboardKindFilter WRITE setClipboardKindFilter NOTIFY clipboardHistoryChanged)
+
     // Diagnostics & M02/M03 Reactive Telemetry / Dynamic Capability Registry
     Q_PROPERTY(QString lastError READ lastError NOTIFY errorChanged)
     Q_PROPERTY(QString lastStatus READ lastStatus NOTIFY statusChanged)
@@ -301,6 +307,19 @@ public:
     Q_INVOKABLE bool browseParentDirectory();
 
     // Refresh, Reactive Persistent Watch (M03) & TD0/TD2a display operations
+    // M06-UI: Multimedia Clipboard History actions
+    QVariantList clipboardHistory() const { return m_clipboardHistory; }
+    int clipboardHistoryCount() const { return static_cast<int>(m_clipboardHistory.size()); }
+    QString clipboardSearchQuery() const { return m_clipboardSearchQuery; }
+    QString clipboardKindFilter() const { return m_clipboardKindFilter; }
+    Q_INVOKABLE void setClipboardSearchQuery(const QString &query);
+    Q_INVOKABLE void setClipboardKindFilter(const QString &kind);
+    Q_INVOKABLE bool refreshClipboardHistory();
+    Q_INVOKABLE bool restoreClipboardItem(const QString &id);
+    Q_INVOKABLE bool togglePinClipboardItem(const QString &id, bool pinned);
+    Q_INVOKABLE bool deleteClipboardItem(const QString &id);
+    Q_INVOKABLE bool clearClipboardHistory(bool includePinned = false);
+
     Q_INVOKABLE bool refresh();
     Q_INVOKABLE bool refreshLegacyMultiProcess();
     Q_INVOKABLE bool startReactiveWatch(int intervalMs = 400);
@@ -375,6 +394,7 @@ signals:
     void confirmationChanged();
     void capabilitiesChanged();
     void telemetryChanged();
+    void clipboardHistoryChanged();
     void errorChanged();
     void statusChanged();
     void pairingChanged();
@@ -487,6 +507,9 @@ private:
 
     QString m_lastError;
     QString m_lastStatus;
+    QVariantList m_clipboardHistory;
+    QString m_clipboardSearchQuery;
+    QString m_clipboardKindFilter = QStringLiteral("all");
     QVariantList m_capabilityRegistry;
     QVariantMap m_capabilitySummary;
     qint64 m_lastSnapshotEpochMs = 0;

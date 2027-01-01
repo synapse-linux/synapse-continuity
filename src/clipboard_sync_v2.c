@@ -824,6 +824,18 @@ int synapse_clipsync_receive(const char *state_dir,
         set_reason(reason_out, reason_cap, "spool-write-failed");
         return -1;
     }
+    /* Mirror authorized cross-device item into unified multimedia history */
+    (void)synapse_cliphist_record(state_dir,
+                                  origin_peer[0] ? origin_peer : remote_peer_id,
+                                  remote_peer_id,
+                                  mime,
+                                  decoded,
+                                  decoded_len,
+                                  hint,
+                                  now_epoch,
+                                  NULL,
+                                  NULL,
+                                  0U);
     free(decoded);
 
     synapse_clipsync_item items[SYNAPSE_CLIPSYNC_MAX_INBOX];
@@ -998,5 +1010,490 @@ int synapse_clipsync_write_snapshot_summary_json(FILE *out, const char *state_di
     fprintf(out,
             "{\"paused\":%s,\"inboxCount\":%zu,\"configuredPeers\":%zu,\"redacted\":true}",
             paused ? "true" : "false", count, cfg.peer_count);
+    return 0;
+}
+
+/* ============================================================================
+ * M06-UI: Multimedia Clipboard History & Quick Picker Store
+ * ============================================================================ */
+static void hist_meta_path(const char *state_dir, char out[1024]) {
+    snprintf(out, 1024U, "%s/clipsync-v2-history.json", state_dir);
+}
+
+static bool is_hex_str(const char *s, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        if (!isxdigit((unsigned char)s[i])) return false;
+    }
+    return true;
+}
+
+void synapse_cliphist_classify(const char *mime,
+                               const uint8_t *data,
+                               size_t len,
+                               char kind_out[16],
+                               uint32_t *w_out,
+                               uint32_t *h_out,
+                               char color_out[16],
+                               char preview_out[SYNAPSE_CLIPHIST_PREVIEW_MAX]) {
+    if (w_out) *w_out = 0U;
+    if (h_out) *h_out = 0U;
+    color_out[0] = '\0';
+    preview_out[0] = '\0';
+    snprintf(kind_out, 16U, "text");
+
+    if (mime && strcmp(mime, "image/png") == 0) {
+        snprintf(kind_out, 16U, "image");
+        /* Parse PNG IHDR width/height directly (big-endian uint32 at offsets 16, 20) */
+        static const uint8_t PNG_SIG[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+        if (data && len >= 24U && memcmp(data, PNG_SIG, 8U) == 0) {
+            uint32_t w = ((uint32_t)data[16] << 24) | ((uint32_t)data[17] << 16) |
+                         ((uint32_t)data[18] << 8) | (uint32_t)data[19];
+            uint32_t h = ((uint32_t)data[20] << 24) | ((uint32_t)data[21] << 16) |
+                         ((uint32_t)data[22] << 8) | (uint32_t)data[23];
+            if (w_out) *w_out = w;
+            if (h_out) *h_out = h;
+        }
+        return;
+    }
+
+    if (mime && (strcmp(mime, SYNAPSE_CLIPSYNC_FILE_REFS_MIME) == 0 ||
+                 strcmp(mime, "text/uri-list") == 0)) {
+        bool looks_http = false;
+        if (data && len >= 7U) {
+            if (len >= 8U && memcmp(data, "https://", 8U) == 0) looks_http = true;
+            else if (memcmp(data, "http://", 7U) == 0) looks_http = true;
+        }
+        snprintf(kind_out, 16U, "%s", looks_http ? "url" : "files");
+    }
+
+    if (!data || len == 0U) return;
+
+    /* Trim leading/trailing whitespace for classification */
+    size_t s = 0U, e = len;
+    while (s < e && (data[s] == ' ' || data[s] == '\t' || data[s] == '\r' || data[s] == '\n')) ++s;
+    while (e > s && (data[e - 1U] == ' ' || data[e - 1U] == '\t' || data[e - 1U] == '\r' || data[e - 1U] == '\n')) --e;
+    size_t tlen = e - s;
+
+    /* Single-line sanitized preview */
+    size_t pi = 0U;
+    for (size_t i = s; i < e && pi + 1U < SYNAPSE_CLIPHIST_PREVIEW_MAX; ++i) {
+        unsigned char c = data[i];
+        if (c == '\n' || c == '\r' || c == '\t') {
+            if (pi > 0U && preview_out[pi - 1U] != ' ') preview_out[pi++] = ' ';
+        } else if (c >= 0x20U && c != 0x7FU) {
+            preview_out[pi++] = (char)c;
+        }
+    }
+    preview_out[pi] = '\0';
+
+    if (strcmp(kind_out, "text") != 0) return;
+
+    /* #RGB or #RRGGBB color swatch detection */
+    if ((tlen == 4U || tlen == 7U) && data[s] == '#') {
+        char tmp[16];
+        memcpy(tmp, data + s, tlen);
+        tmp[tlen] = '\0';
+        if (is_hex_str(tmp + 1, tlen - 1U)) {
+            snprintf(kind_out, 16U, "color");
+            for (size_t i = 0; i < tlen; ++i) tmp[i] = (char)toupper((unsigned char)tmp[i]);
+            snprintf(color_out, 16U, "%s", tmp);
+            return;
+        }
+    }
+
+    /* Single URL detection */
+    if (tlen >= 8U && tlen < 512U &&
+        (memcmp(data + s, "https://", 8U) == 0 || memcmp(data + s, "http://", 7U) == 0)) {
+        bool has_ws = false;
+        for (size_t i = s; i < e; ++i) {
+            if (data[i] == ' ' || data[i] == '\n' || data[i] == '\t') { has_ws = true; break; }
+        }
+        if (!has_ws) {
+            snprintf(kind_out, 16U, "url");
+            return;
+        }
+    }
+
+    /* Lightweight code heuristic */
+    if (mime && strcmp(mime, "text/html") == 0) {
+        snprintf(kind_out, 16U, "code");
+        return;
+    }
+    if (strstr(preview_out, "{") || strstr(preview_out, "};") ||
+        strstr(preview_out, "def ") || strstr(preview_out, "function ") ||
+        strstr(preview_out, "#include")) {
+        snprintf(kind_out, 16U, "code");
+    }
+}
+
+static int hist_save_all(const char *state_dir,
+                         const synapse_cliphist_entry *items,
+                         size_t count) {
+    char path[1024];
+    hist_meta_path(state_dir, path);
+    size_t cap = count * 2048U + 256U;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return -1;
+    size_t pos = 0U;
+    FILE *fp = tmpfile();
+    if (!fp) { free(buf); return -1; }
+    fprintf(fp, "{\"schema\":\"%s\",\"items\":[", SYNAPSE_CLIPHIST_SCHEMA_V1);
+    for (size_t i = 0; i < count; ++i) {
+        const synapse_cliphist_entry *e = &items[i];
+        fprintf(fp, "%s{\"id\":", i > 0U ? "," : "");
+        json_escape(fp, e->id);
+        fputs(",\"originPeer\":", fp); json_escape(fp, e->origin_peer);
+        fputs(",\"originLabel\":", fp); json_escape(fp, e->origin_label);
+        fputs(",\"mime\":", fp); json_escape(fp, e->mime);
+        fputs(",\"kind\":", fp); json_escape(fp, e->kind);
+        fputs(",\"sha256\":", fp); json_escape(fp, e->sha256);
+        fprintf(fp, ",\"bytes\":%llu,\"pinned\":%s,\"createdAt\":%llu,"
+                    "\"width\":%u,\"height\":%u,\"colorHex\":",
+                (unsigned long long)e->bytes, e->pinned ? "true" : "false",
+                (unsigned long long)e->created_at, e->width, e->height);
+        json_escape(fp, e->color_hex);
+        fputs(",\"preview\":", fp); json_escape(fp, e->preview);
+        fputs(",\"spoolPath\":", fp); json_escape(fp, e->spool_path);
+        fputc('}', fp);
+    }
+    fputs("]}\n", fp);
+    long sz = ftell(fp);
+    if (sz <= 0) { fclose(fp); free(buf); return -1; }
+    fseek(fp, 0, SEEK_SET);
+    char *out_buf = (char *)malloc((size_t)sz);
+    if (!out_buf) { fclose(fp); free(buf); return -1; }
+    pos = fread(out_buf, 1U, (size_t)sz, fp);
+    fclose(fp);
+    free(buf);
+    int rc = atomic_write_0600(path, out_buf, pos);
+    free(out_buf);
+    return rc;
+}
+
+static int hist_load_raw(const char *state_dir,
+                         synapse_cliphist_entry out_items[SYNAPSE_CLIPHIST_MAX_ITEMS],
+                         size_t *count_out) {
+    *count_out = 0U;
+    char path[1024];
+    hist_meta_path(state_dir, path);
+    char *raw = read_entire_file(path, NULL);
+    if (!raw) return 0;
+    const char *p = strstr(raw, "\"items\":[");
+    if (p) {
+        p += 9;
+        while (*p && *p != ']' && *count_out < SYNAPSE_CLIPHIST_MAX_ITEMS) {
+            const char *obj = strchr(p, '{');
+            if (!obj) break;
+            const char *end = strchr(obj, '}');
+            if (!end) break;
+            size_t olen = (size_t)(end - obj + 1);
+            char seg[2048];
+            if (olen >= sizeof(seg)) olen = sizeof(seg) - 1U;
+            memcpy(seg, obj, olen);
+            seg[olen] = '\0';
+            synapse_cliphist_entry e;
+            memset(&e, 0, sizeof(e));
+            uint64_t w = 0U, h = 0U;
+            extract_json_str(seg, "id", e.id, sizeof(e.id));
+            extract_json_str(seg, "originPeer", e.origin_peer, sizeof(e.origin_peer));
+            extract_json_str(seg, "originLabel", e.origin_label, sizeof(e.origin_label));
+            extract_json_str(seg, "mime", e.mime, sizeof(e.mime));
+            extract_json_str(seg, "kind", e.kind, sizeof(e.kind));
+            extract_json_str(seg, "sha256", e.sha256, sizeof(e.sha256));
+            extract_json_u64(seg, "bytes", &e.bytes);
+            e.pinned = (strstr(seg, "\"pinned\":true") != NULL);
+            extract_json_u64(seg, "createdAt", &e.created_at);
+            extract_json_u64(seg, "width", &w);
+            extract_json_u64(seg, "height", &h);
+            e.width = (uint32_t)w;
+            e.height = (uint32_t)h;
+            extract_json_str(seg, "colorHex", e.color_hex, sizeof(e.color_hex));
+            extract_json_str(seg, "preview", e.preview, sizeof(e.preview));
+            extract_json_str(seg, "spoolPath", e.spool_path, sizeof(e.spool_path));
+            if (e.id[0]) out_items[(*count_out)++] = e;
+            p = end + 1;
+        }
+    }
+    free(raw);
+    return 0;
+}
+
+int synapse_cliphist_record(const char *state_dir,
+                            const char *origin_peer,
+                            const char *origin_label,
+                            const char *mime,
+                            const uint8_t *data,
+                            size_t len,
+                            const char *sensitive_hint,
+                            uint64_t now_epoch,
+                            synapse_cliphist_entry *out_entry,
+                            char *reason_out,
+                            size_t reason_cap) {
+    if (!state_dir || !mime || !data || len == 0U) {
+        set_reason(reason_out, reason_cap, "invalid-arguments");
+        return -1;
+    }
+    if (synapse_clipsync_is_sensitive(sensitive_hint)) {
+        set_reason(reason_out, reason_cap, "excluded-sensitive");
+        return -1;
+    }
+    if (!synapse_clipsync_mime_allowed(mime)) {
+        set_reason(reason_out, reason_cap, "unsupported-mime");
+        return -1;
+    }
+    if (len > SYNAPSE_CLIPSYNC_MAX_BYTES) {
+        set_reason(reason_out, reason_cap, "payload-bounds");
+        return -1;
+    }
+
+    char sha[65];
+    sha256_hex_buf(data, len, sha);
+    if (strlen(sha) != 64U) {
+        set_reason(reason_out, reason_cap, "hash-failed");
+        return -1;
+    }
+
+    synapse_cliphist_entry items[SYNAPSE_CLIPHIST_MAX_ITEMS];
+    size_t count = 0U;
+    hist_load_raw(state_dir, items, &count);
+
+    /* Deduplicate by SHA-256: promote existing entry to top (updating timestamp) */
+    for (size_t i = 0; i < count; ++i) {
+        if (strcmp(items[i].sha256, sha) == 0) {
+            synapse_cliphist_entry dup = items[i];
+            dup.created_at = now_epoch;
+            if (origin_peer && origin_peer[0]) snprintf(dup.origin_peer, sizeof(dup.origin_peer), "%s", origin_peer);
+            if (origin_label && origin_label[0]) snprintf(dup.origin_label, sizeof(dup.origin_label), "%s", origin_label);
+            for (size_t j = i; j > 0U; --j) items[j] = items[j - 1U];
+            items[0] = dup;
+            hist_save_all(state_dir, items, count);
+            if (out_entry) *out_entry = dup;
+            set_reason(reason_out, reason_cap, "deduplicated-promoted");
+            return 0;
+        }
+    }
+
+    char spool_dir[1024], spool_file[1088];
+    ensure_spool_dir(state_dir, spool_dir);
+    char id[48];
+    snprintf(id, sizeof(id), "ch1-%08llx-%.12s",
+             (unsigned long long)(now_epoch & 0xFFFFFFFFULL), sha);
+    const char *ext = (strcmp(mime, "image/png") == 0) ? "png" : "bin";
+    snprintf(spool_file, sizeof(spool_file), "%s/%s.%s", spool_dir, id, ext);
+    if (atomic_write_0600(spool_file, data, len) != 0) {
+        set_reason(reason_out, reason_cap, "spool-write-failed");
+        return -1;
+    }
+
+    /* Evict oldest unpinned entries if over item count or spool cap */
+    uint64_t total_bytes = (uint64_t)len;
+    for (size_t i = 0; i < count; ++i) total_bytes += items[i].bytes;
+    while (count > 0U && (count >= SYNAPSE_CLIPHIST_MAX_ITEMS || total_bytes > SYNAPSE_CLIPHIST_MAX_SPOOL)) {
+        size_t victim = count;
+        for (size_t i = count; i > 0U; --i) {
+            if (!items[i - 1U].pinned) { victim = i - 1U; break; }
+        }
+        if (victim == count) break;
+        total_bytes -= items[victim].bytes;
+        if (items[victim].spool_path[0]) remove(items[victim].spool_path);
+        for (size_t j = victim + 1U; j < count; ++j) items[j - 1U] = items[j];
+        --count;
+    }
+    if (count >= SYNAPSE_CLIPHIST_MAX_ITEMS) {
+        remove(spool_file);
+        set_reason(reason_out, reason_cap, "history-full-pinned");
+        return -1;
+    }
+
+    synapse_cliphist_entry rec;
+    memset(&rec, 0, sizeof(rec));
+    snprintf(rec.id, sizeof(rec.id), "%s", id);
+    snprintf(rec.origin_peer, sizeof(rec.origin_peer), "%s", (origin_peer && origin_peer[0]) ? origin_peer : "local");
+    snprintf(rec.origin_label, sizeof(rec.origin_label), "%s", (origin_label && origin_label[0]) ? origin_label : rec.origin_peer);
+    snprintf(rec.mime, sizeof(rec.mime), "%s", mime);
+    snprintf(rec.sha256, sizeof(rec.sha256), "%s", sha);
+    rec.bytes = (uint64_t)len;
+    rec.pinned = false;
+    rec.created_at = now_epoch;
+    synapse_cliphist_classify(mime, data, len, rec.kind, &rec.width, &rec.height, rec.color_hex, rec.preview);
+    snprintf(rec.spool_path, sizeof(rec.spool_path), "%.1023s", spool_file);
+
+    for (size_t i = count; i > 0U; --i) items[i] = items[i - 1U];
+    items[0] = rec;
+    ++count;
+
+    if (hist_save_all(state_dir, items, count) != 0) {
+        remove(spool_file);
+        set_reason(reason_out, reason_cap, "history-save-failed");
+        return -1;
+    }
+    if (out_entry) *out_entry = rec;
+    set_reason(reason_out, reason_cap, "ok");
+    return 0;
+}
+
+int synapse_cliphist_list(const char *state_dir,
+                          const char *query,
+                          const char *kind_filter,
+                          synapse_cliphist_entry out_items[SYNAPSE_CLIPHIST_MAX_ITEMS],
+                          size_t *count_out) {
+    synapse_cliphist_entry raw[SYNAPSE_CLIPHIST_MAX_ITEMS];
+    size_t n = 0U;
+    hist_load_raw(state_dir, raw, &n);
+    const char *kf = (kind_filter && kind_filter[0]) ? kind_filter : "all";
+    const char *q = (query && query[0]) ? query : NULL;
+
+    size_t out_n = 0U;
+    /* Two passes: pinned first, then unpinned (both already newest-first) */
+    for (int pass = 0; pass < 2; ++pass) {
+        bool want_pinned = (pass == 0);
+        for (size_t i = 0; i < n; ++i) {
+            if (raw[i].pinned != want_pinned) continue;
+            if (strcmp(kf, "pinned") == 0 && !raw[i].pinned) continue;
+            if (strcmp(kf, "all") != 0 && strcmp(kf, "pinned") != 0) {
+                if (strcmp(kf, "text") == 0) {
+                    if (strcmp(raw[i].kind, "text") != 0 && strcmp(raw[i].kind, "code") != 0) continue;
+                } else if (strcmp(raw[i].kind, kf) != 0) {
+                    continue;
+                }
+            }
+            if (q &&
+                !contains_ci(raw[i].preview, q) &&
+                !contains_ci(raw[i].mime, q) &&
+                !contains_ci(raw[i].origin_label, q) &&
+                !contains_ci(raw[i].color_hex, q) &&
+                !contains_ci(raw[i].kind, q)) {
+                continue;
+            }
+            out_items[out_n++] = raw[i];
+        }
+    }
+    *count_out = out_n;
+    return 0;
+}
+
+int synapse_cliphist_set_pin(const char *state_dir, const char *id, bool pinned) {
+    if (!state_dir || !synapse_clipsync_id_valid(id)) return -1;
+    synapse_cliphist_entry items[SYNAPSE_CLIPHIST_MAX_ITEMS];
+    size_t count = 0U;
+    hist_load_raw(state_dir, items, &count);
+    for (size_t i = 0; i < count; ++i) {
+        if (strcmp(items[i].id, id) == 0) {
+            items[i].pinned = pinned;
+            return hist_save_all(state_dir, items, count);
+        }
+    }
+    return -1;
+}
+
+int synapse_cliphist_delete(const char *state_dir, const char *id) {
+    if (!state_dir || !synapse_clipsync_id_valid(id)) return -1;
+    synapse_cliphist_entry items[SYNAPSE_CLIPHIST_MAX_ITEMS];
+    size_t count = 0U;
+    hist_load_raw(state_dir, items, &count);
+    for (size_t i = 0; i < count; ++i) {
+        if (strcmp(items[i].id, id) == 0) {
+            if (items[i].spool_path[0]) remove(items[i].spool_path);
+            for (size_t j = i + 1U; j < count; ++j) items[j - 1U] = items[j];
+            return hist_save_all(state_dir, items, count - 1U);
+        }
+    }
+    return -1;
+}
+
+int synapse_cliphist_clear(const char *state_dir, bool include_pinned) {
+    if (!state_dir) return -1;
+    synapse_cliphist_entry items[SYNAPSE_CLIPHIST_MAX_ITEMS];
+    synapse_cliphist_entry kept[SYNAPSE_CLIPHIST_MAX_ITEMS];
+    size_t count = 0U, kcount = 0U;
+    hist_load_raw(state_dir, items, &count);
+    for (size_t i = 0; i < count; ++i) {
+        if (!include_pinned && items[i].pinned) {
+            kept[kcount++] = items[i];
+        } else if (items[i].spool_path[0]) {
+            remove(items[i].spool_path);
+        }
+    }
+    return hist_save_all(state_dir, kept, kcount);
+}
+
+int synapse_cliphist_restore(const char *state_dir,
+                             const char *id,
+                             const char *out_path,
+                             synapse_cliphist_entry *out_entry,
+                             char *reason_out,
+                             size_t reason_cap) {
+    if (!state_dir || !synapse_clipsync_id_valid(id)) {
+        set_reason(reason_out, reason_cap, "invalid-id");
+        return -1;
+    }
+    synapse_cliphist_entry items[SYNAPSE_CLIPHIST_MAX_ITEMS];
+    size_t count = 0U;
+    hist_load_raw(state_dir, items, &count);
+    size_t found = count;
+    for (size_t i = 0; i < count; ++i) {
+        if (strcmp(items[i].id, id) == 0) { found = i; break; }
+    }
+    if (found == count) {
+        set_reason(reason_out, reason_cap, "not-found");
+        return -1;
+    }
+    size_t plen = 0U;
+    char *payload = read_entire_file(items[found].spool_path, &plen);
+    if (!payload) {
+        set_reason(reason_out, reason_cap, "spool-missing");
+        return -1;
+    }
+    char actual_sha[65];
+    sha256_hex_buf((const uint8_t *)payload, plen, actual_sha);
+    if (strcmp(actual_sha, items[found].sha256) != 0) {
+        free(payload);
+        set_reason(reason_out, reason_cap, "sha256-mismatch");
+        return -1;
+    }
+    if (out_path && out_path[0]) {
+        if (atomic_write_0600(out_path, payload, plen) != 0) {
+            free(payload);
+            set_reason(reason_out, reason_cap, "output-write-failed");
+            return -1;
+        }
+    }
+    free(payload);
+    if (out_entry) *out_entry = items[found];
+    set_reason(reason_out, reason_cap, "ok");
+    return 0;
+}
+
+int synapse_cliphist_write_json(FILE *out,
+                                const char *state_dir,
+                                const char *query,
+                                const char *kind_filter,
+                                bool include_preview) {
+    synapse_cliphist_entry items[SYNAPSE_CLIPHIST_MAX_ITEMS];
+    size_t count = 0U;
+    synapse_cliphist_list(state_dir, query, kind_filter, items, &count);
+    fprintf(out, "{\"schema\":\"%s\",\"items\":[", SYNAPSE_CLIPHIST_SCHEMA_V1);
+    for (size_t i = 0; i < count; ++i) {
+        const synapse_cliphist_entry *e = &items[i];
+        fprintf(out, "%s{\"id\":", i > 0U ? "," : "");
+        json_escape(out, e->id);
+        fputs(",\"originPeer\":", out); json_escape(out, e->origin_peer);
+        fputs(",\"originLabel\":", out); json_escape(out, e->origin_label);
+        fputs(",\"mime\":", out); json_escape(out, e->mime);
+        fputs(",\"kind\":", out); json_escape(out, e->kind);
+        fputs(",\"sha256\":", out); json_escape(out, e->sha256);
+        fprintf(out, ",\"bytes\":%llu,\"pinned\":%s,\"createdAt\":%llu,"
+                     "\"width\":%u,\"height\":%u,\"colorHex\":",
+                (unsigned long long)e->bytes, e->pinned ? "true" : "false",
+                (unsigned long long)e->created_at, e->width, e->height);
+        json_escape(out, e->color_hex);
+        if (include_preview) {
+            fputs(",\"preview\":", out);
+            json_escape(out, e->preview);
+        }
+        fputs(",\"spoolPath\":", out); json_escape(out, e->spool_path);
+        fputc('}', out);
+    }
+    fputs("]}\n", out);
     return 0;
 }

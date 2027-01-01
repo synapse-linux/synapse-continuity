@@ -110,7 +110,7 @@ int main(int argc, char *argv[]) {
         QStringLiteral("dir"));
     QCommandLineOption surfaceOpt(
         QStringLiteral("surface"),
-        QStringLiteral("Surface to host: panel (default) or touch"),
+        QStringLiteral("Surface to host: panel (default), touch, or clipboard"),
         QStringLiteral("kind"),
         QStringLiteral("panel"));
     QCommandLineOption localeOpt(
@@ -155,8 +155,10 @@ int main(int argc, char *argv[]) {
     parser.process(app);
 
     const QString surfaceKind = parser.value(surfaceOpt);
-    if (surfaceKind != QLatin1String("touch") && surfaceKind != QLatin1String("panel")) {
-        qCritical("synapse-continuity-touch: --surface must be panel or touch");
+    if (surfaceKind != QLatin1String("touch") &&
+        surfaceKind != QLatin1String("panel") &&
+        surfaceKind != QLatin1String("clipboard")) {
+        qCritical("synapse-continuity-touch: --surface must be panel, touch, or clipboard");
         return 2;
     }
 
@@ -207,7 +209,9 @@ int main(int argc, char *argv[]) {
     };
     const QUrl entryUrl = (surfaceKind == QLatin1String("touch"))
         ? QUrl(QStringLiteral("qrc:/gui/TouchHostWindow.qml"))
-        : QUrl(QStringLiteral("qrc:/gui/PanelHostWindow.qml"));
+        : (surfaceKind == QLatin1String("clipboard"))
+            ? QUrl(QStringLiteral("qrc:/gui/ClipboardPickerWindow.qml"))
+            : QUrl(QStringLiteral("qrc:/gui/PanelHostWindow.qml"));
     if (surfaceKind == QLatin1String("touch")) {
         initialProps.insert(QStringLiteral("fullscreenSurface"), parser.isSet(fullscreenOpt));
     }

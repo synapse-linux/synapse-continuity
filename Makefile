@@ -20,7 +20,7 @@ TOUCH_GUI_PKGS = Qt6Core Qt6Gui Qt6Qml Qt6Quick Qt6QuickControls2
 TOUCH_GUI_CXX_COMPAT := $(if $(findstring clang,$(shell $(CXX) --version 2>/dev/null)),-Wno-c++26-extensions,)
 TOUCH_GUI_TARGET = $(BUILD_DIR)/synapse-continuity-touch
 TOUCH_GUI_TEST = $(BUILD_DIR)/test-touch-surface-adapter
-GUI_QML = gui/ContinuityIcon.qml gui/ContinuityButton.qml gui/ContinuityTextField.qml gui/TouchSurface.qml gui/TouchHostWindow.qml gui/ContinuityPopupContent.qml gui/PanelHostWindow.qml
+GUI_QML = gui/ContinuityIcon.qml gui/ContinuityButton.qml gui/ContinuityTextField.qml gui/TouchSurface.qml gui/TouchHostWindow.qml gui/ContinuityPopupContent.qml gui/PanelHostWindow.qml gui/ClipboardPickerWindow.qml
 
 GUI_LOCALES := ar as ast az az_AZ be bg bn ca ca@valencia cs_CZ da de el \
 	en_US en_GB eo es es_AR es_MX et eu fa fi_FI fr fur gl he hi hr hu \

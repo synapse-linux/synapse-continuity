@@ -631,5 +631,69 @@
       <source>Drop a file or folder here to share</source>
       <translation>Trascina qui un file o una cartella da condividere</translation>
     </message>
-  </context>
+    <message id="continuity.cliphist.title">
+    <source>Clipboard History</source>
+    <translation>Cronologia Appunti</translation>
+  </message>
+  <message id="continuity.cliphist.shortcutHint">
+    <source>Enter: Restore · Esc: Close</source>
+    <translation>Invio: Ripristina · Esc: Chiudi</translation>
+  </message>
+  <message id="continuity.cliphist.searchPlaceholder">
+    <source>Search text, images, links, colors, or device…</source>
+    <translation>Cerca testo, immagini, link, colori o dispositivo…</translation>
+  </message>
+  <message id="continuity.cliphist.filterAll">
+    <source>All</source>
+    <translation>Tutte</translation>
+  </message>
+  <message id="continuity.cliphist.filterImages">
+    <source>Images</source>
+    <translation>Immagini</translation>
+  </message>
+  <message id="continuity.cliphist.filterText">
+    <source>Text</source>
+    <translation>Testo</translation>
+  </message>
+  <message id="continuity.cliphist.filterLinks">
+    <source>Links</source>
+    <translation>Link</translation>
+  </message>
+  <message id="continuity.cliphist.filterColors">
+    <source>Colors</source>
+    <translation>Colori</translation>
+  </message>
+  <message id="continuity.cliphist.filterFiles">
+    <source>Files</source>
+    <translation>File</translation>
+  </message>
+  <message id="continuity.cliphist.filterPinned">
+    <source>Pinned</source>
+    <translation>Fissate</translation>
+  </message>
+  <message id="continuity.cliphist.empty">
+    <source>No clipboard items match the current filter.</source>
+    <translation>Nessun elemento corrisponde al filtro.</translation>
+  </message>
+  <message id="continuity.cliphist.pinnedBadge">
+    <source>PIN</source>
+    <translation>PIN</translation>
+  </message>
+  <message id="continuity.cliphist.restore">
+    <source>Restore</source>
+    <translation>Ripristina</translation>
+  </message>
+  <message id="continuity.cliphist.pinToggle">
+    <source>Pin / Unpin</source>
+    <translation>Fissa / Sblocca</translation>
+  </message>
+  <message id="continuity.cliphist.delete">
+    <source>Delete</source>
+    <translation>Elimina</translation>
+  </message>
+  <message id="continuity.cliphist.clear">
+    <source>Clear Unpinned</source>
+    <translation>Svuota non fissate</translation>
+  </message>
+</context>
 </TS>
