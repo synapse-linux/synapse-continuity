@@ -347,13 +347,16 @@ public:
     Q_INVOKABLE bool setAutoDashboard();
     Q_INVOKABLE bool resolveForContext(const QString &processName, const QString &windowTitle);
 
-    // Quick Share (Clipboard & SHA-256 File Transfer)
+    // Quick Share (Clipboard & SHA-256 File Transfer + Multi-File/Folder Drag-and-Drop)
     Q_INVOKABLE bool sendClipboardToPeer(const QString &peerId, bool requireCrypto = true);
     Q_INVOKABLE bool sendClipboardToEndpoint(const QString &host, int port, bool requireCrypto = true);
     Q_INVOKABLE bool sendFileToPeer(const QString &peerId, const QString &filePath,
                                     bool requireCrypto = true);
     Q_INVOKABLE bool sendFileToEndpoint(const QString &host, int port, const QString &filePath,
                                         bool requireCrypto = true);
+    Q_INVOKABLE QString localPathFromUrl(const QString &urlOrPath) const;
+    Q_INVOKABLE int sendDroppedUrlsToPeer(const QString &peerId, const QVariantList &urls,
+                                          bool requireCrypto = true);
 
     // Two-step consented actions (never bypasses [y/N] operator confirmation)
     Q_INVOKABLE bool stageTransferAccept(const QString &transferId);

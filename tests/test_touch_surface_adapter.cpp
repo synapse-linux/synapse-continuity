@@ -565,6 +565,86 @@ private slots:
         QVERIFY(resilient.snapshotAgeMs() >= 0);
         QVERIFY(resilient.ringArmed());
     }
+
+    void testDragAndDropMultiFileAndDirectory() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString dirA = tmp.filePath(QStringLiteral("dnd-a"));
+        const QString dirB = tmp.filePath(QStringLiteral("dnd-b"));
+        const QString sockA = tmp.filePath(QStringLiteral("dnd-a.sock"));
+        const QString sockB = tmp.filePath(QStringLiteral("dnd-b.sock"));
+
+        SynapseTouchSurfaceAdapter adapterA(m_cliBin, dirA);
+        adapterA.setSocketPath(sockA);
+        adapterA.setPeerIdOverride(QStringLiteral("peer-dndalpha001"));
+
+        // 1. URL decoding works for percent-encoded paths and Windows file:///C:/ paths
+        QCOMPARE(adapterA.localPathFromUrl(QStringLiteral("file:///tmp/my%20report.txt")),
+                 QStringLiteral("/tmp/my report.txt"));
+        QCOMPARE(adapterA.localPathFromUrl(QStringLiteral("file:///C:/Users/demo/notes.txt")),
+                 QStringLiteral("/C:/Users/demo/notes.txt"));
+
+        // Prepare two files + a folder with a nested file
+        const QString f1 = tmp.filePath(QStringLiteral("hello one.txt"));
+        const QString f2 = tmp.filePath(QStringLiteral("second.bin"));
+        const QString subDir = tmp.filePath(QStringLiteral("drop_folder"));
+        QVERIFY(QDir().mkpath(subDir));
+        const QString f3 = subDir + QStringLiteral("/nested.txt");
+        for (const QString &p : {f1, f2, f3}) {
+            QFile f(p);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("synapse-dnd-payload\n");
+        }
+
+        // 2. Dropping with no selected peer stages the first path cleanly without error
+        const QVariantList dropUrls = {
+            QUrl::fromLocalFile(f1),
+            QUrl::fromLocalFile(f2),
+            QUrl::fromLocalFile(subDir),
+        };
+        QCOMPARE(adapterA.sendDroppedUrlsToPeer(QString(), dropUrls, true), 0);
+        QCOMPARE(adapterA.draftFilePath(), f1);
+        QCOMPARE(adapterA.lastStatus(), QStringLiteral("drop-staged-select-peer"));
+
+        // 3. Pair A <-> B via QR/URI invite (persisting endpoints.json) and drop 2 files + 1 directory onto peer B
+        const quint16 port = pickFreeLocalPort();
+        QVERIFY(port > 0);
+        SynapseTouchSurfaceAdapter adapterB(m_cliBin, dirB);
+        adapterB.setSocketPath(sockB);
+        adapterB.setPeerIdOverride(QStringLiteral("peer-dndbeta0002"));
+        QVERIFY(adapterA.createPairInvite(QStringLiteral("127.0.0.1"), 52419, QStringLiteral("Alpha")));
+        QVERIFY(adapterB.createPairInvite(QStringLiteral("127.0.0.1"), port, QStringLiteral("Beta")));
+        QVERIFY(adapterA.acceptPairUri(adapterB.pairInviteUri()));
+        QVERIFY(adapterB.acceptPairUri(adapterA.pairInviteUri()));
+
+        QProcess daemon;
+        QProcessEnvironment envB = QProcessEnvironment::systemEnvironment();
+        envB.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+        envB.insert(QStringLiteral("SYNAPSE_CONTINUITY_STATE_DIR"), dirB);
+        envB.insert(QStringLiteral("SYNAPSE_CONTINUITY_SOCKET"), sockB);
+        envB.insert(QStringLiteral("SYNAPSE_CONTINUITY_PEER_ID"), QStringLiteral("peer-dndbeta0002"));
+        daemon.setProcessEnvironment(envB);
+        daemon.start(m_daemonBin, {
+            QStringLiteral("--socket"), sockB,
+            QStringLiteral("--tcp-port"), QString::number(port),
+            QStringLiteral("--bind"), QStringLiteral("127.0.0.1"),
+            QStringLiteral("--mdns"), QStringLiteral("off"),
+            QStringLiteral("--crypto"), QStringLiteral("required")});
+        QVERIFY(daemon.waitForStarted(5000));
+        QVERIFY(daemon.waitForReadyRead(5000));
+        (void)daemon.readLine();
+
+        // Directory over unencrypted channel must fail-closed
+        QVERIFY(!adapterA.sendFileToPeer(QStringLiteral("peer-dndbeta0002"), subDir, false));
+        QCOMPARE(adapterA.lastError(), QStringLiteral("directory-requires-encrypted-channel"));
+
+        // Drop all 3 items (2 files + 1 directory) encrypted onto peer B
+        QCOMPARE(adapterA.sendDroppedUrlsToPeer(QStringLiteral("peer-dndbeta0002"), dropUrls, true), 3);
+        QCOMPARE(adapterA.lastStatus(), QStringLiteral("files-dropped-sent:3"));
+
+        daemon.terminate();
+        daemon.waitForFinished(5000);
+    }
 };
 
 QTEST_MAIN(TestTouchSurfaceAdapter)

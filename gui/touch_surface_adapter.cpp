@@ -1397,6 +1397,21 @@ bool SynapseTouchSurfaceAdapter::sendClipboardToEndpoint(const QString &host, in
     return true;
 }
 
+QString SynapseTouchSurfaceAdapter::localPathFromUrl(const QString &urlOrPath) const {
+    const QString trimmed = urlOrPath.trimmed();
+    if (trimmed.isEmpty()) return QString();
+    QString local;
+    if (trimmed.startsWith(QLatin1String("file://"), Qt::CaseInsensitive)) {
+        const QUrl u(trimmed);
+        if (!u.isLocalFile()) return QString();
+        local = u.toLocalFile();
+    } else {
+        local = trimmed;
+    }
+    if (local.isEmpty()) return QString();
+    return QDir::cleanPath(local);
+}
+
 bool SynapseTouchSurfaceAdapter::sendFileToPeer(const QString &peerId, const QString &filePath,
                                                 bool requireCrypto) {
     if (!isValidPeerId(peerId)) {
@@ -1404,9 +1419,36 @@ bool SynapseTouchSurfaceAdapter::sendFileToPeer(const QString &peerId, const QSt
         return false;
     }
     QFileInfo fi(filePath);
-    if (!isAbsoluteCleanPath(filePath) || !fi.exists() || !fi.isFile()) {
+    if (!isAbsoluteCleanPath(filePath) || !fi.exists() || fi.isSymLink() ||
+        (!fi.isFile() && !fi.isDir())) {
         setError(QStringLiteral("invalid-file-path"));
         return false;
+    }
+    if (fi.isDir()) {
+        if (!requireCrypto) {
+            setError(QStringLiteral("directory-requires-encrypted-channel"));
+            return false;
+        }
+        QStringList args = {QStringLiteral("file"), QStringLiteral("stream-send"),
+                            QStringLiteral("--peer"), peerId,
+                            QStringLiteral("--path"), filePath,
+                            QStringLiteral("--crypto"),
+                            QStringLiteral("--format"), QStringLiteral("json")};
+        QVariantMap doc;
+        if (!runBackendJson(args, &doc)) return false;
+        setStatus(QStringLiteral("directory-sent"));
+        return true;
+    }
+    if (requireCrypto && fi.size() > (4LL * 1024LL * 1024LL)) {
+        QStringList args = {QStringLiteral("file"), QStringLiteral("stream-send"),
+                            QStringLiteral("--peer"), peerId,
+                            QStringLiteral("--path"), filePath,
+                            QStringLiteral("--crypto"),
+                            QStringLiteral("--format"), QStringLiteral("json")};
+        QVariantMap doc;
+        if (!runBackendJson(args, &doc)) return false;
+        setStatus(QStringLiteral("file-sent"));
+        return true;
     }
     QStringList args = {QStringLiteral("file"), QStringLiteral("send"),
                         QStringLiteral("--peer"), peerId,
@@ -1426,9 +1468,36 @@ bool SynapseTouchSurfaceAdapter::sendFileToEndpoint(const QString &host, int por
         return false;
     }
     QFileInfo fi(filePath);
-    if (!isAbsoluteCleanPath(filePath) || !fi.exists() || !fi.isFile()) {
+    if (!isAbsoluteCleanPath(filePath) || !fi.exists() || fi.isSymLink() ||
+        (!fi.isFile() && !fi.isDir())) {
         setError(QStringLiteral("invalid-file-path"));
         return false;
+    }
+    if (fi.isDir()) {
+        if (!requireCrypto) {
+            setError(QStringLiteral("directory-requires-encrypted-channel"));
+            return false;
+        }
+        QStringList args = {QStringLiteral("file"), QStringLiteral("stream-send"),
+                            host, QString::number(port),
+                            QStringLiteral("--path"), filePath,
+                            QStringLiteral("--crypto"),
+                            QStringLiteral("--format"), QStringLiteral("json")};
+        QVariantMap doc;
+        if (!runBackendJson(args, &doc)) return false;
+        setStatus(QStringLiteral("directory-sent"));
+        return true;
+    }
+    if (requireCrypto && fi.size() > (4LL * 1024LL * 1024LL)) {
+        QStringList args = {QStringLiteral("file"), QStringLiteral("stream-send"),
+                            host, QString::number(port),
+                            QStringLiteral("--path"), filePath,
+                            QStringLiteral("--crypto"),
+                            QStringLiteral("--format"), QStringLiteral("json")};
+        QVariantMap doc;
+        if (!runBackendJson(args, &doc)) return false;
+        setStatus(QStringLiteral("file-sent"));
+        return true;
     }
     QStringList args = {QStringLiteral("file"), QStringLiteral("send"),
                         host, QString::number(port),
@@ -1439,6 +1508,51 @@ bool SynapseTouchSurfaceAdapter::sendFileToEndpoint(const QString &host, int por
     if (!runBackendJson(args, &doc)) return false;
     setStatus(QStringLiteral("file-sent"));
     return true;
+}
+
+int SynapseTouchSurfaceAdapter::sendDroppedUrlsToPeer(const QString &peerId,
+                                                      const QVariantList &urls,
+                                                      bool requireCrypto) {
+    QStringList validPaths;
+    for (const QVariant &item : urls) {
+        if (validPaths.size() >= 32) break;
+        const QString raw = item.typeId() == QMetaType::QUrl
+                                ? item.toUrl().toString()
+                                : item.toString();
+        const QString local = localPathFromUrl(raw);
+        if (local.isEmpty() || !isAbsoluteCleanPath(local)) continue;
+        QFileInfo fi(local);
+        if (!fi.exists() || fi.isSymLink() || (!fi.isFile() && !fi.isDir())) continue;
+        if (!validPaths.contains(local)) {
+            validPaths.append(local);
+        }
+    }
+    if (validPaths.isEmpty()) {
+        setError(QStringLiteral("invalid-dropped-urls"));
+        return 0;
+    }
+
+    setDraftFilePath(validPaths.first());
+    const QString targetPeer = peerId.trimmed();
+    if (targetPeer.isEmpty()) {
+        setStatus(QStringLiteral("drop-staged-select-peer"));
+        return 0;
+    }
+
+    int sent = 0;
+    for (const QString &path : validPaths) {
+        if (sendFileToPeer(targetPeer, path, requireCrypto)) {
+            ++sent;
+        }
+    }
+    if (sent > 0) {
+        refreshFleet();
+        if (sent == validPaths.size()) {
+            setStatus(sent == 1 ? QStringLiteral("file-sent")
+                                : QStringLiteral("files-dropped-sent:%1").arg(sent));
+        }
+    }
+    return sent;
 }
 
 void SynapseTouchSurfaceAdapter::stageConfirmation(const QString &action, const QString &targetId,
