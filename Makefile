@@ -44,7 +44,7 @@ TARGET_ASFLAGS := $(shell $(CC) -c -x c -Wa,-mx86-used-note=yes -o /dev/null /de
 else ifneq ($(filter aarch64%,$(COMPILER_TARGET)),)
 TARGET_ARCH := aarch64
 TARGET_CFLAGS := -march=armv8-a -mtune=generic -mbranch-protection=standard
-TARGET_LDFLAGS := -Wl,-z,max-page-size=65536 -Wl,-z,force-bti
+TARGET_LDFLAGS := -Wl,-z,max-page-size=65536
 TARGET_ASFLAGS :=
 else
 $(error Unsupported compiler target '$(COMPILER_TARGET)'; supported targets are x86-64 and AArch64)
