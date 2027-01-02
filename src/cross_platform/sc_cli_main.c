@@ -25,11 +25,77 @@
 #include <io.h>
 #include <windows.h>
 #else
+#include <dirent.h>
 #include <poll.h>
 #include <signal.h>
 #include <time.h>
 #include <unistd.h>
 #endif
+
+typedef struct {
+    char disk_path[1024];
+    char rel_path[512];
+} sc_stream_item;
+
+static bool sc_path_is_dir(const char *path) {
+#if defined(_WIN32)
+    DWORD a = GetFileAttributesA(path);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+           (a & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+#else
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+}
+
+static void sc_collect_dir_files(const char *dir_path, const char *rel_prefix,
+                                 sc_stream_item *out, size_t *count, size_t max_out, int depth) {
+    if (!dir_path || !out || !count || *count >= max_out || depth > 16) return;
+#if defined(_WIN32)
+    char pattern[1050];
+    snprintf(pattern, sizeof(pattern), "%s\\*", dir_path);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
+        char child[1024], rel[512];
+        snprintf(child, sizeof(child), "%s\\%s", dir_path, fd.cFileName);
+        if (rel_prefix && rel_prefix[0]) snprintf(rel, sizeof(rel), "%s/%s", rel_prefix, fd.cFileName);
+        else snprintf(rel, sizeof(rel), "%s", fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            sc_collect_dir_files(child, rel, out, count, max_out, depth + 1);
+        } else if (*count < max_out) {
+            snprintf(out[*count].disk_path, sizeof(out[*count].disk_path), "%s", child);
+            snprintf(out[*count].rel_path, sizeof(out[*count].rel_path), "%s", rel);
+            (*count)++;
+        }
+    } while (*count < max_out && FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR *dp = opendir(dir_path);
+    if (!dp) return;
+    struct dirent *de;
+    while (*count < max_out && (de = readdir(dp)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        char child[1024], rel[512];
+        snprintf(child, sizeof(child), "%s/%s", dir_path, de->d_name);
+        if (rel_prefix && rel_prefix[0]) snprintf(rel, sizeof(rel), "%s/%s", rel_prefix, de->d_name);
+        else snprintf(rel, sizeof(rel), "%s", de->d_name);
+        struct stat st;
+        if (lstat(child, &st) != 0 || S_ISLNK(st.st_mode)) continue;
+        if (S_ISDIR(st.st_mode)) {
+            sc_collect_dir_files(child, rel, out, count, max_out, depth + 1);
+        } else if (S_ISREG(st.st_mode) && *count < max_out) {
+            snprintf(out[*count].disk_path, sizeof(out[*count].disk_path), "%s", child);
+            snprintf(out[*count].rel_path, sizeof(out[*count].rel_path), "%s", rel);
+            (*count)++;
+        }
+    }
+    closedir(dp);
+#endif
+}
 
 static int print_err(bool as_json, const char *err_code) {
     if (as_json) {
@@ -1097,8 +1163,9 @@ static int sc_cli_dispatch(int argc, char **argv) {
             sc_json_object_set(doc, "savedPath", sc_json_new_string(final_path));
             print_json_and_free(doc);
         }
-    } else if (strcmp(cmd, "file") == 0 && argc >= 3 && strcmp(argv[2], "stream-send") == 0) {
-        const char *path = opt_val(argc, argv, "--path", NULL);
+    } else if (strcmp(cmd, "file") == 0 && argc >= 3 &&
+               (strcmp(argv[2], "stream-send") == 0 || strcmp(argv[2], "stream-send-dir") == 0)) {
+        const char *path = opt_val(argc, argv, "--path", opt_val(argc, argv, "--dir", NULL));
         const char *tid_opt = opt_val(argc, argv, "--transfer-id", NULL);
         const char *dup_s = opt_val(argc, argv, "--on-duplicate", "rename");
         char host[64] = {0};
@@ -1116,22 +1183,56 @@ static int sc_cli_dispatch(int argc, char **argv) {
         if (!path || !host[0] || port == 0U) {
             rc = print_err(as_json, "invalid-stream-send-args");
         } else {
-            char tid[48], fname[256] = {0}, rpeer[48] = {0}, sha[65] = {0}, reason[64] = {0};
-            if (tid_opt && tid_opt[0]) snprintf(tid, sizeof(tid), "%s", tid_opt);
-            else snprintf(tid, sizeof(tid), "fstr-%" PRIu64 "-%04x", sc_now_epoch(), (unsigned)(sc_process_id() & 0xFFFF));
-            sc_sanitize_basename(path, fname, sizeof(fname));
-            uint64_t sent = 0U, resumed = 0U, speed = 0U;
-            bool ok = sc_syc4_file_stream_send(state_dir, host, port, path, tid, tid, fname,
-                                               0U, 1U, dup_s, rpeer, sizeof(rpeer),
-                                               sha, sizeof(sha), &sent, &resumed, &speed,
-                                               reason, sizeof(reason));
-            printf("{\"schema\":\"" SYNAPSE_FILE_STREAM_SEND_SCHEMA_V2 "\",\"batchId\":\"%s\","
-                   "\"files\":[{\"transferId\":\"%s\",\"relativePath\":\"%s\",\"ok\":%s,"
-                   "\"bytesSent\":%" PRIu64 ",\"resumedFrom\":%" PRIu64 ",\"speedBps\":%" PRIu64 ","
-                   "\"sha256\":\"%s\",\"reason\":\"%s\"}],\"ok\":%s,\"totalBytesSent\":%" PRIu64 "}\n",
-                   tid, tid, fname, ok ? "true" : "false", sent, resumed, speed, sha, reason,
-                   ok ? "true" : "false", sent);
-            if (!ok) rc = 1;
+            sc_stream_item *items = (sc_stream_item *)calloc(256U, sizeof(sc_stream_item));
+            size_t item_count = 0U;
+            if (!items) {
+                rc = print_err(as_json, "out-of-memory");
+            } else {
+                char base_name[256] = {0};
+                sc_sanitize_basename(path, base_name, sizeof(base_name));
+                if (sc_path_is_dir(path)) {
+                    sc_collect_dir_files(path, base_name, items, &item_count, 256U, 0);
+                } else {
+                    snprintf(items[0].disk_path, sizeof(items[0].disk_path), "%s", path);
+                    snprintf(items[0].rel_path, sizeof(items[0].rel_path), "%s", base_name);
+                    item_count = 1U;
+                }
+                if (item_count == 0U) {
+                    free(items);
+                    rc = print_err(as_json, "empty-directory");
+                } else {
+                    char batch_id[48];
+                    if (tid_opt && tid_opt[0]) snprintf(batch_id, sizeof(batch_id), "%s", tid_opt);
+                    else snprintf(batch_id, sizeof(batch_id), "fstr-%" PRIu64 "-%04x",
+                                  sc_now_epoch(), (unsigned)(sc_process_id() & 0xFFFF));
+                    bool all_ok = true;
+                    uint64_t total_sent = 0U;
+                    printf("{\"schema\":\"" SYNAPSE_FILE_STREAM_SEND_SCHEMA_V2 "\",\"batchId\":\"%s\",\"files\":[", batch_id);
+                    for (size_t k = 0U; k < item_count; ++k) {
+                        char tid[64], rpeer[48] = {0}, sha[65] = {0}, reason[64] = {0};
+                        if (item_count == 1U) snprintf(tid, sizeof(tid), "%s", batch_id);
+                        else snprintf(tid, sizeof(tid), "%s-%zu", batch_id, k);
+                        uint64_t sent = 0U, resumed = 0U, speed = 0U;
+                        bool ok = sc_syc4_file_stream_send(state_dir, host, port, items[k].disk_path,
+                                                           tid, batch_id, items[k].rel_path,
+                                                           (uint32_t)k, (uint32_t)item_count, dup_s,
+                                                           rpeer, sizeof(rpeer), sha, sizeof(sha),
+                                                           &sent, &resumed, &speed, reason, sizeof(reason));
+                        if (!ok) all_ok = false;
+                        total_sent += sent;
+                        if (k > 0U) fputc(',', stdout);
+                        printf("{\"transferId\":\"%s\",\"relativePath\":", tid);
+                        sc_json_fprint_escaped(stdout, items[k].rel_path);
+                        printf(",\"ok\":%s,\"bytesSent\":%" PRIu64 ",\"resumedFrom\":%" PRIu64
+                               ",\"speedBps\":%" PRIu64 ",\"sha256\":\"%s\",\"reason\":\"%s\"}",
+                               ok ? "true" : "false", sent, resumed, speed, sha, reason);
+                    }
+                    printf("],\"ok\":%s,\"totalBytesSent\":%" PRIu64 "}\n",
+                           all_ok ? "true" : "false", total_sent);
+                    free(items);
+                    if (!all_ok) rc = 1;
+                }
+            }
         }
     } else if (strcmp(cmd, "file") == 0 && argc >= 3 && strcmp(argv[2], "send") == 0) {
         const char *fpath = opt_val(argc, argv, "--file", NULL);

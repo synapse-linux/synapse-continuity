@@ -23,6 +23,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 _spec = importlib.util.spec_from_file_location(
     "xwire", Path(__file__).with_name("test-cross-platform-wire.py")
@@ -162,9 +163,17 @@ def main() -> int:
                 check=False,
             )
             assert rc_ab != 0 and ab_res["ok"] is False
-            _, streams_mid, _ = run_cli([args.portable_cli], dp, PP, ["file", "streams", "--format", "json"])
-            mid = [s for s in streams_mid["streams"] if s["transferId"] == "fstr-res-16m"][0]
-            assert mid["state"] == "paused" and mid["receivedBytes"] == 6 * 1024 * 1024, mid
+            mid = None
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                _, streams_mid, _ = run_cli([args.portable_cli], dp, PP, ["file", "streams", "--format", "json"])
+                matches = [s for s in streams_mid["streams"] if s["transferId"] == "fstr-res-16m"]
+                if matches:
+                    mid = matches[0]
+                    if mid["state"] != "transferring":
+                        break
+                time.sleep(0.05)
+            assert mid is not None and mid["state"] == "paused" and mid["receivedBytes"] == 6 * 1024 * 1024, mid
 
             _, res_ok, _ = run_cli(
                 [args.linux_cli], dl, PL,

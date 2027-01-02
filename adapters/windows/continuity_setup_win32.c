@@ -24,6 +24,7 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -142,6 +143,36 @@ static void default_install_dir(wchar_t *out, size_t cap) {
     out[cap - 1] = L'\0';
 }
 
+static void stop_running_continuity_processes(void) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    DWORD self_pid = GetCurrentProcessId();
+    bool stopped_any = false;
+    PROCESSENTRY32W pe;
+    ZeroMemory(&pe, sizeof(pe));
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == self_pid) continue;
+            if (_wcsicmp(pe.szExeFile, L"synapse-continuity-gui.exe") == 0 ||
+                _wcsicmp(pe.szExeFile, L"synapse-continuityd.exe") == 0 ||
+                _wcsicmp(pe.szExeFile, L"synapse-continuity.exe") == 0) {
+                HANDLE hp = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
+                if (hp) {
+                    TerminateProcess(hp, 0);
+                    WaitForSingleObject(hp, 2000);
+                    CloseHandle(hp);
+                    stopped_any = true;
+                }
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    if (stopped_any) {
+        Sleep(200);
+    }
+}
+
 static bool perform_user_install(HINSTANCE hInst, const wchar_t *dest_dir,
                                  bool mk_startmenu, bool mk_desktop,
                                  bool enable_autostart, wchar_t *err_out, size_t err_cap) {
@@ -172,7 +203,8 @@ static bool perform_user_install(HINSTANCE hInst, const wchar_t *dest_dir,
         total_bytes += sz;
     }
 
-    /* Phase 2: Create user-scope destination directory and write verified files */
+    /* Phase 2: Stop running instances (only after SHA-256 verification passed) and write verified files */
+    stop_running_continuity_processes();
     if (!mkdir_tree_w(dest_dir)) {
         _snwprintf(err_out, err_cap - 1, L"Cannot create directory: %ls", dest_dir);
         return false;

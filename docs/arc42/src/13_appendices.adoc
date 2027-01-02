@@ -62,4 +62,8 @@ rather than being buried only in the Appendices.
 |Appendix L
 |link:../../open-source-ecosystem-audit.md[Open-Source Ecosystem & License Audit (`docs/open-source-ecosystem-audit.md`)]
 |Technical and licensing assessment of upstream interoperability components (Deskflow, KDE Connect, PipeWire, `libei`, XDG Portals, and streaming protocols).
+
+|Appendix M
+|link:../../verification/windows-kvm-qualification-2027-01-01.json[Windows NT 10.0 QEMU/KVM Qualification Report (`docs/verification/windows-kvm-qualification-2027-01-01.json`)]
+|10/10 automated real Windows 10 Enterprise LTSC (`NT 10.0.19044.0`) ↔ Synapse Linux QEMU/KVM verification record (`KVM-01`..`KVM-10`: in-place zero-UAC setup, Win32 Fluent GUI/Tray, SYC4 pairing/grants, 24 MiB & directory streaming, live Win32 clipboard, Activity Handoff v2 conflict guard, Win32 `SendInput` media dispatch, consent-gated AI staging, 2D topology, and clean uninstall).
 |===
