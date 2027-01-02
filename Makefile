@@ -251,10 +251,12 @@ $(GUI_FALLBACK_QM): $(BUILD_DIR)/i18n/synapse-continuity_%.qm: gui/i18n/locales.
 	"$(LRELEASE6)" -silent -fail-on-invalid "$(BUILD_DIR)/i18n/ts/synapse-continuity_$*.ts" -qm "$@"
 
 $(GUI_I18N_QRC): gui/i18n/locales.txt $(GUI_QM) | $(BUILD_DIR)
+	install -d -m 0755 "$(BUILD_DIR)/i18n"
+	cp gui/i18n/locales.txt "$(BUILD_DIR)/i18n/locales.txt"
 	{ printf '%s\n' '<!DOCTYPE RCC><RCC version="1.0"><qresource prefix="/i18n">'; \
-	  printf '%s\n' '<file alias="locales.txt">$(abspath gui/i18n/locales.txt)</file>'; \
+	  printf '%s\n' '<file alias="locales.txt">i18n/locales.txt</file>'; \
 	  for locale in $(GUI_LOCALES); do \
-	    printf '%s\n' "<file alias=\"synapse-continuity_$${locale}.qm\">$(abspath $(BUILD_DIR))/i18n/synapse-continuity_$${locale}.qm</file>"; \
+	    printf '%s\n' "<file alias=\"synapse-continuity_$${locale}.qm\">i18n/synapse-continuity_$${locale}.qm</file>"; \
 	  done; \
 	  printf '%s\n' '</qresource></RCC>'; } >"$@"
 
