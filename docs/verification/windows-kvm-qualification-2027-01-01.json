@@ -1,0 +1,85 @@
+{
+  "schema": "synapse.continuity.windows-kvm-qualification/v1",
+  "version": "0.1.0-alpha.2",
+  "guest": {
+    "localAppData": "C:\\Users\\synapse\\AppData\\Local",
+    "ok": true,
+    "hostname": "SYNAPSE-WIN-VM",
+    "sessionId": 5,
+    "user": "synapse",
+    "os": "Microsoft Windows NT 10.0.19044.0"
+  },
+  "allPassed": true,
+  "passed": 10,
+  "total": 10,
+  "scenarios": {
+    "KVM-01": {
+      "status": "PASS",
+      "os": "Windows 10",
+      "kernel": "NT 10.0 (19044)",
+      "arch": "x86_64"
+    },
+    "KVM-02": {
+      "status": "PASS",
+      "inPlaceUpgradeOverRunningDaemon": true,
+      "guiExe": true,
+      "daemonExe": true,
+      "cliExe": true,
+      "uninstallExe": true,
+      "startMenuLnk": true,
+      "uninstallReg": true,
+      "explorerFileCmd": "\"C:\\Users\\synapse\\AppData\\Local\\Programs\\SynapseContinuity\\synapse-continuity-gui.exe\" --share-file \"%1\"",
+      "explorerDirCmd": "\"C:\\Users\\synapse\\AppData\\Local\\Programs\\SynapseContinuity\\synapse-continuity-gui.exe\" --share-file \"%1\"",
+      "synapseUriCmd": "\"C:\\Users\\synapse\\AppData\\Local\\Programs\\SynapseContinuity\\synapse-continuity-gui.exe\" --pair-uri \"%1\""
+    },
+    "KVM-03": {
+      "status": "PASS",
+      "guiRunning": true,
+      "daemonRunning": true,
+      "port52419": true,
+      "bmpVerified": true
+    },
+    "KVM-04": {
+      "status": "PASS",
+      "sas": "874-093",
+      "winPeer": "peer-60eb712fddcc40e8",
+      "grantDenyEnforced": true
+    },
+    "KVM-05": {
+      "status": "PASS",
+      "bytes": 25165824,
+      "sha256Verified": true,
+      "dirFiles": 2
+    },
+    "KVM-06": {
+      "status": "PASS",
+      "win32LiveClipboardVerified": true
+    },
+    "KVM-07": {
+      "status": "PASS",
+      "conflictGuardVerified": true,
+      "winToLinPage": 37
+    },
+    "KVM-08": {
+      "status": "PASS",
+      "mediaCommandReason": "dispatched",
+      "playerCount": 1
+    },
+    "KVM-09": {
+      "status": "PASS",
+      "aiGrantFailClosed": true,
+      "topologyV2": true
+    },
+    "KVM-10": {
+      "status": "PASS",
+      "exitCode": 0,
+      "guiRemoved": true,
+      "daemonRemoved": true,
+      "explorerFileRemoved": true,
+      "explorerDirRemoved": true,
+      "synapseUriRemoved": true,
+      "uninstallRegRemoved": true,
+      "identityPreserved": true
+    }
+  }
+}

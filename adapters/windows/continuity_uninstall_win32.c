@@ -27,6 +27,7 @@ static void stop_continuity_processes(void) {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return;
     DWORD self_pid = GetCurrentProcessId();
+    bool stopped_any = false;
     PROCESSENTRY32W pe;
     ZeroMemory(&pe, sizeof(pe));
     pe.dwSize = sizeof(pe);
@@ -34,17 +35,22 @@ static void stop_continuity_processes(void) {
         do {
             if (pe.th32ProcessID == self_pid) continue;
             if (_wcsicmp(pe.szExeFile, L"synapse-continuity-gui.exe") == 0 ||
-                _wcsicmp(pe.szExeFile, L"synapse-continuityd.exe") == 0) {
+                _wcsicmp(pe.szExeFile, L"synapse-continuityd.exe") == 0 ||
+                _wcsicmp(pe.szExeFile, L"synapse-continuity.exe") == 0) {
                 HANDLE hp = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
                 if (hp) {
                     TerminateProcess(hp, 0);
                     WaitForSingleObject(hp, 1500);
                     CloseHandle(hp);
+                    stopped_any = true;
                 }
             }
         } while (Process32NextW(snap, &pe));
     }
     CloseHandle(snap);
+    if (stopped_any) {
+        Sleep(150);
+    }
 }
 
 static void delete_shortcut_in_csidl(int csidl, const wchar_t *rel_name) {

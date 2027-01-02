@@ -30,12 +30,19 @@
   - Added 2D relative screen topology (`input_topology_v2.{h,c}`), DPI-aware
     edge crossing resolution, and configurable emergency local return chord
     (`Ctrl+Alt+Shift+Escape`).
-- **M09 (Native Windows 10/11 zero-DLL shell integration & media parity):**
+- **M09 (Native Windows 10/11 zero-DLL shell integration, media parity & real Windows KVM qualification):**
   - Added Fluent Design Win32 GUI (`continuity_gui_win32.c`), System Tray with
     incoming transfer/handoff notifications, user-scope (zero-UAC) Explorer
     context menu & `synapse://` URL handler (registered by Setup and removed by
     Uninstaller), direct `ms-settings:` deep links, and zero-DLL Windows media
     session probe & `SendInput` (`VK_MEDIA_*`) transport controls.
+  - Added recursive directory traversal (`file stream-send` / `file stream-send-dir`)
+    in the portable C17 CLI (`sc_cli_main.c`) and fixed in-place Windows Setup
+    upgrades (`continuity_setup_win32.c`) to stop running Continuity processes
+    only after Phase 1 SHA-256 verification succeeds.
+  - Passed 10/10 real Linux ↔ Windows 10 Enterprise LTSC (`NT 10.0.19044.0`)
+    QEMU/KVM qualification scenarios (`KVM-01`..`KVM-10`, recorded in
+    `docs/verification/windows-kvm-qualification-2027-01-01.json`).
 - **M11–M14 (Architecture ADRs, consent-gated AI API & documentation sync):**
   - Added ADR-0015 (wireless extended display `CONT-05` vs attached touch deck
     `SYN-04`), ADR-0016 (two-tier `CONT-06` media control vs PipeWire A/V
