@@ -23,6 +23,7 @@
 #include "touch_dashboard.h"
 
 #include <synapse/core.h>
+#include <json-c/json.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +43,103 @@
 #ifdef __linux__
 #include <linux/memfd.h>
 #endif
+
+static void save_peer_endpoint_json(const char *state_dir, const char *peer_id,
+                                    const char *host, uint16_t port) {
+    if (!state_dir || !state_dir[0] || !peer_id || !peer_id[0] || !host || !host[0] || port == 0U) return;
+    char path[SYNAPSE_PATH_MAX], tmp_path[SYNAPSE_PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/endpoints.json", state_dir) >= (int)sizeof(path)) return;
+    if (snprintf(tmp_path, sizeof(tmp_path), "%s/endpoints.json.tmp.%ld", state_dir, (long)getpid()) >= (int)sizeof(tmp_path)) return;
+
+    struct json_object *root = json_object_from_file(path);
+    if (!root || !json_object_is_type(root, json_type_object)) {
+        if (root) json_object_put(root);
+        root = json_object_new_object();
+        json_object_object_add(root, "schema", json_object_new_string("synapse.continuity.endpoints/v1"));
+    }
+    struct json_object *eps = NULL;
+    if (!json_object_object_get_ex(root, "endpoints", &eps) || !json_object_is_type(eps, json_type_array)) {
+        eps = json_object_new_array();
+        json_object_object_add(root, "endpoints", eps);
+    }
+    size_t n = json_object_array_length(eps);
+    bool updated = false;
+    for (size_t i = 0; i < n; ++i) {
+        struct json_object *it = json_object_array_get_idx(eps, i);
+        struct json_object *pid = NULL;
+        if (it && json_object_object_get_ex(it, "peerId", &pid) &&
+            json_object_is_type(pid, json_type_string) &&
+            strcmp(json_object_get_string(pid), peer_id) == 0) {
+            json_object_object_add(it, "host", json_object_new_string(host));
+            json_object_object_add(it, "port", json_object_new_int((int)port));
+            updated = true;
+            break;
+        }
+    }
+    if (!updated) {
+        struct json_object *it = json_object_new_object();
+        json_object_object_add(it, "peerId", json_object_new_string(peer_id));
+        json_object_object_add(it, "host", json_object_new_string(host));
+        json_object_object_add(it, "port", json_object_new_int((int)port));
+        json_object_array_add(eps, it);
+    }
+    const char *serialized = json_object_to_json_string_ext(root, JSON_C_TO_STRING_PLAIN);
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd >= 0 && serialized) {
+        size_t len = strlen(serialized);
+        ssize_t w1 = write(fd, serialized, len);
+        ssize_t w2 = write(fd, "\n", 1);
+        close(fd);
+        if (w1 == (ssize_t)len && w2 == 1) {
+            (void)rename(tmp_path, path);
+        } else {
+            (void)unlink(tmp_path);
+        }
+    } else if (fd >= 0) {
+        close(fd);
+        (void)unlink(tmp_path);
+    }
+    json_object_put(root);
+}
+
+static int load_peer_endpoint_json(const char *state_dir, const char *peer_id,
+                                   char *host_out, size_t host_cap, uint16_t *port_out) {
+    if (!state_dir || !state_dir[0] || !peer_id || !peer_id[0]) return -1;
+    char path[SYNAPSE_PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/endpoints.json", state_dir) >= (int)sizeof(path)) return -1;
+    struct json_object *root = json_object_from_file(path);
+    if (!root || !json_object_is_type(root, json_type_object)) {
+        if (root) json_object_put(root);
+        return -1;
+    }
+    struct json_object *eps = NULL;
+    int rc = -1;
+    if (json_object_object_get_ex(root, "endpoints", &eps) && json_object_is_type(eps, json_type_array)) {
+        size_t n = json_object_array_length(eps);
+        for (size_t i = 0; i < n; ++i) {
+            struct json_object *it = json_object_array_get_idx(eps, i);
+            struct json_object *pid = NULL, *h = NULL, *p = NULL;
+            if (!it || !json_object_object_get_ex(it, "peerId", &pid) ||
+                !json_object_is_type(pid, json_type_string) ||
+                strcmp(json_object_get_string(pid), peer_id) != 0) {
+                continue;
+            }
+            if (json_object_object_get_ex(it, "host", &h) && json_object_is_type(h, json_type_string) &&
+                json_object_object_get_ex(it, "port", &p) && json_object_is_type(p, json_type_int)) {
+                int pv = json_object_get_int(p);
+                const char *hv = json_object_get_string(h);
+                if (hv && hv[0] && pv > 0 && pv <= 65535) {
+                    if (host_out && host_cap) snprintf(host_out, host_cap, "%s", hv);
+                    if (port_out) *port_out = (uint16_t)pv;
+                    rc = 0;
+                    break;
+                }
+            }
+        }
+    }
+    json_object_put(root);
+    return rc;
+}
 
 static int cli_dispatch_command(int argc, char **argv);
 static bool parse_u64_strict(const char *s, uint64_t *out);
@@ -168,6 +266,9 @@ static int run_trust_invite_or_accept(const char *state_dir, const char *sub,
     }
     continuity_trust_wipe_identity(&local_id);
     (void)continuity_grants_init_peer_defaults(state_dir, added.peer_id, (uint64_t)time(NULL));
+    if (inv.host[0] && inv.port > 0U) {
+        save_peer_endpoint_json(state_dir, added.peer_id, inv.host, inv.port);
+    }
     if (fmt == OUTPUT_TEXT) {
         printf("trusted %s (%s) sas=%s endpoint=%s:%u\n", added.peer_id, added.fingerprint, sas,
                inv.host[0] ? inv.host : "-", (unsigned)inv.port);
@@ -1339,14 +1440,19 @@ static int resolve_dial_target(int argc, char **argv, int start,
 static int resolve_peer_for_crypto(const char *peer_id, char *host_out, size_t host_cap,
                                    uint16_t *port_out) {
     continuity_peer_discovery disc;
-    if (continuity_peer_discover(&disc) != 0) return -1;
-    for (size_t i = 0; i < disc.count; ++i) {
-        if (strcmp(disc.peers[i].peer_id, peer_id) == 0 &&
-            disc.peers[i].address[0] && disc.peers[i].port > 0) {
-            snprintf(host_out, host_cap, "%s", disc.peers[i].address);
-            *port_out = disc.peers[i].port;
-            return 0;
+    if (continuity_peer_discover(&disc) == 0) {
+        for (size_t i = 0; i < disc.count; ++i) {
+            if (strcmp(disc.peers[i].peer_id, peer_id) == 0 &&
+                disc.peers[i].address[0] && disc.peers[i].port > 0) {
+                snprintf(host_out, host_cap, "%s", disc.peers[i].address);
+                *port_out = disc.peers[i].port;
+                return 0;
+            }
         }
+    }
+    char sdir[SYNAPSE_PATH_MAX] = {0};
+    if (continuity_trust_state_dir(sdir, sizeof(sdir)) == 0) {
+        return load_peer_endpoint_json(sdir, peer_id, host_out, host_cap, port_out);
     }
     return -1;
 }

@@ -1663,6 +1663,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         update_localized_labels(hwnd);
         layout_controls(hwnd);
+        DragAcceptFiles(hwnd, TRUE);
         refresh_state();
         if (!g_headless_mode) {
             ZeroMemory(&g_nid, sizeof(g_nid));
@@ -1677,6 +1678,52 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_tray_active = (Shell_NotifyIconW(NIM_ADD, &g_nid) == TRUE);
         }
         SetTimer(hwnd, 1, 3000, NULL);
+        return 0;
+    }
+
+    case WM_DROPFILES: {
+        HDROP hdrop = (HDROP)wp;
+        UINT total = DragQueryFileW(hdrop, 0xFFFFFFFFU, NULL, 0);
+        if (total > 32U) total = 32U;
+        wchar_t host_w[128], port_w[32];
+        get_target_endpoint(host_w, 128, port_w, 32);
+        UINT sent_ok = 0;
+        for (UINT i = 0; i < total; ++i) {
+            wchar_t file_buf[MAX_PATH] = L"";
+            if (DragQueryFileW(hdrop, i, file_buf, MAX_PATH) == 0) continue;
+            WIN32_FILE_ATTRIBUTE_DATA fad;
+            if (!GetFileAttributesExW(file_buf, GetFileExInfoStandard, &fad)) continue;
+            if ((fad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) continue;
+            bool is_dir = (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            unsigned long long fsize = ((unsigned long long)fad.nFileSizeHigh << 32) |
+                                       (unsigned long long)fad.nFileSizeLow;
+            wchar_t args[1024];
+            if (is_dir) {
+                _snwprintf(args, 1023, L"file stream-send-dir %ls %ls --dir \"%ls\" --crypto --format json",
+                           host_w, port_w, file_buf);
+            } else if (fsize > (4ULL * 1024ULL * 1024ULL)) {
+                _snwprintf(args, 1023, L"file stream-send %ls %ls --path \"%ls\" --crypto --format json",
+                           host_w, port_w, file_buf);
+            } else {
+                _snwprintf(args, 1023, L"file send %ls %ls --file \"%ls\" --crypto --format json",
+                           host_w, port_w, file_buf);
+            }
+            args[1023] = L'\0';
+            char *res = run_cli_capture(args);
+            if (res && strstr(res, "\"error\"") == NULL) {
+                ++sent_ok;
+            }
+            free(res);
+        }
+        DragFinish(hdrop);
+        g_section = 0;
+        snprintf(g_status_msg, sizeof(g_status_msg),
+                 trc("Drag & Drop: sent %u/%u item(s).",
+                     "Trascinamento: inviati %u/%u elementi."),
+                 sent_ok, total);
+        update_localized_labels(hwnd);
+        layout_controls(hwnd);
+        refresh_state();
         return 0;
     }
 
