@@ -13,7 +13,7 @@ BUILD_GUI ?= 0
 VERSION := 0.1.0-alpha.1
 MOC6 ?= /usr/lib/qt6/moc
 RCC6 ?= /usr/lib/qt6/rcc
-LRELEASE6 ?= lrelease6
+LRELEASE6 ?= $(shell command -v lrelease6 2>/dev/null || echo /usr/lib/qt6/bin/lrelease)
 QMLLINT ?= /usr/lib/qt6/bin/qmllint
 QMLTESTRUNNER ?= /usr/lib/qt6/bin/qmltestrunner
 TOUCH_GUI_PKGS = Qt6Core Qt6Gui Qt6Qml Qt6Quick Qt6QuickControls2
@@ -39,16 +39,18 @@ COMPILER_TARGET := $(shell $(CC) -dumpmachine 2>/dev/null)
 ifneq ($(filter x86_64%,$(COMPILER_TARGET)),)
 TARGET_ARCH := x86_64
 TARGET_CFLAGS := -march=x86-64 -mtune=generic
+TARGET_LDFLAGS :=
 TARGET_ASFLAGS := $(shell $(CC) -c -x c -Wa,-mx86-used-note=yes -o /dev/null /dev/null 2>/dev/null && echo -Wa,-mx86-used-note=yes)
 else ifneq ($(filter aarch64%,$(COMPILER_TARGET)),)
 TARGET_ARCH := aarch64
-TARGET_CFLAGS := -march=armv8-a -mtune=generic
+TARGET_CFLAGS := -march=armv8-a -mtune=generic -mbranch-protection=standard
+TARGET_LDFLAGS := -Wl,-z,max-page-size=65536 -Wl,-z,force-bti
 TARGET_ASFLAGS :=
 else
 $(error Unsupported compiler target '$(COMPILER_TARGET)'; supported targets are x86-64 and AArch64)
 endif
 BASE_CFLAGS = -O2 -g -std=c17 -Wall -Wextra -Wpedantic -Werror -fstack-protector-strong -fPIE $(TARGET_CFLAGS) $(BASE_ASFLAGS)
-BASE_LDFLAGS = -Wl,-z,relro,-z,now -pie
+BASE_LDFLAGS = -Wl,-z,relro,-z,now -pie $(TARGET_LDFLAGS)
 BASE_ASFLAGS = $(TARGET_ASFLAGS)
 
 CORE_ROOT ?=
